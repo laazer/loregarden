@@ -2,11 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import type { BlockedOn, TicketState, WorkItemType } from "../api/client";
-import {
-  clampHiveSpeedIndex,
-  DEFAULT_HIVE_SPEED_MULTIPLIER,
-  hiveSpeedIndexFor,
-} from "../lib/hive/speed";
+import type { HiveRunStatus } from "../lib/hive/runBodies";
 import { DEFAULT_HIVE_SKIN, normalizeHiveSkinId, resolveHiveSkinId, type HiveSkinId } from "../lib/hive/skins";
 import { navigateToPage } from "../lib/useAppNavigation";
 import { skipUnchangedWrites } from "./skipUnchangedStorage";
@@ -21,7 +17,24 @@ export type UtilityDockEdge = "bottom" | "right";
 /** A foldable part of the inbox drawer: a section, or one workspace's approvals. */
 export type InboxSectionKey = "approvals" | "notifications" | `approvals/${string}`;
 
-export type HiveView = "office" | "map";
+/**
+ * The run a scoped inbox open is about, for the Machine Floor's blocked and
+ * awaiting click-through.
+ *
+ * NOT persisted, and deliberately separate from `inboxCollapsed`: the scoping
+ * is derived from this at render time, because `inboxCollapsed` IS persisted
+ * and one scoped open must not rewrite the operator's saved folding for good.
+ */
+export interface InboxFocusRun {
+  runId: string;
+  /** The run's ticket, which the drawer offers when no approval is waiting. */
+  ticketId: string;
+  workspaceSlug: string | null;
+  agentId: string | null;
+  stageKey: string | null;
+  ticketTitle: string | null;
+  status: HiveRunStatus;
+}
 
 export const DEFAULT_COPILOT_HEIGHT = 340;
 export const MIN_COPILOT_HEIGHT = 180;
@@ -123,9 +136,6 @@ interface UiState {
    */
   newChatWorkspaceSlugs: string[];
   hiveSkin: HiveSkinId;
-  /** Hive's view: the office floor, or the station map of agent tool calls. */
-  hiveView: HiveView;
-  hiveSpeedIndex: number;
   copilotOpen: boolean;
   copilotHeight: number;
   copilotWidth: number;
@@ -146,6 +156,11 @@ interface UiState {
    * the way it was left; a workspace not seen before starts open.
    */
   inboxCollapsed: InboxSectionKey[];
+  /**
+   * The run a scoped inbox open is about, or null for a plain open. Not
+   * persisted: it describes one click, not a standing preference.
+   */
+  inboxFocusRun: InboxFocusRun | null;
   /**
    * Whether the dock is also showing a shell.
    *
@@ -262,9 +277,7 @@ interface UiState {
   setRailDocked: (docked: boolean) => void;
   toggleInboxSection: (key: InboxSectionKey) => void;
   setHiveSkin: (skin: HiveSkinId | string) => void;
-  setHiveView: (view: HiveView) => void;
-  setHiveSpeedIndex: (index: number) => void;
-  stepHiveSpeed: (delta: -1 | 1) => void;
+  setInboxFocusRun: (run: InboxFocusRun | null) => void;
   openEditorFile: (workspaceSlug: string, filePath: string, contextRoot?: string) => void;
 }
 
@@ -283,8 +296,6 @@ type PersistedUiState = Pick<
   | "branchTriageWorkspaceSlug"
   | "chatScope"
   | "hiveSkin"
-  | "hiveView"
-  | "hiveSpeedIndex"
   | "copilotOpen"
   | "copilotHeight"
   | "copilotWidth"
@@ -317,14 +328,13 @@ export const useUiStore = create<UiState>()(
       chatScope: "",
       newChatWorkspaceSlugs: [],
       hiveSkin: DEFAULT_HIVE_SKIN,
-      hiveView: "office",
-      hiveSpeedIndex: hiveSpeedIndexFor(DEFAULT_HIVE_SPEED_MULTIPLIER),
       copilotOpen: false,
       copilotHeight: DEFAULT_COPILOT_HEIGHT,
       copilotWidth: DEFAULT_COPILOT_WIDTH,
       utilityDockEdge: "bottom",
       railDocked: true,
       inboxCollapsed: [],
+      inboxFocusRun: null,
       terminalOpen: false,
       dockPanelsVisible: false,
       screenDockEdge: null,
@@ -383,7 +393,11 @@ export const useUiStore = create<UiState>()(
         set({ expandedTicketIds: [...cur] });
       },
       setWorkspace: (workspace) => set({ workspace }),
-      setInboxOpen: (inboxOpen) => set({ inboxOpen }),
+      // Closing clears the scoping, so the next plain open is unscoped and the
+      // operator's own folding is what shows.
+      setInboxOpen: (inboxOpen) =>
+        set(inboxOpen ? { inboxOpen } : { inboxOpen, inboxFocusRun: null }),
+      setInboxFocusRun: (inboxFocusRun) => set({ inboxFocusRun }),
       setPaneVisible: (pane, visible) =>
         set((state) => {
           if (!visible) {
@@ -459,13 +473,6 @@ export const useUiStore = create<UiState>()(
       setUtilityDockEdge: (utilityDockEdge) =>
         set({ utilityDockEdge: normalizeUtilityDockEdge(utilityDockEdge), screenDockEdge: null }),
       setHiveSkin: (hiveSkin) => set({ hiveSkin: resolveHiveSkinId(hiveSkin) }),
-      setHiveView: (hiveView) => set({ hiveView }),
-      setHiveSpeedIndex: (hiveSpeedIndex) =>
-        set({ hiveSpeedIndex: clampHiveSpeedIndex(hiveSpeedIndex) }),
-      stepHiveSpeed: (delta) =>
-        set((state) => ({
-          hiveSpeedIndex: clampHiveSpeedIndex(state.hiveSpeedIndex + delta),
-        })),
       openEditorFile: (workspaceSlug, filePath, contextRoot = ".") => {
         set({
           editorWorkspace: workspaceSlug,
@@ -543,15 +550,30 @@ export const useUiStore = create<UiState>()(
           state.hiveSkin =
             typeof skin === "string" ? (normalizeHiveSkinId(skin) ?? DEFAULT_HIVE_SKIN) : DEFAULT_HIVE_SKIN;
         }
-        if (version < 3) {
-          state.hiveSpeedIndex = hiveSpeedIndexFor(DEFAULT_HIVE_SPEED_MULTIPLIER);
-        }
+        // Version 3 reset the Hive panel's speed step. The panel and that
+        // field are gone (`lg-hive-workplace-900`), and `merge` below drops
+        // the key from an old blob rather than a step having to name it.
         return state as PersistedUiState;
+      },
+      /**
+       * Drop any persisted key the store no longer has.
+       *
+       * The default merge is a shallow spread, so a blob written by an older
+       * build sets fields this type does not declare — they survive as
+       * untyped state nobody maintains. Filtering by what the store actually
+       * has means removing a field needs no migration step naming it.
+       */
+      merge: (persisted, current) => {
+        const incoming = (persisted ?? {}) as Record<string, unknown>;
+        const kept: Record<string, unknown> = {};
+        for (const key of Object.keys(incoming)) {
+          if (key in current) kept[key] = incoming[key];
+        }
+        return { ...current, ...kept } as UiState;
       },
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         state.hiveSkin = resolveHiveSkinId(state.hiveSkin);
-        state.hiveView = state.hiveView === "map" ? "map" : "office";
       },
       partialize: (s) => ({
         expandedTicketIds: s.expandedTicketIds,
@@ -575,8 +597,6 @@ export const useUiStore = create<UiState>()(
         inboxCollapsed: s.inboxCollapsed,
         terminalOpen: s.terminalOpen,
         hiveSkin: s.hiveSkin,
-        hiveView: s.hiveView,
-        hiveSpeedIndex: s.hiveSpeedIndex,
       }),
     },
   ),

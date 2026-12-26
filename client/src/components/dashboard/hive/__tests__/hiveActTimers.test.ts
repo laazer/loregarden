@@ -33,12 +33,12 @@ const PERMITTED = new Set([
   "HiveRunsMap.tsx",
   // A 1200 ms copied-toast timer. UI feedback, not choreography; out of scope on the ticket.
   "HiveDebugOverlay.tsx",
-  // HiveCssAgent.tsx:146 drives a per-frame requestAnimationFrame loop that re-reads `poseAt`
-  // from the injected clock and writes the result to the DOM. It measures nothing — it is a
-  // render driver on the STAGE-driven CSS floor, which D9 puts out of scope. The spec's census
-  // (R6-AC4) greps `setTimeout` only and so never saw it; recorded here as a decision rather
-  // than quietly excluded by narrowing the grep.
-  "HiveCssAgent.tsx",
+  // useFloorMotion.ts drives ONE per-frame requestAnimationFrame loop for the whole floor and
+  // writes each body's position to the DOM. It measures nothing — it is a render driver, which
+  // D9 puts out of scope. `lg-hive-workplace-900` moved it here from the per-body loop in
+  // HiveCssAgent.tsx, which now schedules no frames at all. The spec's census (R6-AC4) greps
+  // `setTimeout` only and so never saw either; recorded as a decision, not a narrowed grep.
+  "useFloorMotion.ts",
 ]);
 
 /** Files whose timer is a re-render scheduler and must therefore hold nothing of the motion. */

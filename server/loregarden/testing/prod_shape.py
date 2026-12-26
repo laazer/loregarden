@@ -63,6 +63,7 @@ from loregarden.testing.prod_shape_findings import add_invariant_findings
 from loregarden.testing.prod_shape_friction import FrictionSummary, add_friction_shape
 from loregarden.testing.prod_shape_handoffs import handoff_doc
 from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
+from loregarden.testing.prod_shape_lanes import add_lane_shape
 from loregarden.testing.prod_shape_merge_queue import (
     MERGE_QUEUE_WORKSPACE,
     add_merge_queue_shape,
@@ -265,6 +266,8 @@ class ProdShapeSummary(BaseModel):
     survey_sources: int
     #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
     merge_queue_entries: int
+    #: Slots held right now, out of the configured lanes (`prod_shape_lanes`).
+    occupied_lanes: int
     #: Nightly canary rows across the workspaces (`prod_shape_canaries`).
     canary_nights: int
     #: Attempt history for the finished pieces, which is what makes the cycle
@@ -571,6 +574,9 @@ def build_prod_shape(
     # After the initiatives, which is what decides which tickets are in a plan
     # graph at all: the roll-up counts a loop only through filings on them.
     friction = add_friction_shape(session, all_tickets, prod_shape_id)
+    # Two lanes held, so the queue's own surfaces (the Lanes board, the Machine
+    # Floor) have someone working in them rather than an empty pool.
+    occupied_lanes = add_lane_shape(session, all_tickets, prod_shape_id)
     # Last: other shapes look for a ticket that holds nothing yet.
     findings += add_invariant_findings(session, all_tickets, prod_shape_id)
     return ProdShapeSummary(
@@ -590,6 +596,7 @@ def build_prod_shape(
         tree=tree,
         survey_sources=survey_sources,
         merge_queue_entries=merge_queue_entries,
+        occupied_lanes=occupied_lanes,
         canary_nights=canary_nights,
         cycles=cycles,
         friction=friction,

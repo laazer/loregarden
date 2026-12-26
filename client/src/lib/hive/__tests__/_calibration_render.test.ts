@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { createOfficeplaceOpenWalkGrid } from "../layouts/walkGrid";
 import {
-  OFFICEPLACE_DESKS,
+  OFFICEPLACE_DESK_ROW,
   OFFICEPLACE_ERRANDS,
   OFFICEPLACE_MAP,
   OFFICEPLACE_MDR_STAFF,
@@ -28,7 +28,7 @@ maybe("render officeplace calibration overlay", () => {
   const bg = readFileSync(BG).toString("base64");
 
   // Flood-fill from a bullpen desk; report any target the agents can't reach.
-  const seed: { x: number; y: number } = { ...OFFICEPLACE_DESKS[0]! };
+  const seed: { x: number; y: number } = { ...OFFICEPLACE_DESK_ROW[0]! };
   const reachable = new Set<string>();
   const stack: Array<{ x: number; y: number }> = [seed];
   reachable.add(`${seed.x},${seed.y}`);
@@ -46,7 +46,7 @@ maybe("render officeplace calibration overlay", () => {
   }
   const targets: Array<{ x: number; y: number; label: string }> = [
     ...Object.entries(OFFICEPLACE_STATIONS).map(([label, p]) => ({ ...p, label })),
-    ...OFFICEPLACE_DESKS.map((p, i) => ({ ...p, label: `desk${i}` })),
+    ...OFFICEPLACE_DESK_ROW.map((p, i) => ({ ...p, label: `desk${i}` })),
     ...OFFICEPLACE_ERRANDS.map((e) => ({ ...e.stand, label: e.id })),
     { ...OFFICEPLACE_WAITING, label: "waiting" },
     { x: OFFICEPLACE_RECEPTIONIST.x, y: OFFICEPLACE_RECEPTIONIST.y, label: "reception" },
@@ -70,7 +70,7 @@ maybe("render officeplace calibration overlay", () => {
 
   const dots: Dot[] = [
     ...Object.entries(OFFICEPLACE_STATIONS).map(([label, p]) => ({ ...p, label, fill: "#4b9bff" })),
-    ...OFFICEPLACE_DESKS.map((p, i) => ({ ...p, label: `desk${i}`, fill: "#ff9d3b" })),
+    ...OFFICEPLACE_DESK_ROW.map((p, i) => ({ ...p, label: `desk${i}`, fill: "#ff9d3b" })),
     ...OFFICEPLACE_ERRANDS.map((e) => ({ ...e.stand, label: e.id, fill: "#c77dff" })),
     { ...OFFICEPLACE_WAITING, label: "waiting", fill: "#ffd84b" },
     { x: OFFICEPLACE_RECEPTIONIST.x, y: OFFICEPLACE_RECEPTIONIST.y, label: "reception", fill: "#ff6fae" },

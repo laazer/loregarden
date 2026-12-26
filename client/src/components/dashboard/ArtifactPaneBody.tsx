@@ -4,7 +4,9 @@ import type { ArtifactTab } from "../../lib/appNavigation";
 import { LivingMap } from "../livingMap/LivingMap";
 import { ApprovalsView } from "./ApprovalsView";
 import { ArtifactView } from "./ArtifactView";
-import { HiveSimulationPanel } from "./HiveSimulationPanel";
+import { HiveClockProvider } from "./hive/HiveClock";
+import { HiveAgentMap } from "./hive/HiveAgentMap";
+import { HiveErrorBoundary } from "./hive/HiveErrorBoundary";
 import { TicketOutputs } from "./TicketOutputs";
 import { TicketTimeline } from "./TicketTimeline";
 import { WorkflowMonitorView } from "./WorkflowMonitorView";
@@ -82,7 +84,22 @@ export function ArtifactPaneBody({
 
   if (artifactTab === "outputs" && ticket) return <TicketOutputs ticketId={ticket.id} isActive={isActive} />;
 
-  if (artifactTab === "hive" && ticket) return <HiveSimulationPanel ticket={ticket} />;
+  // This ticket's own tool-call ledger, as a station map. Not the Machine
+  // Floor, which is machine-wide and fed from live runs (`/machine/floor`).
+  if (artifactTab === "agents" && ticket) {
+    return (
+      <div className="artifact-agents-pane">
+        <HiveErrorBoundary>
+          {/* The map draws from an injected clock (lg-hive-office-2869), so it
+              needs a provider: the per-ticket panel that used to mount one is
+              gone. The wall clock, at 1x. */}
+          <HiveClockProvider speedMultiplier={1} timelineKey={`agents:${ticket.id}`}>
+            <HiveAgentMap ticket={ticket} />
+          </HiveClockProvider>
+        </HiveErrorBoundary>
+      </div>
+    );
+  }
 
   if (artifactTab === "approvals") return <ApprovalsView ticket={ticket} />;
 

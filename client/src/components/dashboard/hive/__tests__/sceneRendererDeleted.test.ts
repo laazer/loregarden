@@ -1,7 +1,7 @@
 // lg-hive-office-3496 — the unmounted Pixi renderer under
 // components/dashboard/hive/scene/ is deleted, every reader of it goes with it,
 // and the two guarantees that must SURVIVE the deletion (noWhiteTexture's
-// zero-Texture.WHITE assertion, R4/D11; HiveSimulationPanel's doc comment) stay
+// zero-Texture.WHITE assertion, R4/D11; the CSS-only floor's doc comment) stay
 // honest. Structural, because nothing here is observable at runtime: a deleted
 // directory has no behaviour to render.
 import fs from "node:fs";
@@ -17,7 +17,9 @@ import {
 
 const SCENE_DIR = path.join(HIVE_DIR, "scene");
 const NO_WHITE_TEXTURE = path.join(HIVE_DIR, "__tests__/noWhiteTexture.test.ts");
-const PANEL = path.join(CLIENT_SRC, "components/dashboard/HiveSimulationPanel.tsx");
+// lg-hive-workplace-900 deleted the per-ticket panel; the CSS-only claim it
+// carried now sits on the floor itself, which is where this guard reads it.
+const FLOOR = path.join(HIVE_DIR, "HiveCssFloor.tsx");
 
 /** Every `path.join("a", "b")` whose arguments are all string literals. */
 function literalPathJoins(source: string): string[] {
@@ -32,9 +34,9 @@ function toContainLiterals(source: string): string[] {
   return [...source.matchAll(/toContain\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1]);
 }
 
-/** The `/** … *\/` block immediately above `export function HiveSimulationPanel`. */
+/** The `/** … *\/` block immediately above `export function HiveCssFloor`. */
 function panelDocComment(source: string): string {
-  const before = source.slice(0, source.indexOf("export function HiveSimulationPanel"));
+  const before = source.slice(0, source.indexOf("export function HiveCssFloor"));
   const blocks = [...before.matchAll(/\/\*\*[\s\S]*?\*\//g)];
   return blocks.length === 0 ? "" : blocks[blocks.length - 1][0];
 }
@@ -143,19 +145,19 @@ describe("noWhiteTexture.test.ts survives the deletion, rewritten (R3)", () => {
   });
 });
 
-describe("HiveSimulationPanel's doc comment stops pointing at hive/scene (R6)", () => {
+describe("the floor's doc comment stops pointing at hive/scene (R6)", () => {
   // The scan in R2 cannot see this: the comment spells the path with a
   // trailing space (`hive/scene for a later opt-in`), not as a specifier.
   it("no longer claims Pixi scene code remains under hive/scene", () => {
-    const comment = panelDocComment(fs.readFileSync(PANEL, "utf8"));
+    const comment = panelDocComment(fs.readFileSync(FLOOR, "utf8"));
     expect(comment).not.toContain("hive/scene");
   });
 
   // BREAK: deleting the whole doc comment also removes the claim. What the
-  // comment says that is still TRUE — the panel is CSS-only so the Dashboard
+  // comment says that is still TRUE — the floor is CSS-only so the Dashboard
   // critical path cannot hang on WebGL init — must survive the edit.
   it("keeps the CSS-only, no-WebGL-on-the-critical-path rationale", () => {
-    const comment = panelDocComment(fs.readFileSync(PANEL, "utf8"));
+    const comment = panelDocComment(fs.readFileSync(FLOOR, "utf8"));
     expect(comment).toContain("CSS-only");
     expect(comment).toContain("WebGL");
   });

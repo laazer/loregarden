@@ -81,3 +81,27 @@
   z-index: 1;
   margin-left: auto;
 }
+
+/*
+ * The run the Machine Floor asked about has nothing waiting on it.
+ *
+ * `lg-hive-workplace-900`, R14-c. The drawer says so, naming the run, rather
+ * than landing the operator on somebody else's card.
+ */
+.inbox-scoped-miss {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg2);
+}
+
+.inbox-scoped-miss__text {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}

@@ -22,6 +22,8 @@ const SNAPSHOT: QueueStatusSnapshot = {
       elapsed_seconds: 12,
       status: 'running',
       agent_id: 'dev',
+      assigned_at: null,
+      last_seen_at: null,
     },
   ],
   queued_runs: [],

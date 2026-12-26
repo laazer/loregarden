@@ -1,3 +1,9 @@
+// kept-for: lg-hive-office-3540 - `poseAt` is position as a pure function of
+// scene time, which is exactly the shape that ticket restores to the floor.
+// main's `useFloorMotion` integrates position from frame deltas instead, so
+// nothing imports this module today; the three `it.failing` cases in
+// hiveClockFloor.test.tsx are written against it and go green when it is wired
+// back in.
 import type { HiveOfficeErrand } from "./layouts/officeplaceLayout";
 import { findPathTiles, type TilePoint, type WalkGrid } from "./pathfinding";
 import type { HiveAgentMotion } from "./worldModel";

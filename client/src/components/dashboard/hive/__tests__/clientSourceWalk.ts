@@ -47,7 +47,7 @@ export function clientSources(): SourceFile[] {
 
 // Only the forms that make a module RESOLVE: a bare mention in a comment or a
 // forbidden-string list is not an import, and two of this ticket's guarantees
-// (purity.test.ts's "pixi.js" literal, HiveSimulationPanel's doc comment) are
+// (purity.test.ts's "pixi.js" literal, the floor's doc comment) are
 // exactly such mentions. Those are checked by name, not by this scan.
 const SPECIFIER =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bjest\.mock\s*\(\s*)["']([^"']+)["']/g;

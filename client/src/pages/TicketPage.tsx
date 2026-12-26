@@ -40,19 +40,23 @@ import "./TicketPage.css";
 
 /**
  * The page's views. Ticket holds the reading tabs; Chat is Baxter's thread with
- * the ticket's cards beside it; Diff and Hive each fill the page.
+ * the ticket's cards beside it; Diff fills the page.
+ *
+ * The Hive view went with `lg-hive-workplace-900`: the office floor it filled
+ * the page with is machine-wide now and lives at `/machine/floor`, and the
+ * half that was genuinely per-ticket — the agent map of this ticket's own tool
+ * calls — is a reading tab beside the others.
  */
-type TicketView = "ticket" | "chat" | "diff" | "hive";
+type TicketView = "ticket" | "chat" | "diff";
 
-const VIEW_LABELS: Record<TicketView, string> = { ticket: "Ticket", chat: "Chat", diff: "Diff", hive: "Hive" };
-const VIEWS: readonly TicketView[] = ["ticket", "chat", "diff", "hive"];
+const VIEW_LABELS: Record<TicketView, string> = { ticket: "Ticket", chat: "Chat", diff: "Diff" };
+const VIEWS: readonly TicketView[] = ["ticket", "chat", "diff"];
 const READING_TABS: readonly ArtifactTab[] = ["timeline", "outputs", "pr", "approvals"];
-const MORE_READING_TABS: readonly ArtifactTab[] = ["monitor"];
+const MORE_READING_TABS: readonly ArtifactTab[] = ["agents", "monitor"];
 
 function viewForTab(tab: ArtifactTab): TicketView {
   if (tab === "chat") return "chat";
   if (tab === "diff") return "diff";
-  if (tab === "hive") return "hive";
   return "ticket";
 }
 
@@ -76,7 +80,7 @@ export function TicketPage() {
   const { expandedTicketIds, toggleExpanded, openEditorFile } = useUiStore();
   const expandedSet = useMemo(() => new Set(expandedTicketIds), [expandedTicketIds]);
   const [createRequest, setCreateRequest] = useState<CreateWorkItemRequest | null>(null);
-  // The reading tab to return to from Diff or Hive.
+  // The reading tab to return to from Diff.
   const [lastReadingTab, setLastReadingTab] = useState<ArtifactTab>(DEFAULT_ARTIFACT_TAB);
 
   useEffect(() => {

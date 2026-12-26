@@ -172,6 +172,7 @@ export function ApprovalCard({
   impactText,
   stagedAnswer,
   onOpenReview,
+  focusTitle = false,
 }: {
   approval: Approval;
   onApprove: (payload?: ApprovalResolvePayload) => void;
@@ -207,6 +208,15 @@ export function ApprovalCard({
    * it into (a container pane, the review page itself), which removes the button.
    */
   onOpenReview?: () => void;
+  /**
+   * Take focus on mount, on the card's own title.
+   *
+   * For a surface that opened the drawer *about one run* — the Machine Floor's
+   * blocked and awaiting click-through — where landing on the inbox's first
+   * control would make the operator hunt for the card they just asked for.
+   * `-1`, so this adds a focus target and not a tab stop.
+   */
+  focusTitle?: boolean;
 }) {
   // A decision block is asked the way an agent's question is — same payload
   // shape, same options, same answer — so it shares the whole question path.
@@ -273,6 +283,14 @@ export function ApprovalCard({
   );
 
   const clamped = collapsible && bodyOverflows;
+
+  // Focus the card the caller asked for, once, on mount. Not on every render:
+  // the approvals query polls every five seconds, and re-taking focus on each
+  // poll would fight whatever the operator moved to inside the card.
+  const titleRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusTitle) titleRef.current?.focus();
+  }, [focusTitle]);
 
   useEffect(() => {
     setAnswers({});
@@ -394,7 +412,11 @@ export function ApprovalCard({
         style={clamped ? { maxHeight: COLLAPSED_BODY_MAX_HEIGHT } : undefined}
       >
       <div ref={bodyRef} style={{ padding: 12 }}>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+        <div
+          ref={titleRef}
+          tabIndex={focusTitle ? -1 : undefined}
+          style={{ fontWeight: 600, marginBottom: 8 }}
+        >
           {approval.title}
           {approval.merged_later ? (
             <>

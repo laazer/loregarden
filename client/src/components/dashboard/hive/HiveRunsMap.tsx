@@ -254,7 +254,7 @@ interface RunView {
  * `--hive-map-pulse-ms` runs for 900 ms of REAL time whatever the scene speed; measuring the
  * windows in scene ms would pull the line off the spoke a quarter of the way across at 4x,
  * and the provider carrying that speed sits above the view switch, so a map opened after the
- * office floor was left fast inherits it (HiveSimulationPanel.tsx:189, uiStore `hiveSpeedIndex`).
+ * office floor was left fast inherits it (the floor's own speed provider).
  * Scene time also STOPS while the tab is hidden (HiveClock.tsx re-rates to 0), so a flight
  * interrupted by switching tabs would still be open ten minutes later and replay on return —
  * the stranded pulse this ticket exists to remove (AC9, D6). Real time is what both the

@@ -66,6 +66,25 @@ LIVE_ORCHESTRATION_STATUSES = (
     OrchestrationRunStatus.RUNNING,
 )
 
+#: Sorts ahead of nothing: a claim with no time on it is not the oldest claim,
+#: so it takes the tail rather than desk zero.
+_NO_CLAIM_TIME = datetime.max.replace(tzinfo=timezone.utc)
+
+
+def _claim_order(assigned_at: datetime | None, run_id: str) -> tuple[int, datetime, str]:
+    """The feed's promised order for one card: claim time, then run id.
+
+    `assigned_at` must already be the UTC-normalised value — the column reads
+    back naive from SQLite, and comparing a naive stamp against an aware one
+    raises `TypeError` rather than merely sorting oddly. The run id breaks a tie
+    so two claims in the same instant still have exactly one answer, including
+    among the untimed tail.
+    """
+    if assigned_at is None:
+        return (1, _NO_CLAIM_TIME, run_id)
+    return (0, assigned_at, run_id)
+
+
 #: Statuses that mean "still waiting to start". Lives here rather than in
 #: queue_lanes because the queue's own reads need it too, and one of the two
 #: reading a narrower set than the other is how the board came to report a
@@ -759,15 +778,27 @@ class ParallelQueueService:
                 card.update(
                     {
                         "slot_number": slot.slot_number,
-                        "assigned_at": slot.assigned_at.isoformat() if slot.assigned_at else None,
+                        # The normalised value, not `slot.assigned_at` raw: the
+                        # column reads back naive from SQLite, and an offsetless
+                        # ISO date-time is not an instant — a browser reads it as
+                        # local time. Same reason as `queue_cards._stamp`.
+                        "assigned_at": assigned_at.isoformat() if assigned_at else None,
                         # The slot's own clock, not the current run's: a lane has
                         # been busy since it was claimed, across every stage.
                         "elapsed_seconds": int(elapsed),
                     }
                 )
-                active_runs.append(card)
+                active_runs.append((_claim_order(assigned_at, card["run_id"]), card))
 
-            return active_runs
+            # Sorted here, after `_occupant_card`, so one order covers both
+            # occupant kinds. Slot number is not the order: slots are reused, so
+            # slot 1 may hold a newer claim than slot 4's, and the read itself
+            # has no `order_by` to promise anything. The Floor keeps a character
+            # at the desk its run was first given, so an order that changes
+            # between two reads of unchanged data reshuffles the office on every
+            # poll.
+            active_runs.sort(key=lambda entry: entry[0])
+            return [card for _key, card in active_runs]
 
         except Exception:
             # Re-raised, not absorbed: `[]` is also what a healthy idle pool
