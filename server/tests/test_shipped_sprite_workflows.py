@@ -25,20 +25,11 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.agent_group_validation import validate_agent_groups
-from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
 from loregarden.services.studio_agent_config import load_role_body
 from loregarden.services.studio_service import _studio_stage_from
-from loregarden.services.studio_workflow_validation import (
-    validate_alternative_groups,
-    validate_classify_routes_are_selectable,
-    validate_has_terminal_stage,
-    validate_stage_agent_ids,
-    validate_stage_route_targets,
-    validate_stage_skill_names,
-)
+from loregarden.services.studio_workflow_validation import validate_workflow_definition
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, select
 
@@ -134,15 +125,7 @@ def _validate_template_graph(
             if skill_name and skill_name not in skill_slugs:
                 raise ValueError(f"Unknown skill_name '{skill_name}' on stage '{stage.key}'")
 
-    validate_stage_agent_ids(session, stages)
-    validate_stage_route_targets(stages)
-    validate_classify_routes_are_selectable(stages)
-    validate_has_terminal_stage(stages)
-    validate_stage_skill_names(stages)
-    validate_alternative_groups(stages)
-    validate_agent_groups(session, stages, transitions)
-    for stage in stages:
-        validate_against_catalog(stage.exit_actions)
+    validate_workflow_definition(session, stages, transitions)
 
 
 def _setup_sprite_batch_at_approval(session: Session):
