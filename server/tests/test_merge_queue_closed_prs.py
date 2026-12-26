@@ -17,7 +17,7 @@ from loregarden.models.domain.pull_request_enums import PullRequestState
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.invariants import run_invariant
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
-from loregarden.services.merge_queue_reports import report_stopped
+from loregarden.services.merge_queue_reports import file_stopped_card
 from sqlmodel import Session
 from tests.factories import make_workspace
 
@@ -73,7 +73,7 @@ def test_a_stopped_entry_whose_pr_closed_is_withdrawn_and_its_card_closed(
     db_session: Session, workspace: Workspace, closed: PullRequestState
 ):
     entry = _entry(db_session, workspace, 879, MergeQueueState.FAILED, 1)
-    card = report_stopped(db_session, entry, MergeQueueStopReason.CHECKS_FAILED)
+    card = file_stopped_card(db_session, entry, MergeQueueStopReason.CHECKS_FAILED)
 
     check = _run(db_session, _GitHub({879: closed}))
 

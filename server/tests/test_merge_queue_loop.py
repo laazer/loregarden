@@ -20,6 +20,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     Approval,
+    LandingHold,
     MergeQueueEntry,
     MergeQueueState,
     MergeQueueStopReason,
@@ -40,7 +41,12 @@ from loregarden.services.merge_queue_cards import queue_card_title
 from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.merge_queue_github import RequiredChecksUnavailable, StagedPullRequest
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
-from loregarden.services.merge_queue_reports import MergeQueueStopCard
+from loregarden.services.merge_queue_reports import (
+    CHANGE_AT_FAULT,
+    NOTHING_JUDGED,
+    MergeQueueStopCard,
+    file_stopped_card,
+)
 from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
 from loregarden.services.pull_request_merge import MergeFailed, MergeUnanswered
 from loregarden.services.tickets.ticket_pull_request import GhCheck
@@ -468,6 +474,10 @@ def test_a_conflict_fails_with_its_paths_and_the_next_entry_still_runs(
     session, workspace, repo, github, entry, caplog
 ):
     conflicting = _ticket(session, workspace, "lg-2")
+    # No repair turn may resolve it, so it is a person's from the first cycle.
+    conflicting.git_automation_json = '{"auto_resolve_conflicts": false}'
+    session.add(conflicting)
+    session.commit()
     git(repo, "branch", "integration/lg-2", "main")
     head = commit_file(repo, "integration/lg-2", "seed.txt", "one\nTWO-branch\nthree\n")
     git(repo, "push", "-q", "origin", f"{head}:refs/heads/publish/integration/lg-2")
@@ -1079,6 +1089,16 @@ def _card(session, entry) -> Approval:
     ).one()
 
 
+def _card_once_a_persons(session, entry, reason) -> Approval:
+    """The stop's card: filed at once, or once the hold it became runs out of moves."""
+    if reason in CHANGE_AT_FAULT | NOTHING_JUDGED:
+        held = session.get(LandingHold, entry.ticket_id)
+        assert held.entry_id == entry.id, "the machine owes it a move"
+        assert not session.exec(select(Approval)).all(), "and no person is asked yet"
+        file_stopped_card(session, entry, reason, automatic="out of moves")
+    return _card(session, entry)
+
+
 def test_every_stop_reason_has_a_case_that_reaches_it():
     assert set(STOP_CASES) == set(MergeQueueStopReason) - {MergeQueueStopReason.NONE}
 
@@ -1093,7 +1113,7 @@ def test_every_stop_records_its_coded_reason_and_the_action_on_its_card(
 
     assert entry.state in (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT), entry.detail
     assert entry.stop_reason is reason
-    card = _card(session, entry)
+    card = _card_once_a_persons(session, entry, reason)
     assert MergeQueueStopCard.model_validate_json(card.tool_input_json).stop_reason is reason
     checklist = json.loads(card.checklist_json)
     assert checklist and checklist[0] == STOP_POLICIES[reason].action
@@ -1143,8 +1163,8 @@ def test_a_recoverable_stop_retries_up_to_the_bound_then_asks_a_person(
     session.refresh(entry)
     assert entry.state in (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT)
     assert (entry.auto_retries, entry.stop_reason) == (bound, reason)
-    card = MergeQueueStopCard.model_validate_json(_card(session, entry).tool_input_json)
-    assert card.stop_reason is reason
+    card = _card_once_a_persons(session, entry, reason)
+    assert MergeQueueStopCard.model_validate_json(card.tool_input_json).stop_reason is reason
 
 
 def test_a_flaky_check_retry_lands_once_the_check_passes(session, workspace, github, entry):

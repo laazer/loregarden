@@ -56,7 +56,7 @@ from tests.db_templates import (
 )
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
 from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
@@ -78,7 +78,7 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
-    "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
+    "pass_receipt", OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
 )
 pass_receipt = importlib.util.module_from_spec(_RECEIPTS)
 _RECEIPTS.loader.exec_module(pass_receipt)
@@ -123,6 +123,7 @@ _ENGINE_BINDINGS = (
     "loregarden.services.stages.stage_fanout_service.engine",
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
+    "loregarden.services.landing_repairs.engine",
     "loregarden.services.tree_publish_scheduler.engine",
     "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",

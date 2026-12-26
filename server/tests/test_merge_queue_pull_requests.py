@@ -21,15 +21,15 @@ from loregarden.models.domain import (
     MergeQueueAdmission,
     MergeQueueEntry,
     MergeQueueState,
-    MergeQueueStopReason,
     PullRequestState,
 )
-from loregarden.services import merge_queue_loop
+from loregarden.models.domain.enums import utcnow
+from loregarden.services import merge_queue_author_grace, merge_queue_loop
 from loregarden.services.git.git_automation import StepResult, push_commit_as
 from loregarden.services.merge_queue import QueueRefusal, retry
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.merge_queue_pull_heads import pin_ref
-from loregarden.services.merge_queue_reports import queue_card_title, report_stopped
+from loregarden.services.merge_queue_reports import queue_card_title
 from loregarden.services.merge_queue_requests import enqueue_pull_request
 from sqlmodel import select
 from tests.test_merge_queue_loop import (  # noqa: F401 - fixtures by name
@@ -224,7 +224,7 @@ def test_a_push_refused_by_its_lease_says_the_branch_moved(session, workspace, a
     assert "stale info" in entry.detail
 
 
-def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_inbox_card(
+def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_card_only_after_its_grace(
     session, workspace, authors, opened
 ):
     entry = _enqueue(session, workspace, authors)
@@ -235,9 +235,12 @@ def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_inbox_card(
     _cycle(session, workspace, authors)
     session.refresh(entry)
     assert entry.state is MergeQueueState.FAILED
-    report_stopped(
-        session, entry, MergeQueueStopReason.CHECKS_FAILED
-    )  # a later report refreshes the card, never duplicates it
+    assert session.exec(select(Approval)).all() == [], "its author was told on the PR"
+    entry.state_changed_at = utcnow() - merge_queue_author_grace.GRACE
+    session.add(entry)
+    session.commit()
+    merge_queue_author_grace.report_unanswered_author_stops(session)
+    merge_queue_author_grace.report_unanswered_author_stops(session)
 
     cards = session.exec(select(Approval).where(Approval.title == queue_card_title(entry))).all()
     assert len(cards) == 1

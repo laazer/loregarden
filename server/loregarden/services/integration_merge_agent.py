@@ -90,6 +90,7 @@ from loregarden.services.integration_merge_budget import (
     harness_retry_at,
     merge_turn_refusal,
     refused_turns,
+    turn_report,
 )
 from loregarden.services.organization_gate_service import (
     CheckerResult,
@@ -137,11 +138,15 @@ class MergeResolution:
     ok: bool
     detail: str = ""
     kind: BlockKind | None = None
+    #: The turn was handed a failure and left the code as it was. The cause may
+    #: sit outside the code (a stale ticket record it corrected over MCP), so
+    #: the caller asks the failed step again before it asks a person.
+    unchanged: bool = False
 
 
-def _refused(detail: str) -> MergeResolution:
+def _refused(detail: str, *, unchanged: bool = False) -> MergeResolution:
     """The turn tried, and what it produced was not accepted."""
-    return MergeResolution(False, detail, BlockKind.WORK)
+    return MergeResolution(False, detail, BlockKind.WORK, unchanged=unchanged)
 
 
 def _unable(detail: str) -> MergeResolution:
@@ -168,6 +173,7 @@ def merge_base_by_agent(
     files: tuple[str, ...],
     about: str = "",
     failing: str = "",
+    failing_at: str = "",
 ) -> MergeResolution:
     """Have the repair agent merge ``base`` into ``branch``. Blocks while it runs.
 
@@ -179,6 +185,10 @@ def merge_base_by_agent(
     conflict, and a turn that leaves the clean merge unchanged is refused: the
     branch would take the base and still fail.
 
+    ``failing_at`` is the tip ``failing`` was seen on. A branch still there gets
+    the turn even when it already holds ``base``, with nothing to merge and only
+    the failure to fix; one that has moved has answered it, and gets none.
+
     ``ok`` means the caller's refresh can be retried: the branch was merged
     here, or by a concurrent caller while this one waited for the lock.
     """
@@ -189,7 +199,9 @@ def merge_base_by_agent(
         branch_sha, base_sha = tips.of(branch), tips.of(base)
         if not branch_sha or not base_sha:
             return MergeResolution(False, tips.error or f"cannot read {branch} and {base}")
-        if is_ancestor(repo_root, base_sha, branch_sha):
+        if failing_at and branch_sha != failing_at:
+            return MergeResolution(True, f"{branch} moved past {failing_at[:12]} already")
+        if is_ancestor(repo_root, base_sha, branch_sha) and not (failing and failing_at):
             return MergeResolution(True, "already merged by a concurrent turn")
         refusal = merge_turn_refusal(session, workspace, root, branch_sha=branch_sha)
         if refusal:
@@ -197,10 +209,10 @@ def merge_base_by_agent(
         refused = refused_turns(session, root, branch_sha=branch_sha)
         run = _start_run(session, workspace, root, branch=branch, branch_sha=branch_sha)
         logger.warning(
-            "Branch %s cannot take %s (conflicts in %s); running merge turn %s",
+            "Branch %s cannot take %s (%s); running merge turn %s",
             branch,
             base,
-            ", ".join(files),
+            f"conflicts in {', '.join(files)}" if files else "the result fails its tests",
             run.run_code,
         )
 
@@ -260,7 +272,7 @@ def merge_base_by_agent(
                     files=files,
                     # A retry on the same tip is told why the last one was refused
                     # and what it said, so it is not the same turn again.
-                    refused=_previous_turn(refused[-1]) if refused else "",
+                    refused=turn_report(refused[-1]) if refused else "",
                     about=about,
                     failing=failing,
                     move=mover(
@@ -296,14 +308,6 @@ def merge_base_by_agent(
                 ),
             )
         return resolution
-
-
-def _previous_turn(run: AgentRun) -> str:
-    """Why ``run`` was refused, then what its agent said, for the retry's brief."""
-    said = run.stdout.strip()
-    if not said:
-        return run.stderr
-    return f"{run.stderr.strip()}\n\nWhat that turn said before it ended:\n{said[-2000:]}"
 
 
 def _start_run(
@@ -521,17 +525,23 @@ def _settle(
     """Commit what the turn staged, then check the commit; ``tree``'s HEAD is it on success."""
     branch_sha, base_sha = tips
     committed = _commit_staged_merge(
-        repo_root, tree, subject=f"Merge {base} into {branch}", tips=tips
+        repo_root, tree, subject=_subject(tree, branch=branch, base=base), tips=tips
     )
     if not committed.ok:
         return committed
     verdict = _verify(tree, branch_sha=branch_sha, base_sha=base_sha, files=files)
     if not verdict.ok:
         return verdict
-    verdict = _keeps_branch_work(tree, branch=branch)
+    verdict = _keeps_branch_work(tree, branch=branch, tips=tips)
     if not verdict.ok:
         return verdict
     return _grade(tree, base=base, base_sha=base_sha, branch_sha=branch_sha)
+
+
+def _subject(tree: Path, *, branch: str, base: str) -> str:
+    if rev(tree, "MERGE_HEAD"):
+        return f"Merge {base} into {branch}"
+    return f"Fix what fails on {branch}'s landing"
 
 
 def _clean_merge_tree(tree: Path) -> str:
@@ -550,18 +560,36 @@ def _changed_the_clean_merge(tree: Path, clean_tree: str) -> MergeResolution:
     if committed.stdout.strip() == clean_tree:
         return _refused(
             "the turn changed nothing over git's clean merge, so the tests it was handed "
-            "still fail on it"
+            "still fail on it",
+            unchanged=True,
         )
     return MergeResolution(True)
 
 
-def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
+def _keeps_branch_work(tree: Path, *, branch: str, tips: tuple[str, str]) -> MergeResolution:
     """Refuse a resolution that deleted a file only ``branch`` added.
 
     Such a file holds a landing the base has never had, and dropping it is a
     person's decision (8ee19bc68 dropped lg-milestone-that-1316's six files
-    this way, and every ancestry check read them as held).
+    this way, and every ancestry check read them as held). The gate reads
+    merges only, so a fix with no merge under it is asked the same thing here:
+    deleting the failing test is not a fix.
     """
+    branch_sha, base_sha = tips
+    if rev(tree, "HEAD^") == branch_sha and not rev(tree, "HEAD^2"):
+        dropped, error = _paths(
+            tree, "diff", "--name-only", "-M", "--diff-filter=D", branch_sha, "HEAD"
+        )
+        if error:
+            return _unable(error)
+        own = [
+            path
+            for path in filter(None, dropped.split(", "))
+            if git_in(tree, "cat-file", "-e", f"{base_sha}:{path}").returncode != 0
+        ]
+        if not own:
+            return MergeResolution(True)
+        return _refused(f"the fix deletes files only {branch} added: {', '.join(own)}. Keep them.")
     checked = check_merge_drops(tree, "HEAD")
     if checked.ok:
         return MergeResolution(True)
@@ -582,19 +610,8 @@ def _paths(tree: Path, *args: str) -> tuple[str, str]:
     return ", ".join(sorted(set(listed.stdout.split()))), ""
 
 
-def _commit_staged_merge(
-    repo_root: Path, tree: Path, *, subject: str, tips: tuple[str, str]
-) -> MergeResolution:
-    """Write the merge the turn staged as a commit of both tips, and point HEAD at it.
-
-    A turn that committed the merge itself has nothing staged left; its commit
-    is checked by `_verify` like this one.
-    """
-    branch_sha, base_sha = tips
-    if not rev(tree, "MERGE_HEAD"):
-        return MergeResolution(True)
-    if rev(tree, "HEAD") != branch_sha:
-        return _refused("HEAD moved during the merge; nothing was committed")
+def _all_staged(tree: Path) -> MergeResolution:
+    """Whether the turn left nothing behind that its commit would silently drop."""
     for args, problem in (
         (("diff", "--name-only", "--diff-filter=U"), "left conflicts unresolved in"),
         (("diff", "--name-only"), "left changes it did not stage in"),
@@ -603,6 +620,32 @@ def _commit_staged_merge(
         named, error = _paths(tree, *args)
         if error or named:
             return _unable(error) if error else _refused(f"the merge turn {problem}: {named}")
+    return MergeResolution(True)
+
+
+def _commit_staged_merge(
+    repo_root: Path, tree: Path, *, subject: str, tips: tuple[str, str]
+) -> MergeResolution:
+    """Write the merge the turn staged as a commit of both tips, and point HEAD at it.
+
+    A turn that committed the merge itself has nothing staged left; its commit
+    is checked by `_verify` like this one. On a branch that already held the
+    base there is no merge: what is staged is a fix, a commit of one parent.
+    """
+    branch_sha, base_sha = tips
+    merging = bool(rev(tree, "MERGE_HEAD"))
+    if not merging:
+        staged, error = _paths(tree, "diff", "--cached", "--name-only")
+        if error:
+            return _unable(error)
+        if not staged:
+            committed = rev(tree, "HEAD") != branch_sha
+            return MergeResolution(True) if committed else _all_staged(tree)
+    if rev(tree, "HEAD") != branch_sha:
+        return _refused("HEAD moved during the merge; nothing was committed")
+    unstaged = _all_staged(tree)
+    if not unstaged.ok:
+        return unstaged
     written = git_in(tree, "write-tree")
     if written.returncode != 0:
         return _unable(f"cannot write the merge: {git_words(written, 'write-tree')}")
@@ -614,8 +657,7 @@ def _commit_staged_merge(
         *sign,
         "-p",
         branch_sha,
-        "-p",
-        base_sha,
+        *(["-p", base_sha] if merging else []),
         "-m",
         subject,
     )
@@ -623,7 +665,8 @@ def _commit_staged_merge(
         return _unable(f"cannot commit the merge: {git_words(commit, 'commit-tree')}")
     # Leave the merge (index and files stay) and stand on the commit, so the
     # gates' diff from the base tip reads this commit and nothing else.
-    for args in (("merge", "--quit"), ("reset", "--soft", commit.stdout.strip())):
+    leave = (("merge", "--quit"),) if merging else ()
+    for args in (*leave, ("reset", "--soft", commit.stdout.strip())):
         moved = git_in(tree, *args)
         if moved.returncode != 0:
             return _unable(f"cannot check out the merge: {git_words(moved, args[0])}")
@@ -666,6 +709,7 @@ def _run_agent(
             about=about,
             failing=failing,
             budget_seconds=budget,
+            merging=bool(rev(tree, "MERGE_HEAD")),
         ),
         run_id=run.id,
         workspace_slug=workspace.slug or "",
@@ -691,6 +735,7 @@ def merge_brief(
     about: str = "",
     failing: str = "",
     budget_seconds: int | None = None,
+    merging: bool = True,
 ) -> str:
     branch_sha, base_sha = tips
     about = about or (
@@ -726,6 +771,7 @@ def merge_brief(
             failing=failing,
             previous=previous,
             budget=budget,
+            merging=merging,
         )
     return (
         f"# Merge `{base}` into `{branch}`\n\n"
@@ -866,32 +912,43 @@ def _failing_brief(
     failing: str,
     previous: str,
     budget: str,
+    merging: bool,
 ) -> str:
-    """The brief for a merge git made cleanly whose tests fail (`waiting_tree_check`)."""
+    """The brief for a branch whose landing checks fail with no conflict to resolve."""
     branch_sha, base_sha = tips
+    span = "HEAD...MERGE_HEAD" if merging else f"{base_sha[:12]}..HEAD"
+    standing = (
+        f"This working tree is detached at `{branch}` ({branch_sha[:12]}) and mid-merge with "
+        f"`{base}` ({base_sha[:12]}). git merged without conflicts, but the checks fail on the "
+        f"result. If the branch passed on the `{base}` it last took, the failure comes from "
+        f"`{base}`'s newer commits meeting this branch's work: a renamed import, a changed "
+        "fixture, a test that now contradicts a change on the other side."
+        if merging
+        else f"This working tree is detached at `{branch}` ({branch_sha[:12]}), which already "
+        f"holds `{base}` ({base_sha[:12]}): there is nothing to merge. The checks its landing "
+        "runs fail on it as it stands."
+    )
     return (
         f"# Fix `{branch}` so it passes on `{base}`\n\n"
         f"{about}\n\n"
-        f"This working tree is detached at `{branch}` ({branch_sha[:12]}) and mid-merge with "
-        f"`{base}` ({base_sha[:12]}). git merged without conflicts, but the workspace's land "
-        f"verification fails on the result. The branch passed on the `{base}` it last took, so "
-        f"the failure comes from `{base}`'s newer commits meeting this branch's work: a renamed "
-        "import, a changed fixture, a test that now contradicts a change on the other side.\n\n"
+        f"{standing}\n\n"
         "## What failed\n"
         f"```\n{_tail(failing, 6000)}\n```\n\n"
         f"{budget}"
         f"{previous}"
         "## Do\n"
         "1. Read the first failure, not the loudest. For the file it names, read what each side "
-        "meant: `git log --oneline HEAD...MERGE_HEAD -- <file>`.\n"
+        f"meant: `git log --oneline {span} -- <file>`.\n"
         "2. Fix it so both intents survive. Do not revert either side's change to make a test "
         "pass.\n"
         "3. `git add` each fix as soon as you make it, before running anything.\n"
         "4. Run the failing tests named above, once, and fix what is still red. Leave no "
         "unstaged change and no untracked file.\n\n"
-        "Do not commit. Loregarden writes the merge commit from what you staged, runs the "
-        f"workspace gates on what it adds over `{base}`, and moves `{branch}` only if they pass "
-        "and you changed something: git's merge alone is what fails.\n\n"
+        "Do not commit. Loregarden writes the commit from what you staged, runs the workspace "
+        f"gates on what it adds over `{base}`, and moves `{branch}` only if they pass and you "
+        "changed something: the tree as it stands is what fails. When the cause is not in the "
+        "code (a ticket's stale fix-coverage record, say), correct it with the loregarden tools, "
+        "stage nothing, and say what you corrected: the failed check is then run again.\n\n"
         "## Do not\n"
         "- commit, push, switch branches, rebase, reset, or abort the merge;\n"
         f"- delete a file that only `{branch}` added;\n"

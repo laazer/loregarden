@@ -81,16 +81,16 @@ def test_a_usage_limited_turn_spends_no_attempt(tree: Tree):
     assert refused_turns(tree.session, tree.root, branch_sha=tree.tip) == []
 
 
-def test_the_card_says_when_the_next_turn_runs_and_no_turn_runs_before_then(tree: Tree):
+def test_a_backoff_holds_the_next_turn_and_files_no_card(tree: Tree):
     with mock.patch.object(integration_merge_agent, "_run_agent", side_effect=_quota) as turn:
         for _ in range(3):
             with pytest.raises(IntegrationConflictError):
                 tree.resolve()
 
     assert turn.call_count == 1, "the backoff holds the next turn"
-    impact = tree.card().impact
-    assert "could not attempt the merge" in impact
-    assert "next turn runs after" in impact
+    assert tree.cards() == [], "a backoff is a wait, not a person's decision"
+    assert "could not attempt the merge" in tree.refusal()
+    assert "next turn runs after" in tree.refusal()
     assert "0 of 2 attempts used" in tree.refusal()
 
 
