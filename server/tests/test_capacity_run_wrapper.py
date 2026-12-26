@@ -10,7 +10,9 @@ of times before behaving like `capacity run`. The policy under test:
 - a line that stopped moving (exit 75) is not a ledger failure: it is not
   retried, and the message says the push was still queued, not that the ledger
   broke — with a terminal or without one;
-- at a terminal, the person chooses: proceed unreserved, retry, or stop.
+- at a terminal, the person chooses: proceed unreserved, retry, or stop;
+- a tty on stdin alone is not a person: an agent's push, whose output is a pipe,
+  must fail rather than block on a prompt nobody can read.
 """
 
 from __future__ import annotations
@@ -231,7 +233,8 @@ def _at_terminal(tmp_path: Path, fake_cli: Path, answer: str, *command: str, **e
         cwd=tmp_path,
         stdin=terminal,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        # The prompt goes to stderr: a person who can answer it can also read it.
+        stderr=terminal,
     )
     os.close(terminal)
     try:
@@ -281,6 +284,35 @@ def test_at_a_terminal_a_stalled_line_lets_the_person_choose(
     assert code == expected_code
     assert _calls(tmp_path) == expected_calls
     assert marker.exists() is ran
+
+
+def test_a_tty_on_stdin_alone_is_not_a_person_and_never_blocks(tmp_path, fake_cli) -> None:
+    """An agent's push: git hands the hook /dev/tty, but its output is a pipe.
+
+    Checking stdin alone made the wrapper print a prompt into that pipe and wait
+    on `read` forever; the push hung until it was killed.
+    """
+    controller, terminal = pty.openpty()
+    marker = tmp_path / "ran"
+    try:
+        process = subprocess.Popen(
+            _wrap("touch", str(marker)),
+            env=_env(tmp_path, fake_cli, FAKE_STALLS="1"),
+            cwd=tmp_path,
+            stdin=terminal,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        os.close(terminal)
+        _, stderr = process.communicate(timeout=60)
+    finally:
+        os.close(controller)
+
+    assert process.returncode == 75
+    assert not marker.exists()
+    assert "still queued" in stderr
+    assert "[p] proceed without reserving" not in stderr
 
 
 @pytest.mark.parametrize(

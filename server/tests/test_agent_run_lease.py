@@ -32,10 +32,11 @@ from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_lease import (
     AGENT_RUN_LEASE,
+    EXTERNAL_HARNESS_LEASE,
     agent_run_lease_expired,
     lease_renewal,
     renew_agent_run_lease,
-    run_has_renewer,
+    run_has_local_supervisor,
 )
 from loregarden.services.runs.run_service import settle_expired_agent_runs
 from loregarden.services.tickets.ticket_service import TicketService
@@ -155,18 +156,25 @@ def test_a_reused_pid_cannot_vouch_for_a_run_it_never_belonged_to(db_session, ti
 # ---- fail closed --------------------------------------------------------
 
 
-def test_an_external_harness_run_is_never_reaped_by_the_lease(db_session, ticket):
-    """The regression that closed PR #159, pinned.
+def test_an_external_harness_run_is_never_reaped_by_THIS_lease(db_session, ticket):
+    """The regression that closed PR #159, pinned at the length it is about.
 
     That PR inferred liveness from observed `agent_runs` activity, which an
     externally-harnessed stage never produces — so a live external run looked
-    dead. The harness talks to the control plane at stage boundaries, which is a
-    report and not a heartbeat, so it has no renewer to judge it by and must
-    read as alive.
+    dead. lg-workflow-integrity-625 then killed four review runs at 10.4 minutes
+    against this ten-minute lease.
+
+    So the kind is no longer exempt (lg-carry-product-3507 gave it a renewer and
+    a two-hour lease of its own, pinned in
+    `test_external_harness_lease_reap.py`), but it is still not judged by
+    `AGENT_RUN_LEASE`, and that is the half this file owns: a run silent for
+    fifteen minutes has a local supervisor's lease' worth of silence behind it
+    and two hours of its own to go.
     """
     run = _run(db_session, ticket, age=EXPIRED, last_seen=EXPIRED, external=ExternalHarness.CODEX)
 
-    assert run_has_renewer(run) is False
+    assert run_has_local_supervisor(run) is False
+    assert EXPIRED < EXTERNAL_HARNESS_LEASE, "the fixture no longer sits inside the external lease"
     assert agent_run_lease_expired(db_session, run) is False
     assert settle_expired_agent_runs(db_session) == []
 

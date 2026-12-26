@@ -175,6 +175,9 @@ def test_the_decision_kind_is_closed(db_session: Session):
         # Normal (client tone()): a parked ticket's wait arrived (lg-living-map-3461).
         "woke_on_date",
         "woke_on_awaited_ticket",
+        # Normal (client tone()): waiting on a pull request elsewhere, and it merging.
+        "parked_on_pull_request",
+        "released_on_pull_request",
         # Normal (client tone()): a person woke it from the Waiting page.
         "woken_by_person",
         # Normal (client tone()): ordered after a sibling claiming the same files.
@@ -216,6 +219,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "routed_by_branch_paths",
         # Normal (client tone()): waits from a plan being rewritten were dropped.
         "dropped_replaced_plan_waits",
+        # Normal (client tone()): waits standing on no predicted conflict were dropped.
+        "dropped_overlap_waits",
         # Failed tone, the default: a run finished on a spec that moved under it.
         "spec_changed_under_run",
     }, "a decision kind changed — update client/src/utils/ticketHistory.ts to match"

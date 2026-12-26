@@ -19,12 +19,12 @@ from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
-from loregarden.services.reload_survivors import restart_cuts_nothing_short
+from loregarden.services.reload_survivors import CutShort, work_a_restart_cuts_short
 from loregarden.services.runs.run_concurrency import (
     ORCHESTRATION_LEASE,
     orchestration_lease_expired,
 )
-from loregarden.services.runs.run_lease import run_has_renewer
+from loregarden.services.runs.run_lease import run_has_local_supervisor
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
 from loregarden.services.tree_publish_claims import claims_here
@@ -99,7 +99,7 @@ def _silent_outside(
     follow-main reload for a day: orch_6868b8 (lg-milestone-that-776), whose
     Claude Code session last spoke at a stage start and never again, while
     nothing landed after it reached the server. Its run is not this function's
-    to reap (`run_has_renewer` fails closed); only the reload stops waiting.
+    to reap (it has no local supervisor to have died); only the reload stops waiting.
 
     `ORCHESTRATION_LEASE` is the silence after which a lane stops counting an
     orchestration as alive; the same silence stops it holding the reload.
@@ -126,7 +126,7 @@ def _silent_outside(
     def silent_run(run: AgentRun) -> bool:
         # A recorded handoff pid is this machine's own evidence; the stale-handoff
         # reaper judges those, and one still alive is work in flight.
-        if run_has_renewer(run) or run.handoff_pid is not None or not quiet(run):
+        if run_has_local_supervisor(run) or run.handoff_pid is not None or not quiet(run):
             return False
         parent = by_id.get(run.orchestration_run_id or "")
         return parent is None or quiet(parent)
@@ -237,15 +237,17 @@ def _in_flight_state(session: Session) -> dict:
     if tree_publishes:
         blockers.append("tree_publishes")
 
+    cut_short = work_a_restart_cuts_short(
+        session,
+        runs=active_agent_runs,
+        orchestrations=active_orchestrations,
+        tickets=running_workflow_tickets,
+        tree_publishes=tree_publishes,
+    )
     return {
         "blockers": blockers,
-        "all_survive": restart_cuts_nothing_short(
-            session,
-            runs=active_agent_runs,
-            orchestrations=active_orchestrations,
-            tickets=running_workflow_tickets,
-            tree_publishes=tree_publishes,
-        ),
+        "all_survive": not cut_short,
+        "waiting_on": _waiting_on(session, cut_short),
         "not_waited_on": _not_waited_on(silent_runs, silent_orchestrations),
         "active_agent_runs": [
             {
@@ -276,6 +278,34 @@ def _in_flight_state(session: Session) -> dict:
         ],
         "tree_publishes": tree_publishes,
     }
+
+
+def _waiting_on(session: Session, cut_short: CutShort) -> list[dict]:
+    """That work as a person names it: one line per ticket, and one for chat turns.
+
+    A ticket's publish outranks its stage, and its stage outranks a bare run or
+    driver: the first is the most exact thing to say about it.
+    """
+    doing: dict[str, str] = {}
+    for publish in cut_short.tree_publishes:
+        doing.setdefault(publish["root_id"], "publishing")
+    for ticket in cut_short.tickets:
+        doing.setdefault(ticket.id, f"at {ticket.workflow_stage_key}")
+    for run in cut_short.runs:
+        if run.ticket_id:
+            doing.setdefault(run.ticket_id, f"at {run.stage_key}" if run.stage_key else "running")
+    for orch in cut_short.orchestrations:
+        if orch.ticket_id:
+            doing.setdefault(orch.ticket_id, "between stages")
+    lines = []
+    for ticket_id, what in doing.items():
+        ticket = session.get(Ticket, ticket_id)
+        name = ticket.external_id if ticket is not None else ticket_id
+        lines.append({"ticket_id": ticket_id, "external_id": name, "doing": what})
+    if loose := sum(1 for run in cut_short.runs if not run.ticket_id):
+        turns = "a chat turn" if loose == 1 else f"{loose} chat turns"
+        lines.append({"ticket_id": "", "external_id": "", "doing": turns})
+    return lines
 
 
 def _tree_publishes(session: Session) -> list[dict]:

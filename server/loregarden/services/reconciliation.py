@@ -106,6 +106,7 @@ from loregarden.services.invariant_registry import (
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
     FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
+    FIX_COVERAGE_POINTERS_RESOLVE,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     FRICTION_LOOPS_KEEP_THEIR_EVIDENCE,
@@ -147,6 +148,7 @@ from loregarden.services.invariant_registry import (
     ONE_WAITING_ENTRY_PER_TICKET,
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
+    OVERLAP_WAITS_STAND_ON_A_SHARED_FILE,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
@@ -582,6 +584,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("mark_parked_waits", mark_parked_waits),
     # Before the resume: a ticket held only by the plan it is replacing.
     _invariant(NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN),
+    # And one held over a folder, or by a sibling that has since stopped.
+    _invariant(OVERLAP_WAITS_STAND_ON_A_SHARED_FILE),
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
@@ -811,6 +815,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # `blocking_issues`, and it would race the fresh re-block the detector's
     # `classified_block` discriminator exists to tell apart.
     _invariant(NO_BLOCK_OUTLIVES_A_PASSING_REPAIR),
+    # A done bug's fix-coverage reference broken by a route other than a landing
+    # (lg-carry-product-3506). Report-only: re-pointing a record means deciding
+    # which test now proves the fix, which no sweep can do — the owning ticket
+    # corrects it through the repair turn its next refusal arms.
+    _invariant(FIX_COVERAGE_POINTERS_RESOLVE, at_startup=False),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.

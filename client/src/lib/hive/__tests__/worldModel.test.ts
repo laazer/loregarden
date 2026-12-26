@@ -1,38 +1,25 @@
-import type { WorkflowStageView } from "../../../api/client";
-import { OFFICEPLACE_STATIONS } from "../layouts/officeplaceLayout";
+/**
+ * The world model over live runs: stations, flights, events and the floor's
+ * own labels.
+ *
+ * `lg-hive-workplace-900` changed this module's input from one ticket's
+ * `WorkflowStageView[]` to `HiveRunBody[]` (R5), so the tests that pinned the
+ * removed behaviour — the fold to one entry per `agent_id`, crew expansion, and
+ * the positional desk cursor that stopped placing bodies when the row ran out —
+ * are gone with it. Desk stability is `deskAllocation.test.ts` and
+ * `worldModelFromRuns.test.ts`; what is left here is everything else the model
+ * draws.
+ */
+
+import { runBodies, runBody } from "../../../test/hiveRunBodies";
 import { agentStatusSnapshot, buildHiveWorld } from "../worldModel";
 
-const stage = (
-  overrides: Partial<WorkflowStageView> & Pick<WorkflowStageView, "key" | "name" | "agent_id">,
-): WorkflowStageView => ({
-  status: "pending",
-  skill_name: "",
-  optional: false,
-  note: "",
-  stage_type: "agent",
-  agents: [],
-  ...overrides,
-});
-
 describe("buildHiveWorld", () => {
-  it("maps stages into stations and agents", () => {
+  it("maps runs onto stations and agents", () => {
     const model = buildHiveWorld(
       [
-        stage({ key: "plan", name: "Planning", agent_id: "planner", status: "done", skill_name: "plan" }),
-        stage({
-          key: "impl",
-          name: "Implementation",
-          agent_id: "backend_implementer",
-          status: "running",
-          skill_name: "apply_patch",
-        }),
-        stage({
-          key: "gate",
-          name: "Gate",
-          agent_id: "human_gatekeeper",
-          status: "awaiting",
-          stage_type: "gate",
-        }),
+        runBody({ id: "run-plan", agentId: "planner", status: "finished", stageKey: "plan" }),
+        runBody({ id: "run-impl", agentId: "backend_implementer", status: "running" }),
       ],
       { skin: "officeplace" },
     );
@@ -41,132 +28,77 @@ describe("buildHiveWorld", () => {
     expect(model.floorTitle).toBe("Officeplace floor");
     expect(model.orchestratorLabel).toBe("Regional Manager");
     expect(model.orchestratorActive).toBe(true);
-    expect(model.agents[0]?.name).toBe("Planner");
-    // Officeplace staffs each station with a crew, so the two agents put five
-    // bodies on the floor: planner_hq's pair plus coding's trio.
-    expect(model.agents).toHaveLength(5);
+    expect(model.agents).toHaveLength(2);
     expect(model.stations).toHaveLength(5);
 
-    const coders = model.agents.filter((a) => a.agentId === "backend_implementer");
-    expect(coders.map((a) => a.character)).toEqual(["jim", "pam", "dwight"]);
-    expect(coders.filter((a) => a.lead)).toHaveLength(1);
-    expect(new Set(coders.map((a) => a.id)).size).toBe(3);
+    const coder = model.agents.find((agent) => agent.agentId === "backend_implementer")!;
+    expect(coder.station).toBe("coding");
+    expect(coder.motion).toBe("working");
+    expect(coder.showTool).toBe(true);
 
-    const coder = coders[0];
-    expect(coder?.station).toBe("coding");
-    expect(coder?.motion).toBe("working");
-    expect(coder?.target).toEqual(OFFICEPLACE_STATIONS.coding);
-    expect(coder?.showTool).toBe(true);
-
-    const codingStation = model.stations.find((s) => s.id === "coding");
-    expect(codingStation?.active).toBe(true);
-    expect(codingStation?.label).toBe("Cubicle");
-    expect(codingStation?.occupiedBy).toContain("backend_implementer");
+    const codingStation = model.stations.find((station) => station.id === "coding")!;
+    expect(codingStation.active).toBe(true);
+    expect(codingStation.label).toBe("Cubicle");
+    expect(codingStation.occupiedBy).toContain("run-impl");
   });
 
-  it("returns idle when no agent stages exist", () => {
-    const model = buildHiveWorld(
-      [stage({ key: "gate", name: "Gate", agent_id: "human_review", status: "awaiting", stage_type: "gate" })],
-      { skin: "runeplace" },
-    );
+  it("returns idle for an empty feed", () => {
+    const model = buildHiveWorld([], { skin: "runeplace" });
+
     expect(model.idle).toBe(true);
     expect(model.agents).toHaveLength(0);
-    expect(model.floorTitle).toBe("Officeplace floor");
   });
 
   it("emits waiting and error events", () => {
-    const model = buildHiveWorld(
-      [
-        stage({
-          key: "impl",
-          name: "Implementation",
-          agent_id: "backend_implementer",
-          status: "blocked",
-          skill_name: "apply_patch",
-        }),
-      ],
-      { skin: "netplace", hasErrorArtifact: true },
-    );
+    const model = buildHiveWorld([runBody({ id: "run-blocked", status: "blocked" })], {
+      skin: "netplace",
+      hasErrorArtifact: true,
+    });
 
     expect(model.waitingProp.visible).toBe(true);
     expect(model.waitingProp.label).toBe("Coffee Machine");
-    expect(model.events.some((e) => e.kind === "waiting")).toBe(true);
-    expect(model.events.some((e) => e.kind === "error" && e.label === "HR Meeting")).toBe(true);
+    expect(model.events.some((event) => event.kind === "waiting")).toBe(true);
+    expect(model.events.some((event) => event.kind === "error" && event.label === "HR Meeting"))
+      .toBe(true);
   });
 
   it("emits context/diff flights on status transitions", () => {
-    const stages = [
-      stage({
-        key: "impl",
-        name: "Implementation",
-        agent_id: "backend_implementer",
-        status: "running",
-        skill_name: "apply_patch",
-      }),
-    ];
-
-    const first = buildHiveWorld(stages, {
+    const first = buildHiveWorld([runBody({ id: "run-impl", status: "running" })], {
       skin: "starplace",
-      previousStatuses: { backend_implementer: "pending" },
+      previousStatuses: { "run-impl": "pending" },
     });
     expect(first.flights).toHaveLength(1);
     expect(first.flights[0]?.kind).toBe("context");
     expect(first.flights[0]?.label).toBe("Binder");
 
-    const second = buildHiveWorld(
-      [
-        stage({
-          key: "impl",
-          name: "Implementation",
-          agent_id: "backend_implementer",
-          status: "done",
-          skill_name: "apply_patch",
-        }),
-      ],
-      {
-        skin: "starplace",
-        previousStatuses: agentStatusSnapshot(first.agents),
-      },
-    );
-    expect(second.flights.some((f) => f.kind === "diff" && f.label === "Stack of Papers")).toBe(true);
-  });
-
-  it("emits one flight per agent, not per crew member", () => {
-    const running = [
-      stage({
-        key: "test",
-        name: "Testing",
-        agent_id: "static_qa",
-        status: "running",
-        skill_name: "run_tests",
-      }),
-    ];
-    const first = buildHiveWorld(running, {
-      skin: "officeplace",
-      previousStatuses: { static_qa: "pending" },
+    const second = buildHiveWorld([runBody({ id: "run-impl", status: "finished" })], {
+      skin: "starplace",
+      previousStatuses: agentStatusSnapshot(first.agents),
     });
-
-    // The whole MDR crew stands at testing, but they share one agent.
-    expect(first.agents.filter((a) => a.agentId === "static_qa")).toHaveLength(4);
-    expect(first.flights).toHaveLength(1);
+    expect(second.flights.some((f) => f.kind === "diff" && f.label === "Stack of Papers"))
+      .toBe(true);
   });
 
-  it("stops placing bodies when the desk row runs out", () => {
-    const many = Array.from({ length: 12 }, (_, i) =>
-      stage({
-        key: `impl-${i}`,
-        name: `Implementation ${i}`,
-        agent_id: `backend_implementer_${i}`,
-        status: "running",
-        skill_name: "apply_patch",
-      }),
+  it("emits one flight per run, keyed on the run id", () => {
+    // The snapshot keys on the body id, which is now the run id — two runs of
+    // the same agent are two bodies and two independent transitions.
+    const model = buildHiveWorld(
+      [
+        runBody({ id: "run-a", agentId: "static_qa", status: "running" }),
+        runBody({ id: "run-b", agentId: "static_qa", status: "running" }),
+      ],
+      { skin: "officeplace", previousStatuses: { "run-a": "pending" } },
     );
-    const model = buildHiveWorld(many, { skin: "officeplace" });
-    const deskCount = model.layout.deskRow.length;
 
-    expect(model.agents.length).toBeLessThanOrEqual(deskCount);
-    // Every body gets its own desk rather than collapsing onto desk zero.
-    const desks = model.agents.map((a) => `${a.desk.x},${a.desk.y}`);
+    expect(model.flights).toHaveLength(1);
+  });
+
+  it("gives every seated body its own desk", () => {
+    const model = buildHiveWorld(runBodies(6), { skin: "officeplace" });
+    const desks = model.agents
+      .filter((agent) => agent.hasDesk)
+      .map((agent) => `${agent.desk.x},${agent.desk.y}`);
+
     expect(new Set(desks).size).toBe(desks.length);
   });
 });

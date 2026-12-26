@@ -1,0 +1,246 @@
+{
+ "active_runs": [
+  {
+   "activity_quiet_seconds": null,
+   "activity_text": "",
+   "agent_id": "backend_implementer",
+   "agent_name": "backend_implementer",
+   "assigned_at": "2026-09-28T00:00:00+00:00",
+   "elapsed_seconds": 0,
+   "estimated_duration_seconds": 0,
+   "estimated_remaining_seconds": 0.0,
+   "last_seen_at": null,
+   "orchestration_run_id": "1a81cf15-c619-5487-8c91-91a246f3d645",
+   "run_id": "51ee0f69-83c9-5643-ac90-b1447172a181",
+   "running_descendant": null,
+   "slot_number": 5,
+   "stage_key": "implement",
+   "stages_done": null,
+   "stages_rerun": null,
+   "stages_total": null,
+   "status": "running",
+   "ticket_activity": "running",
+   "ticket_ancestry": [
+    {
+     "code": "lg-m13-13",
+     "id": "98044ca7-9a2b-57ab-adcd-da3ddba72702",
+     "title": "M13 \u2014 Stop github issue two-way sync",
+     "work_item_type": "milestone"
+    },
+    {
+     "code": "lg-m13-66",
+     "id": "d05f7ebe-ffc1-5434-a71a-c60fb6f42a3a",
+     "title": "Retry stage timeout budgets",
+     "work_item_type": "feature"
+    }
+   ],
+   "ticket_code": "lg-m13-66",
+   "ticket_id": "d05f7ebe-ffc1-5434-a71a-c60fb6f42a3a",
+   "ticket_state": "in_progress",
+   "ticket_title": "Retry stage timeout budgets",
+   "ticket_tree_estimate": {
+    "critical_path_seconds": 0.0,
+    "projected_seconds": 0.0,
+    "stage_count": 0,
+    "ticket_count": 1,
+    "unknown_tickets": 0,
+    "work_seconds": 0.0
+   },
+   "workspace_id": "prod-shape-workspace",
+   "workspace_name": "loregarden",
+   "workspace_slug": "loregarden"
+  },
+  {
+   "activity_quiet_seconds": null,
+   "activity_text": "",
+   "agent_id": "verifier",
+   "agent_name": "verifier",
+   "assigned_at": "2026-09-28T00:00:00+00:00",
+   "elapsed_seconds": 0,
+   "estimated_duration_seconds": 0,
+   "estimated_remaining_seconds": 0,
+   "last_seen_at": "2026-09-28T00:00:00+00:00",
+   "orchestration_run_id": "",
+   "run_id": "c7651652-b5e8-5cb5-a735-38af25424c13",
+   "running_descendant": null,
+   "slot_number": 2,
+   "stage_key": "verify",
+   "stages_done": null,
+   "stages_rerun": null,
+   "stages_total": null,
+   "status": "running",
+   "ticket_activity": "running",
+   "ticket_ancestry": [
+    {
+     "code": "blob-m8-8",
+     "id": "3628e800-a9d0-5bfb-8f33-e2b0cfa9211e",
+     "title": "M08 \u2014 Route worktree isolation for chat turns",
+     "work_item_type": "milestone"
+    },
+    {
+     "code": "blob-m8-40",
+     "id": "7ce69fbf-96ef-59b3-b3d7-57889e4848ed",
+     "title": "Retry the queue board's stalled lane",
+     "work_item_type": "feature"
+    }
+   ],
+   "ticket_code": "blob-m8-40",
+   "ticket_id": "7ce69fbf-96ef-59b3-b3d7-57889e4848ed",
+   "ticket_state": "in_progress",
+   "ticket_title": "Retry the queue board's stalled lane",
+   "ticket_tree_estimate": null,
+   "workspace_id": "prod-shape-workspace",
+   "workspace_name": "blobert",
+   "workspace_slug": "blobert"
+  }
+ ],
+ "available_slots": 4,
+ "estimated_clear_seconds": 0,
+ "estimated_wait_seconds": null,
+ "lanes": [
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": null,
+   "slot_number": 1,
+   "waiting": []
+  },
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": {
+    "activity_quiet_seconds": null,
+    "activity_text": "",
+    "agent_id": "verifier",
+    "agent_name": "verifier",
+    "assigned_at": "2026-09-28T00:00:00+00:00",
+    "elapsed_seconds": 0,
+    "estimated_duration_seconds": 0,
+    "estimated_remaining_seconds": 0,
+    "last_seen_at": "2026-09-28T00:00:00+00:00",
+    "orchestration_run_id": "",
+    "run_id": "c7651652-b5e8-5cb5-a735-38af25424c13",
+    "running_descendant": null,
+    "slot_number": 2,
+    "stage_key": "verify",
+    "stages_done": null,
+    "stages_rerun": null,
+    "stages_total": null,
+    "status": "running",
+    "ticket_activity": "running",
+    "ticket_ancestry": [
+     {
+      "code": "blob-m8-8",
+      "id": "3628e800-a9d0-5bfb-8f33-e2b0cfa9211e",
+      "title": "M08 \u2014 Route worktree isolation for chat turns",
+      "work_item_type": "milestone"
+     },
+     {
+      "code": "blob-m8-40",
+      "id": "7ce69fbf-96ef-59b3-b3d7-57889e4848ed",
+      "title": "Retry the queue board's stalled lane",
+      "work_item_type": "feature"
+     }
+    ],
+    "ticket_code": "blob-m8-40",
+    "ticket_id": "7ce69fbf-96ef-59b3-b3d7-57889e4848ed",
+    "ticket_state": "in_progress",
+    "ticket_title": "Retry the queue board's stalled lane",
+    "ticket_tree_estimate": null,
+    "workspace_id": "prod-shape-workspace",
+    "workspace_name": "blobert",
+    "workspace_slug": "blobert"
+   },
+   "slot_number": 2,
+   "waiting": []
+  },
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": null,
+   "slot_number": 3,
+   "waiting": []
+  },
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": null,
+   "slot_number": 4,
+   "waiting": []
+  },
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": {
+    "activity_quiet_seconds": null,
+    "activity_text": "",
+    "agent_id": "backend_implementer",
+    "agent_name": "backend_implementer",
+    "assigned_at": "2026-09-28T00:00:00+00:00",
+    "elapsed_seconds": 0,
+    "estimated_duration_seconds": 0,
+    "estimated_remaining_seconds": 0.0,
+    "last_seen_at": null,
+    "orchestration_run_id": "1a81cf15-c619-5487-8c91-91a246f3d645",
+    "run_id": "51ee0f69-83c9-5643-ac90-b1447172a181",
+    "running_descendant": null,
+    "slot_number": 5,
+    "stage_key": "implement",
+    "stages_done": null,
+    "stages_rerun": null,
+    "stages_total": null,
+    "status": "running",
+    "ticket_activity": "running",
+    "ticket_ancestry": [
+     {
+      "code": "lg-m13-13",
+      "id": "98044ca7-9a2b-57ab-adcd-da3ddba72702",
+      "title": "M13 \u2014 Stop github issue two-way sync",
+      "work_item_type": "milestone"
+     },
+     {
+      "code": "lg-m13-66",
+      "id": "d05f7ebe-ffc1-5434-a71a-c60fb6f42a3a",
+      "title": "Retry stage timeout budgets",
+      "work_item_type": "feature"
+     }
+    ],
+    "ticket_code": "lg-m13-66",
+    "ticket_id": "d05f7ebe-ffc1-5434-a71a-c60fb6f42a3a",
+    "ticket_state": "in_progress",
+    "ticket_title": "Retry stage timeout budgets",
+    "ticket_tree_estimate": {
+     "critical_path_seconds": 0.0,
+     "projected_seconds": 0.0,
+     "stage_count": 0,
+     "ticket_count": 1,
+     "unknown_tickets": 0,
+     "work_seconds": 0.0
+    },
+    "workspace_id": "prod-shape-workspace",
+    "workspace_name": "loregarden",
+    "workspace_slug": "loregarden"
+   },
+   "slot_number": 5,
+   "waiting": []
+  },
+  {
+   "attention": [],
+   "attention_total": 0,
+   "running": null,
+   "slot_number": 6,
+   "waiting": []
+  }
+ ],
+ "queue_length": 0,
+ "queued_runs": [],
+ "stats": {
+  "active_count": 2,
+  "available_slots": 4,
+  "longest_wait_seconds": 0,
+  "max_concurrent": 6,
+  "queued_count": 0,
+  "total_slots_occupied": 2
+ },
+ "total_slots": 6
+}

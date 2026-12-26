@@ -32,7 +32,6 @@ from loregarden.models.domain.path_claim_enums import (
 )
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.overlap_order_invariant import (
     remove_unfounded_overlap_orders,
     unfounded_overlap_orders,
@@ -50,6 +49,7 @@ from loregarden.services.tickets.ticket_dependencies import TicketDependencyServ
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
+from tests.plan_claim_helpers import attach_plan
 from tests.worktree_helpers import make_repo
 
 LAND = "server/loregarden/services/land_ticket.py"
@@ -76,19 +76,6 @@ def siblings_fixture(db_session: Session):
         for n in (1, 2)
     )
     return first, second
-
-
-def _plan(session: Session, ticket: Ticket, files: list[str]) -> None:
-    OrchestrationCallbackService(session).attach_artifact(
-        ticket,
-        kind=ArtifactKind.PLAN,
-        title="Plan",
-        content={
-            "approach": "x",
-            "modules_touched": files,
-            "premises_checked": [{"claim": "x", "checked": "x.py:1", "holds": True}],
-        },
-    )
 
 
 def _edges(session: Session) -> set[tuple[str, str, str]]:
@@ -156,10 +143,10 @@ def test_planning_two_overlapping_siblings_orders_them_and_parks_neither(
     """AC: the second to plan waits for the first, at plan time; no stage parks."""
     first, second = siblings
 
-    _plan(db_session, first, [LAND, "server/a.py"])
+    attach_plan(db_session, first, [LAND, "server/a.py"])
     assert _edges(db_session) == set()  # nothing else claims these files yet
 
-    _plan(db_session, second, [f"{LAND} — the landing path"])
+    attach_plan(db_session, second, [f"{LAND} — the landing path"])
 
     assert _edges(db_session) == {(second.id, first.id, ORDER_CREATED_BY)}
     [reason] = _ordering_reasons(db_session, second)
@@ -181,12 +168,12 @@ def test_a_ticket_whose_branch_changes_nothing_here_is_never_ordered_on_its_plan
     alone; read as claims, "server/loregarden/ — UNTOUCHED" held
     lg-carry-product-887 behind every sibling touching server code."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     second.no_diff_reason = "The deliverable is another repository; this branch changes nothing."
     db_session.add(second)
     db_session.commit()
 
-    _plan(db_session, second, ["tinkercg/AGENTS.md — NEW", "server/loregarden/ — UNTOUCHED"])
+    attach_plan(db_session, second, ["tinkercg/AGENTS.md — NEW", "server/loregarden/ — UNTOUCHED"])
 
     assert unordered_overlaps(db_session, second).overlaps == ()
     assert unordered_overlaps(db_session, first).overlaps == ()
@@ -200,9 +187,9 @@ def test_a_sibling_in_the_backlog_is_not_ordered_ahead(db_session, siblings):
     first.state = TicketState.BACKLOG
     db_session.add(first)
     db_session.commit()
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
 
-    _plan(db_session, second, [LAND])
+    attach_plan(db_session, second, [LAND])
 
     assert _edges(db_session) == set()
 
@@ -210,7 +197,7 @@ def test_a_sibling_in_the_backlog_is_not_ordered_ahead(db_session, siblings):
 def test_a_ticket_that_has_written_is_not_ordered(db_session, siblings):
     """Ordering helps only before the first write."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     db_session.add(
         AgentRun(
             run_code="wrote",
@@ -224,7 +211,7 @@ def test_a_ticket_that_has_written_is_not_ordered(db_session, siblings):
     )
     db_session.commit()
 
-    _plan(db_session, second, [LAND])
+    attach_plan(db_session, second, [LAND])
 
     assert _edges(db_session) == set()
 
@@ -233,9 +220,9 @@ def test_a_pair_already_ordered_the_other_way_gets_no_edge(db_session, siblings)
     """The reverse edge would close a loop; the pair is ordered already, so none is tried."""
     first, second = siblings
     TicketDependencyService(db_session).add_dependency(first.id, second.id)
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
 
-    _plan(db_session, second, [LAND])
+    attach_plan(db_session, second, [LAND])
 
     read = unordered_overlaps(db_session, second)
     assert read.overlaps == ()
@@ -271,13 +258,13 @@ def test_a_loop_raced_in_after_the_check_is_left_ordered_the_other_way(db_sessio
 def test_a_failing_order_at_plan_time_keeps_the_plan_and_logs(db_session, siblings, caplog):
     """The plan is the write; the dispatch check orders again, so a failure must not undo it."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
 
     with mock.patch(
         "loregarden.services.sibling_overlap_order.order_after_overlapping_siblings",
         side_effect=RuntimeError("boom"),
     ):
-        _plan(db_session, second, [LAND])
+        attach_plan(db_session, second, [LAND])
 
     assert [o.sibling.id for o in unordered_overlaps(db_session, second).overlaps] == [first.id]
     assert any(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
@@ -288,7 +275,7 @@ def test_an_ordering_edge_a_no_diff_ticket_got_from_its_plan_is_found_and_remove
 ):
     """The 887 shape: an edge linked before the guard, on prose its plan wrote."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     TicketDependencyService(db_session).add_dependency(
         second.id, first.id, created_by=ORDER_CREATED_BY
     )
@@ -304,7 +291,7 @@ def test_an_ordering_edge_a_no_diff_ticket_got_from_its_plan_is_found_and_remove
 
 def test_an_ordering_edge_a_no_diff_ticket_earned_by_writing_is_kept(db_session, siblings):
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     TicketDependencyService(db_session).add_dependency(
         second.id, first.id, created_by=ORDER_CREATED_BY
     )
@@ -343,7 +330,7 @@ def test_a_ticket_that_has_already_written_is_nothing_to_order_not_an_unknown(db
     the dispatch proceeds. UNAVAILABLE here parks every post-write stage in the
     control plane, and the symptom does not name its cause."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     db_session.add(
         AgentRun(
             run_code="wrote-r42",
@@ -370,8 +357,8 @@ def test_a_ticket_that_has_already_written_is_nothing_to_order_not_an_unknown(db
 def test_every_overlap_already_ordered_is_nothing_to_order_not_an_unknown(db_session, siblings):
     """R4.2. The second time a stage dispatches, the edge is already there."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
-    _plan(db_session, second, [LAND])
+    attach_plan(db_session, first, [LAND])
+    attach_plan(db_session, second, [LAND])
     assert _edges(db_session) == {(second.id, first.id, ORDER_CREATED_BY)}
 
     ordering = order_after_overlapping_siblings(db_session, second, stage_key="implement")
@@ -384,7 +371,7 @@ def test_an_overlap_answered_run_anyway_is_nothing_to_order_not_an_unknown(db_se
     """R4.2. A person already answered this pair; re-parking it would make the
     waiver mean nothing and the stage unreachable."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     for ticket in (first, second):
         make_artifact(
             db_session,
@@ -418,7 +405,7 @@ def test_a_read_that_could_not_run_is_carried_through_to_the_ordering(db_session
     `pre_dispatch_checks` never calls `sibling_overlaps`, it reads
     `OverlapOrdering`, so without this field R5 cannot be implemented."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     make_artifact(
         db_session,
         ticket_id=second.id,
@@ -441,7 +428,7 @@ def test_order_on_claim_reports_unavailable_rather_than_an_empty_ordering(db_ses
     the first time that reason is true. Criterion 12 is what makes the swallow
     observable instead of silent."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     declare_paths(db_session, second, [LAND], reason="about to edit the landing path", run_id=None)
 
     with mock.patch(
@@ -492,7 +479,7 @@ def test_an_unavailable_read_prunes_no_ordering_edge(db_session, siblings):
     the edge stands: deleting it un-orders two siblings that are about to write
     the same file, and nothing afterwards says the check never ran."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     TicketDependencyService(db_session).add_dependency(
         second.id, first.id, created_by=ORDER_CREATED_BY
     )
@@ -513,7 +500,7 @@ def test_a_trustworthy_zero_still_prunes_the_unfounded_edge(db_session, siblings
     """The other half, so the guard above cannot be satisfied by refusing to
     prune at all: an EMPTY read keeps today's behaviour."""
     first, second = siblings
-    _plan(db_session, first, [LAND])
+    attach_plan(db_session, first, [LAND])
     TicketDependencyService(db_session).add_dependency(
         second.id, first.id, created_by=ORDER_CREATED_BY
     )

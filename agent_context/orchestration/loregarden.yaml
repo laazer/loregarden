@@ -61,7 +61,13 @@ gates:
     # entries failed CI on these in the two weeks to 2026-12-19, because pre-push
     # runs only the nearest tests and the per-test ceiling only reports off CI.
     # No fixer pairs with it: making a test faster is the stage agent's job.
-    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/stage_test_budget.py --repo {workspace_root} --scope worktree --from-stage {from_stage}
+    # `--base` is the branch the ticket lands on, not `main`: a ticket inside an
+    # orchestrated tree is cut from its tree's integration branch, which already
+    # carries every sibling's landed work. Graded against main, a client-only
+    # ticket was timed on four sibling tickets' server suites and could not pass
+    # (lg-hive-office-2872; the rest of the profile still reads main,
+    # lg-findings-triage-3517).
+    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/stage_test_budget.py --repo {workspace_root} --scope worktree --from-stage {from_stage} --base {base_branch}
   autofix_commands:
     - bash -c "cd server && uv run ruff check --fix ."
     - bash -c "cd server && uv run ruff format ."

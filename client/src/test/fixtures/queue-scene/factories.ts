@@ -52,6 +52,10 @@ export function makeActiveRun(overrides: Partial<ActiveRun> = {}): ActiveRun {
     elapsed_seconds: 120,
     status: "running",
     agent_id: "frontend_implementer",
+    // The feed orders the floor by assignment, and liveness reads last_seen_at
+    // (lg-hive-workplace-900): both are required, so the fixture pins them.
+    assigned_at: isoSecondsAgo(120),
+    last_seen_at: isoSecondsAgo(5),
     ...overrides,
   };
 }

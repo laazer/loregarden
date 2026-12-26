@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { buildHiveWorld } from "../../../../lib/hive/worldModel";
-import type { WorkflowStageView } from "../../../../api/client";
+import { runBody } from "../../../../test/hiveRunBodies";
 import { EMPTY_SPRITE_BUNDLE } from "../../../../lib/hive/spriteBundle";
 import { resolveSkinSprites } from "../../../../lib/hive/spriteUrls";
 import {
@@ -13,7 +13,10 @@ import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveCssFloor } from "../HiveCssFloor";
 
 // The shipped bundle is empty, so the floor is given blobert's example with its one
-// character, `hero`, renamed to a cast id: pam draws from the bundle, dwight stays legacy.
+// character, `hero`, renamed to a cast id: pam draws from the bundle, and every
+// other figure on the floor stays legacy. `lg-hive-workplace-900` left live
+// bodies without a character id (R4), so pam reaches the floor as the
+// receptionist static and the body draws its cast sprite.
 jest.mock("../../../../lib/hive/spriteBundle", () => {
   const fs = jest.requireActual("node:fs");
   const path = jest.requireActual("node:path");
@@ -34,24 +37,11 @@ jest.mock("../../../../lib/hive/spriteBundle", () => {
   };
 });
 
-// backend_implementer puts jim, pam and dwight on the floor as one crew.
+// One live run is one body on the floor (lg-hive-workplace-900 R4).
 const crewModel = () =>
-  buildHiveWorld(
-    [
-      {
-        key: "impl",
-        name: "Implementation",
-        agent_id: "backend_implementer",
-        status: "running",
-        skill_name: "",
-        optional: false,
-        note: "",
-        stage_type: "agent",
-        agents: [],
-      } satisfies WorkflowStageView,
-    ],
-    { skin: "officeplace" },
-  );
+  buildHiveWorld([runBody({ id: "run-impl", agentId: "backend_implementer" })], {
+    skin: "officeplace",
+  });
 
 const RealImage = window.Image;
 
@@ -84,10 +74,10 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     expect(container.querySelector('[data-sprite-key="pam"] [data-sprite-kind="bundle"]')).not.toBeNull();
     expect(container.querySelector('img[data-sprite-key="pam"]')).toBeNull();
 
-    const legacy = resolveSkinSprites("officeplace", EMPTY_SPRITE_BUNDLE).character.dwight;
-    const dwight = container.querySelector('img[data-sprite-key="dwight"]');
+    const legacy = resolveSkinSprites("officeplace", EMPTY_SPRITE_BUNDLE).character.mark;
+    const mark = container.querySelector('img[data-sprite-key="mark"]');
     expect(legacy?.kind).toBe("legacy");
-    expect(dwight?.getAttribute("src")).toBe(legacy?.kind === "legacy" ? legacy.url : undefined);
+    expect(mark?.getAttribute("src")).toBe(legacy?.kind === "legacy" ? legacy.url : undefined);
   });
 
   it("places the standing cell once the sheet loads: idle south frame 0 of a 240x504 sheet", async () => {
@@ -112,7 +102,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
       expect(img).not.toBeNull();
       return img!;
     });
-    expect(legacyImg.className).toBe("hive-css__agent-avatar");
+    expect(legacyImg.className).toBe("hive-css__resident-sprite");
     expect(getSpriteLoadFailures()).toEqual([{ key: "pam", url: "/assets/hero/canonical.png" }]);
 
     act(() => {
@@ -120,7 +110,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     });
     const initials = container.querySelector('[data-sprite-key="pam"]');
     expect(initials?.tagName).toBe("DIV");
-    expect(initials?.className).toBe("hive-css__agent-avatar");
+    expect(initials?.className).toBe("hive-css__resident-sprite");
     expect(initials?.querySelector("img")).toBeNull();
     expect(container.querySelector(".hive-sprite-missing")).toBeNull();
 

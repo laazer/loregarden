@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 import { toastActionFailed } from "../../../state/toastStore";
+import "./HiveNotice.css";
 
 interface Props {
   children: ReactNode;
@@ -31,9 +32,9 @@ export class HiveErrorBoundary extends Component<Props, State> {
     if (this.state.error) {
       return (
         this.props.fallback ?? (
-          <div className="hive-panel__idle">
-            <div className="hive-panel__idle-title">Hive floor unavailable</div>
-            <div className="hive-panel__idle-copy">
+          <div className="hive-notice">
+            <div className="hive-notice__title">Hive floor unavailable</div>
+            <div className="hive-notice__copy">
               Simulation crashed — other ticket tabs should still work. Reload to retry.
             </div>
           </div>

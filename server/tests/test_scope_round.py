@@ -237,6 +237,48 @@ def test_only_the_source_tickets_spec_may_decide(db_session, source):
     )
 
 
+def test_a_repair_turn_re_running_spec_may_decide(db_session, source):
+    """A blocked spec stage repairs under the repair agent for one turn, running
+
+    *as* spec (`services.block_repair`): its decide_finding call must be
+    accepted on the same terms as the spec agent's own.
+    """
+    reviewer = _run(db_session, source, "architecture_reviewer", "r1")
+    finding = _file(db_session, reviewer, "F", parent=source)
+    repair_as_spec = AgentRun(
+        run_code="repair-s1",
+        ticket_id=source.id,
+        workspace_id=source.workspace_id,
+        agent_id="repair",
+        stage_key="spec",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(repair_as_spec)
+    db_session.commit()
+    db_session.refresh(repair_as_spec)
+
+    assert _decide(db_session, repair_as_spec, finding, "defer")["decision"] == "defer"
+
+
+def test_a_repair_turn_re_running_another_stage_may_not_decide(db_session, source):
+    reviewer = _run(db_session, source, "architecture_reviewer", "r1")
+    finding = _file(db_session, reviewer, "F", parent=source)
+    repair_as_review = AgentRun(
+        run_code="repair-r1",
+        ticket_id=source.id,
+        workspace_id=source.workspace_id,
+        agent_id="repair",
+        stage_key="review",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(repair_as_review)
+    db_session.commit()
+    db_session.refresh(repair_as_review)
+
+    with pytest.raises(ValueError, match="Only the spec stage"):
+        _decide(db_session, repair_as_review, finding, "defer")
+
+
 def test_a_ticket_amends_its_scope_in_at_most_its_rounds(db_session, source):
     reviewer = _run(db_session, source, "architecture_reviewer", "r1")
     findings = [_file(db_session, reviewer, f"F{i}", parent=source) for i in range(3)]

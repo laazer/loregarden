@@ -1,173 +1,100 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+/**
+ * One character on the floor: one live run.
+ *
+ * `lg-hive-workplace-900`. It schedules no frames of its own — the floor owns
+ * the single tiered loop (`useFloorMotion`) and writes this element's position
+ * — and it runs no idle flavour motion: that showed no state change and left
+ * the floor's path with the wandering and the badge pulse.
+ *
+ * It is a `role="button"` rather than the `Button` primitive because it must be
+ * clickable and reachable by assistive technology while **not** being a tab
+ * stop: twelve duplicate stops for rows that already exist is noise, and the
+ * DOM list is the declared keyboard twin. A real `<button tabindex="-1">` still
+ * matches `button:not([disabled])`, which is how a tab-order test counts stops.
+ */
 
-import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
-
-import { poseAt, retarget, type AgentPose, type AgentSegment } from "../../../lib/hive/agentMotion";
-import { tilePercent } from "../../../lib/hive/coords";
-import type { HiveOfficeErrand } from "../../../lib/hive/layouts/officeplaceLayout";
-import type { TilePoint, WalkGrid } from "../../../lib/hive/pathfinding";
-import { HIVE_AGENT_MOTION_MS, hiveScaledMs, type HiveSpeedMultiplier } from "../../../lib/hive/speed";
+import { floorActivity, floorRunAriaLabel } from "../../../lib/hive/floorText";
 import type { HiveCharacterSprite } from "../../../lib/hive/spriteUrls";
-import type { HiveAgentMotion, HiveAgentState } from "../../../lib/hive/worldModel";
-import { useHiveClock, type HiveClockValue } from "./HiveClock";
+import type { HiveAgentState } from "../../../lib/hive/worldModel";
 import { HiveSprite } from "./HiveSprite";
+import {
+  FLOOR_WALK_IN_TILES_PER_S,
+  FLOOR_WALK_OUT_TILES_PER_S,
+  type FloorBodyPhase,
+} from "./useFloorMotion";
 
 interface HiveCssAgentProps {
   agent: HiveAgentState;
-  map: { width: number; height: number };
-  grid: WalkGrid;
-  errands: HiveOfficeErrand[];
-  speedMultiplier: HiveSpeedMultiplier;
+  /** What the floor's loop has this body doing, or null for standing still. */
+  phase: FloorBodyPhase | null;
+  /** The cast sprite to draw: a bundle pose, a legacy url, or neither. */
   avatar: HiveCharacterSprite;
   avatarFallback: string;
+  /** Open what this run leads to. Omitted where the floor is not interactive. */
+  onActivate?: (agent: HiveAgentState) => void;
+  registerBody: (id: string, element: HTMLElement | null) => void;
 }
 
-/** The walk an agent is on, kept in the clock's ledger so it outlives this component. */
-interface AgentTrack {
-  segment: AgentSegment;
-  desk: TilePoint;
-  target: TilePoint;
-  motion: HiveAgentMotion;
-  grid: WalkGrid;
-}
-
-const samePoint = (a: TilePoint, b: TilePoint) => a.x === b.x && a.y === b.y;
-
-/** The agent's current walk, starting a new one when its desk, target, motion or grid changed. */
-function trackSegment(
-  clock: HiveClockValue,
-  agent: HiveAgentState,
-  grid: WalkGrid,
-  errands: readonly HiveOfficeErrand[],
-  sceneNow: number,
-): AgentSegment {
-  const key = `agent:${agent.id}`;
-  const prev = clock.recall<AgentTrack | null>(key, () => null);
-  if (
-    prev &&
-    samePoint(prev.desk, agent.desk) &&
-    samePoint(prev.target, agent.target) &&
-    prev.motion === agent.motion &&
-    prev.grid === grid
-  ) {
-    return prev.segment;
-  }
-  const segment =
-    prev && samePoint(prev.desk, agent.desk)
-      ? retarget(
-          prev.segment,
-          agent.target,
-          sceneNow,
-          grid,
-          agent.desk,
-          poseAt(prev.segment, errands, prev.desk, prev.motion, sceneNow, agent.id, prev.grid).tile,
-        )
-      : retarget(null, agent.target, sceneNow, grid, agent.desk);
-  clock.store<AgentTrack>(key, {
-    segment,
-    desk: { ...agent.desk },
-    target: { ...agent.target },
-    motion: agent.motion,
-    grid,
-  });
-  return segment;
-}
-
-/**
- * A walking avatar's bob is paused and scrubbed to the walk's elapsed time, so the frame it
- * shows is a function of the clock and a remount picks up the same frame.
- */
-function avatarMotionStyle(pose: AgentPose, speedMultiplier: number): CSSProperties {
-  if (!pose.walking) return {};
-  return {
-    animationDelay: `${-pose.walkElapsedMs / speedMultiplier}ms`,
-    animationPlayState: "paused",
-  };
-}
-
-function statusText(agent: HiveAgentState, pose: AgentPose): string {
-  return pose.errandLabel ?? `${agent.statusLabel} · ${agent.stage}`;
+function phaseClasses(phase: FloorBodyPhase | null): string {
+  if (phase === null) return "";
+  return ` hive-css__agent--walking hive-css__agent--walk-${phase}`;
 }
 
 export function HiveCssAgent({
   agent,
-  map,
-  grid,
-  errands,
-  speedMultiplier,
+  phase,
   avatar,
   avatarFallback,
+  onActivate,
+  registerBody,
 }: HiveCssAgentProps) {
-  const clock = useHiveClock();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
-  const reducedMotion = usePrefersReducedMotion();
-
-  const poseNow = (): AgentPose => {
-    const sceneNow = clock.sceneNow();
-    const segment = trackSegment(clock, agent, grid, errands, sceneNow);
-    if (reducedMotion) {
-      // No walk and no errands: the agent stands where its state puts it.
-      return {
-        tile: { ...agent.target },
-        walking: false,
-        walkElapsedMs: 0,
-        errandLabel: null,
-      };
-    }
-    return poseAt(segment, errands, agent.desk, agent.motion, sceneNow, agent.id, grid);
-  };
-
-  const pose = poseNow();
-  const pos = tilePercent(pose.tile, map);
-  const status = statusText(agent, pose);
-
-  // React does not re-render per frame: between renders the pose is written straight to the DOM.
-  useEffect(() => {
-    if (reducedMotion) return undefined;
-    const apply = () => {
-      const el = rootRef.current;
-      if (!el) return;
-      const next = poseNow();
-      const at = tilePercent(next.tile, map);
-      el.style.left = at.left;
-      el.style.top = at.top;
-      el.classList.toggle("hive-css__agent--walking", next.walking);
-      const avatarEl = el.querySelector<HTMLElement>(".hive-css__agent-avatar");
-      if (avatarEl) {
-        const motion = avatarMotionStyle(next, speedMultiplier);
-        avatarEl.style.animationDelay = motion.animationDelay ?? "";
-        avatarEl.style.animationPlayState = motion.animationPlayState ?? "";
-      }
-      const text = statusText(agent, next);
-      if (statusRef.current && statusRef.current.textContent !== text) statusRef.current.textContent = text;
-    };
-    let raf = 0;
-    const tick = () => {
-      apply();
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  });
+  const activity = floorActivity(agent.status, agent.body.liveness);
+  const label = floorRunAriaLabel(agent.body, activity);
 
   return (
     <div
-      ref={rootRef}
-      className={`hive-css__agent hive-css__agent--${agent.motion}${
-        agent.pulsing ? " hive-css__agent--pulse" : ""
-      }${pose.walking ? " hive-css__agent--walking" : ""}`}
-      style={{ left: pos.left, top: pos.top, color: agent.color }}
-      title={`${agent.name} · ${agent.statusLabel} · ${agent.stage}`}
+      ref={(element) => registerBody(agent.id, element)}
+      role="button"
+      tabIndex={-1}
+      data-testid="floor-character"
+      data-run-id={agent.id}
+      data-at-desk={phase === null ? "true" : "false"}
+      data-walk-speed={phase === "out" ? FLOOR_WALK_OUT_TILES_PER_S : FLOOR_WALK_IN_TILES_PER_S}
+      data-walk-in-speed={FLOOR_WALK_IN_TILES_PER_S}
+      aria-label={label}
+      className={`hive-css__agent hive-css__agent--${agent.motion}${phaseClasses(phase)}`}
+      style={{ color: agent.color }}
+      onClick={onActivate ? () => onActivate(agent) : undefined}
+      // Not a tab stop (the list is the keyboard twin), but focus does land
+      // here programmatically — closing the approval drawer returns it to the
+      // character that opened it — so Enter and Space work from there.
+      onKeyDown={
+        onActivate
+          ? (event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              onActivate(agent);
+            }
+          : undefined
+      }
     >
-      {agent.lead ? (
-        <div className="hive-css__agent-card">
-          <div className="hive-css__agent-name">{agent.name}</div>
-          <div ref={statusRef} className="hive-css__agent-status">
-            {status}
-          </div>
-          {agent.showTool ? <div className="hive-css__agent-skill">▸ {agent.skill}</div> : null}
+      <div className="hive-css__agent-card">
+        <div className="hive-css__agent-name">{agent.name}</div>
+        <div
+          className={`hive-css__agent-status ${activity.className}`}
+          data-testid="floor-character-activity"
+        >
+          {activity.text}
         </div>
+      </div>
+      {activity.kind === "unknown" ? (
+        <span
+          className="hive-css__agent-unknown"
+          data-testid="floor-unknown-badge"
+          aria-hidden
+        >
+          ?
+        </span>
       ) : null}
       <HiveSprite
         spriteKey={agent.character ?? agent.cast}
@@ -175,10 +102,7 @@ export function HiveCssAgent({
         fallbackText={avatarFallback}
         className="hive-css__agent-avatar"
         alt={agent.name}
-        style={avatarMotionStyle(pose, speedMultiplier)}
       />
     </div>
   );
 }
-
-export const hiveAgentStepMs = (speed: HiveSpeedMultiplier) => hiveScaledMs(HIVE_AGENT_MOTION_MS, speed);

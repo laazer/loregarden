@@ -13,7 +13,8 @@ import type { RunLog, TicketDetail, TicketLedger } from "../../../../api/types";
 import { buildToolActs } from "../../../../lib/hive/toolActs";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun, asRunLog } from "../../../../test/hiveRunFixtures";
 import type { HiveRunFixture } from "../../../../test/hiveRunFixtures";
-import { HiveClockHarness } from "../../../../test/hiveClockHarness";
+import { HiveClockHarness, manualClock } from "../../../../test/hiveClockHarness";
+import { FLIGHT_MS } from "../../../../lib/hive/actBeats";
 import { HiveAgentMap } from "../HiveAgentMap";
 import { POLL_MS } from "../hiveMapText";
 
@@ -79,11 +80,11 @@ function oneFixtureRun(fixture: HiveRunFixture, overrides: Partial<RunLog> = {})
   mockApi.runLog.mockResolvedValue(asRunLog(fixture, { status, ...overrides }));
 }
 
-function renderMap() {
+function renderMap(clock?: ReturnType<typeof manualClock>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <HiveClockHarness>
+      <HiveClockHarness clock={clock}>
         <HiveAgentMap ticket={ticket} />
       </HiveClockHarness>
     </QueryClientProvider>,
@@ -410,10 +411,15 @@ it("reads a desk act's station column as `Desk`, and draws it no spoke", async (
   expect(svgLabel()).not.toContain("Shell 1");
 });
 
-it("flies one pulse per act, not one per call", async () => {
-  // The faked clock is moved one POLL_MS by hand below; waiting a real poll
-  // cost this test 2s of wall time and failed outright once that ran past 8s.
+it("flies one pulse per act, not one per call, and ends it by the clock (R6-AC3)", async () => {
+  // Rewritten against the injected clock (lg-hive-office-2872, AC5). The old version read the
+  // pulse's lifetime off `window.setTimeout(PULSE_MS + 100)`; a timer-driven assertion cannot
+  // tell a pulse that ended because its flight ended from one stranded by a throttled tab.
+  // Timers still drive the POLL here — waiting a real poll cost this test 2 s of wall time —
+  // but SCENE time is frozen on the injected clock and moved by hand, so what is drawn is a
+  // function of the clock instant alone.
   jest.useFakeTimers();
+  const clock = manualClock(Date.parse("2026-11-20T10:00:30Z"));
   // A 40-call burst must not draw 40 journeys in 10 s, or the picture claims journeys the agent
   // never made. The first render pulses nothing — the history already on screen is not news — so
   // the burst has to arrive on a later poll, which is why this test waits one POLL_MS.
@@ -425,7 +431,7 @@ it("flies one pulse per act, not one per call", async () => {
   mockApi.ticketLedger.mockResolvedValue(ledger([attempt()]));
   mockApi.runLog.mockResolvedValueOnce(runLog([]));
   mockApi.runLog.mockResolvedValue(runLog(burst));
-  renderMap();
+  renderMap(clock);
   await screen.findByText("no calls yet");
 
   await act(async () => {
@@ -438,6 +444,28 @@ it("flies one pulse per act, not one per call", async () => {
   });
   // All 40 calls are consecutive Reads: one act, so one flight across the Files spoke.
   expect(pulses).toHaveLength(1);
+  expect(feedRows()).toHaveLength(1);
+  expect(feedSection().textContent).toContain("+39");
+
+  // THE DISCRIMINATOR. Two whole polls of TIMERS fire while SCENE TIME stays frozen inside the
+  // flight window — which is exactly what a hidden or throttled tab looks like (HiveClock drops
+  // the rate to 0 while the tab is hidden). A pulse whose lifetime is measured by
+  // `window.setTimeout(PULSE_MS + 100)` disappears here after 1,000 ms of timers; a pulse drawn
+  // from the beats at the clock is still mid-crossing, because no scene time has passed.
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(POLL_MS * 2);
+  });
+  expect(screen.getByRole("img").querySelectorAll(".hive-map__pulse")).toHaveLength(1);
+
+  // Now move the CLOCK past the flight. The next render draws no pulse.
+  clock.advance(FLIGHT_MS + 1);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(POLL_MS);
+  });
+  await waitFor(() => {
+    expect(screen.getByRole("img").querySelectorAll(".hive-map__pulse")).toHaveLength(0);
+  });
+  // ...and the feed, which is not choreography, still reads the same.
   expect(feedRows()).toHaveLength(1);
   expect(feedSection().textContent).toContain("+39");
 });

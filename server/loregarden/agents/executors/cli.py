@@ -6,7 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from loregarden.agents.ancestor_documents_context import HEADING as ANCESTOR_DOCUMENTS_HEADING
-from loregarden.agents.ancestor_documents_context import build_ancestor_documents_context
+from loregarden.agents.ancestor_documents_context import (
+    build_ancestor_documents_context,
+    build_every_turn_documents_context,
+)
 from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
@@ -64,6 +67,8 @@ from loregarden.agents.prompt_blocks import (
     unconsumed_producer_values,
 )
 from loregarden.agents.registry import get_agent
+from loregarden.agents.review_directive_context import HEADING as REVIEW_DIRECTIVE_HEADING
+from loregarden.agents.review_directive_context import build_review_directive_context
 from loregarden.agents.sibling_claims_context import HEADING as SIBLING_CLAIMS_HEADING
 from loregarden.agents.sibling_claims_context import build_sibling_claims_context
 from loregarden.agents.stage_context import build_orchestration_context, turn_context_lines
@@ -392,8 +397,15 @@ class CliAgentExecutor:
                     run,
                     adapter=invocation.adapter,
                     repo_root=repo_root,
-                    turn_context=lambda: "\n".join(
-                        turn_context_lines(self.session, ticket, run, stage_def)
+                    # Only here, not in turn_context_lines: those also feed the
+                    # fresh prompt, which already carries every document once.
+                    turn_context=lambda: "\n\n".join(
+                        part
+                        for part in (
+                            "\n".join(turn_context_lines(self.session, ticket, run, stage_def)),
+                            build_every_turn_documents_context(self.session, ticket),
+                        )
+                        if part
                     ),
                 ),
                 invocation,
@@ -1116,6 +1128,18 @@ class CliAgentExecutor:
                 build_verified_locations_context(self.session, ticket, workspace, repo_root, run),
                 cap=settings.verified_locations_block_chars,
                 truncations=truncations,
+            ),
+            # What a deterministic gate already asserts, what it does not, and
+            # which risk classes this diff carries. Review lanes only
+            # (`REVIEW_LANES`); the body is whatever the adapter returns, so this
+            # one entry is the whole footprint in a file three siblings also plan
+            # to change.
+            titled_block(
+                REVIEW_DIRECTIVE_HEADING,
+                build_review_directive_context(self.session, ticket, workspace, repo_root, run),
+                cap=settings.review_directive_block_chars,
+                truncations=truncations,
+                unresolved=unresolved,
             ),
             # Before the role, so an agent knows where the shape of the repo is
             # written down before it is told its job. A pointer rather than the

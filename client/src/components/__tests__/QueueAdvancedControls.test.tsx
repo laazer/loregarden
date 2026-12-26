@@ -16,11 +16,14 @@ describe('QueueAdvancedControls', () => {
       elapsed_seconds: 60,
       status: 'running',
       agent_id: 'agent-1',
+      assigned_at: null,
+      last_seen_at: null,
     },
   ];
 
   const mockQueuedRuns = [
     {
+      entry_id: 'entry-2',
       run_id: 'run-2',
       ticket_id: 'feature-124',
       position: 1,
@@ -30,6 +33,7 @@ describe('QueueAdvancedControls', () => {
       agent_id: 'agent-2',
     },
     {
+      entry_id: 'entry-3',
       run_id: 'run-3',
       ticket_id: 'feature-125',
       position: 2,
@@ -413,6 +417,40 @@ describe('QueueAdvancedControls', () => {
 
       await waitFor(() => {
         expect(mockOnRunControl).toHaveBeenCalledWith('promote', 'run-2');
+      });
+    });
+
+    test('a queued orchestration is promoted by its entry id', async () => {
+      // `run_id` is "" until a lane reaches an orchestration entry, so sending
+      // it named nothing and every Promote on a queued orchestration 404ed
+      // (lg-carry-product-3508).
+      const mockOnRunControl = jest.fn().mockResolvedValue(undefined);
+      const laneEntries = [
+        {
+          entry_id: 'entry-lane-1',
+          run_id: '',
+          ticket_id: 'feature-200',
+          position: 1,
+          estimated_start_at: new Date(Date.now() + 300_000).toISOString(),
+          wait_seconds: 300,
+          status: 'queued',
+          agent_id: 'planner',
+        },
+      ];
+
+      render(
+        <QueueAdvancedControls
+          activeRuns={mockActiveRuns}
+          queuedRuns={laneEntries}
+          onRunControl={mockOnRunControl}
+        />
+      );
+
+      fireEvent.click(screen.getAllByLabelText('Toggle controls')[0]);
+      fireEvent.click(screen.getByText(/Promote/));
+
+      await waitFor(() => {
+        expect(mockOnRunControl).toHaveBeenCalledWith('promote', 'entry-lane-1');
       });
     });
 

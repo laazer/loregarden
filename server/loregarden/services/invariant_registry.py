@@ -67,6 +67,9 @@ from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )
+from loregarden.services.fix_coverage_pointer_invariant import (
+    FIX_COVERAGE_POINTERS_RESOLVE,
+)
 from loregarden.services.friction.orphans import FRICTION_LOOPS_KEEP_THEIR_EVIDENCE
 from loregarden.services.ghost_waiter_invariant import (
     WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
@@ -119,6 +122,7 @@ from loregarden.services.merge_turn_usage_record import (
 )
 from loregarden.services.orchestration_stage_invariant import ORCHESTRATIONS_NAME_THEIR_STAGE
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.overlap_holds import OVERLAP_WAITS_STAND_ON_A_SHARED_FILE
 from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import (
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
@@ -375,6 +379,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN,
+    OVERLAP_WAITS_STAND_ON_A_SHARED_FILE,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
@@ -385,4 +390,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
     NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
+    FIX_COVERAGE_POINTERS_RESOLVE,
 )
