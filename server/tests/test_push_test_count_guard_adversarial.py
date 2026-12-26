@@ -54,9 +54,9 @@ from loregarden.services.capacity.capacity_progress import (
     describe_progress,
 )
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 JUDGE = SCRIPTS / "judge_test_run.py"
 GUARD_SEAM = SCRIPTS / "test-count-guard.sh"
 SERVER_TESTS = SCRIPTS / "server-tests.sh"
@@ -884,7 +884,7 @@ def test_no_module_outside_the_two_runner_plugins_writes_the_count_file() -> Non
     exactly how one recorded number becomes two that disagree."""
     named: dict[str, Path] = {}
     for root in _SEARCHED:
-        for path in sorted((REPO_ROOT / root).rglob("*")):
+        for path in sorted((OWN_CHECKOUT_ROOT / root).rglob("*")):
             if not path.is_file() or _SKIP_PARTS & set(path.parts):
                 continue
             if path.suffix in {".png", ".jpg", ".ico", ".woff", ".woff2", ".lock"}:
@@ -902,7 +902,9 @@ def test_no_module_outside_the_two_runner_plugins_writes_the_count_file() -> Non
         # A reader may name the count path; it may never be the thing a write
         # redirects into. `> "$COUNT_ENV"` is how a shell helper would "also
         # record the count", and that is the second writer this forbids.
-        assert '> "$' + COUNT_ENV not in text, f"{path.relative_to(REPO_ROOT)} writes {COUNT_ENV}"
+        assert '> "$' + COUNT_ENV not in text, (
+            f"{path.relative_to(OWN_CHECKOUT_ROOT)} writes {COUNT_ENV}"
+        )
 
 
 def test_each_recorder_claims_the_count_file_rather_than_replacing_it() -> None:
