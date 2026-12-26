@@ -4,6 +4,7 @@ import type { ArtifactTab } from "../../lib/appNavigation";
 import { LivingMap } from "../livingMap/LivingMap";
 import { ApprovalsView } from "./ApprovalsView";
 import { ArtifactView } from "./ArtifactView";
+import { HiveClockProvider } from "./hive/HiveClock";
 import { HiveAgentMap } from "./hive/HiveAgentMap";
 import { HiveErrorBoundary } from "./hive/HiveErrorBoundary";
 import { TicketOutputs } from "./TicketOutputs";
@@ -89,7 +90,12 @@ export function ArtifactPaneBody({
     return (
       <div className="artifact-agents-pane">
         <HiveErrorBoundary>
-          <HiveAgentMap ticket={ticket} />
+          {/* The map draws from an injected clock (lg-hive-office-2869), so it
+              needs a provider: the per-ticket panel that used to mount one is
+              gone. The wall clock, at 1x. */}
+          <HiveClockProvider speedMultiplier={1} timelineKey={`agents:${ticket.id}`}>
+            <HiveAgentMap ticket={ticket} />
+          </HiveClockProvider>
         </HiveErrorBoundary>
       </div>
     );
