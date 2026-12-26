@@ -163,14 +163,10 @@ def test_a_conflict_no_turn_may_take_updates_the_card_with_why(session, repo, tr
     ms, _ = tree
     _real_conflict(repo)
     before = _tip(repo, BRANCH)
-    with (
-        mock.patch.object(
-            integration_branch_repair,
-            "merge_turn_refusal",
-            return_value="auto_resolve_conflicts is off for this tree",
-        ),
-        mock.patch.object(integration_branch_repair, "schedule_merge_turn") as schedule,
-    ):
+    ms.git_automation_json = '{"auto_resolve_conflicts": false}'
+    session.add(ms)
+    session.commit()
+    with mock.patch.object(integration_branch_repair, "schedule_merge_turn") as schedule:
         repair = repair_integration_branch(session, ms)
 
     schedule.assert_not_called()

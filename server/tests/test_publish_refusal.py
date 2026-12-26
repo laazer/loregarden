@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     Ticket,
     WorkItemType,
 )
-from loregarden.services import land_verification
+from loregarden.services import land_verification, landing_holds
 from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.git import git_automation
@@ -130,6 +130,12 @@ def _break_the_reference(repo) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "rename the widget guard")
     git(repo, "push", "-q", "origin", "main")
+
+
+@pytest.fixture(name="turns_spent")
+def turns_spent_fixture(monkeypatch):
+    """The root's own repair turns are used up, so a refusal reaches its card at once."""
+    monkeypatch.setattr(landing_holds, "person_needed", lambda *_a, **_k: "the turns are spent")
 
 
 def _publish(session, root, workspace):
@@ -299,6 +305,7 @@ def test_the_armed_turn_is_taken_up_rather_than_left_standing(session, stale):
 
 
 @pytest.mark.slow(reason=SLOW)
+@pytest.mark.usefixtures("turns_spent")
 def test_the_turns_are_bounded_by_max_conflict_resolve_attempts(session, stale):
     """The bound `_offer_landing_repair` is under. Without it a refusal that
     cannot be fixed re-arms the same stage forever, which is the loop this
@@ -358,6 +365,7 @@ REPEAT_LINE = re.compile(r"Refused 3 times since [^;]+; no new cut was taken\.")
 
 
 @pytest.mark.slow(reason=SLOW)
+@pytest.mark.usefixtures("turns_spent")
 def test_three_refusals_at_unchanged_inputs_leave_one_card_with_a_count_and_one_cut(session, stale):
     """Criterion 7 / D4. Ten cards were filed for one cause on 2026-12-24, all
     byte-distinct (the cut sha and the host reading vary), so
@@ -415,6 +423,7 @@ def four_stale_fixture(session, workspace, repo):
 
 
 @pytest.mark.slow(reason=SLOW)
+@pytest.mark.usefixtures("turns_spent")
 def test_four_stale_records_are_named_three_then_counted_and_all_four_get_a_turn(
     session, four_stale
 ):
@@ -449,6 +458,7 @@ def test_four_stale_records_are_named_three_then_counted_and_all_four_get_a_turn
 
 
 @pytest.mark.slow(reason=SLOW)
+@pytest.mark.usefixtures("turns_spent")
 def test_the_817_publish_loop_stops_on_the_shared_input_not_on_candidate_identity(session, stale):
     """Criterion 5. `integration/lg-carry-product-817` took seven cuts on
     2026-12-24 — cca9d6281f35, 9a8a2a78cf42, 855fae4093f9, 06472f0b07eb,

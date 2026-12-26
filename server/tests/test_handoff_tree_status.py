@@ -646,9 +646,12 @@ def test_the_failure_sentence_writes_no_ref_and_spends_no_merge_turn(
     # The control. Resolving this tree is what the renderer used to do, and on
     # this tree it files the card — so the zeros above are the implementation
     # being right rather than the fixture being inert. The merge turn itself is
-    # refused here (and only here) so the control costs no agent run; the
-    # measurement above ran under the default automation, where a renderer that
-    # still resolved WOULD have started one.
+    # switched off here (and only here), which is when a conflict is a person's,
+    # so the control costs no agent run; the measurement above ran under the
+    # default automation, where a renderer that still resolved WOULD have started one.
+    milestone.git_automation_json = '{"auto_resolve_conflicts": false}'
+    db_session.add(milestone)
+    db_session.commit()
     workspace = db_session.get(Workspace, failed_handoff_ticket.workspace_id)
     with (
         mock.patch(

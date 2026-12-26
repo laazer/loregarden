@@ -401,6 +401,9 @@ class DeliveryView(SQLModel):
     #: The root's pending "Publish failed" card, and what it says, when there is one.
     publish_card_id: str = ""
     publish_failure: str = ""
+    #: What loregarden is doing about a failed landing it has not carded, and the
+    #: failure itself; "" when no repair or retry is owed (`services.landing_holds`).
+    landing_repair: str = ""
 
 
 class TicketDetail(TicketSummary):

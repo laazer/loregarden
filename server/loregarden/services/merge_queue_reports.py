@@ -6,6 +6,14 @@ card naming the PR, the reason and the command that retries it. The card
 closes when the entry merges, or when its PR is retried or queued again
 (`merge_queue_cards.close_card`).
 
+A stop someone else is already on gets no card yet. A tree's red checks,
+conflict or unanswered network call is the machine's to repair or retry first
+(`landing_holds`), and `landing_repairs` files the card once it is out of
+moves. A red on a PR admitted by number is its author's: the queue comments on
+the PR, and `merge_queue_author_grace` files the card if it is still stopped
+an hour later. Before this, 61 of 72 such cards in two weeks were closed by the
+author queueing again, after 13 minutes on median.
+
 A conflict only a person can resolve also gets a durable artifact: a bug
 ticket naming the PR, the base, the conflicted paths and git's words, whose
 external id the entry records (`artifact_ref`). While that ticket is open
@@ -28,6 +36,8 @@ from loregarden.models.domain import (
     ApprovalStatus,
     EventType,
     HumanActionTier,
+    LandingHoldAction,
+    LandingHoldSource,
     MergeQueueEntry,
     MergeQueueStopReason,
     Ticket,
@@ -35,6 +45,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.landing_holds import LandingFailure, hold, person_needed
 from loregarden.services.merge_queue_cards import (
     RESOLVED_BY_QUEUE,
     pending_cards,
@@ -65,15 +76,83 @@ class MergeQueueStopCard(PreparedAction):
     stop_reason: MergeQueueStopReason
 
 
+#: Stops that judged the change: what the repair agent, or the PR's author, answers.
+CHANGE_AT_FAULT = frozenset(
+    {
+        MergeQueueStopReason.CHECKS_FAILED,
+        MergeQueueStopReason.FLAKY_CHECK_FAILED,
+        MergeQueueStopReason.CONFLICT,
+    }
+)
+#: Stops that judged nothing, which the same entry may pass on another go.
+NOTHING_JUDGED = frozenset(
+    {
+        MergeQueueStopReason.CHECKS_TIMED_OUT,
+        MergeQueueStopReason.BASE_FETCH_FAILED,
+        MergeQueueStopReason.MERGE_UNANSWERED,
+        MergeQueueStopReason.ATTEMPTS_EXHAUSTED,
+    }
+)
+
+
 def report_stopped(
     session: Session, entry: MergeQueueEntry, reason: MergeQueueStopReason
+) -> Approval | None:
+    """Hand a stop to whoever can act on it; a card, returned, only when that is a person."""
+    root = session.get(Ticket, entry.ticket_id) if entry.ticket_id else None
+    if root is None:
+        if reason in CHANGE_AT_FAULT:
+            logger.warning(
+                "Merge queue: PR #%s stopped (%s); its author has been told on the PR, and a "
+                "card follows if it is not queued again: %s",
+                entry.pr_number,
+                reason.value,
+                entry.detail,
+            )
+            return None
+        return file_stopped_card(session, entry, reason)
+    failure = _landing_failure(entry, reason)
+    workspace = session.get(Workspace, entry.workspace_id)
+    if failure is None or workspace is None:
+        return file_stopped_card(session, entry, reason)
+    needs_person = hold(session, workspace, root, failure)
+    if not needs_person:
+        return None
+    return file_stopped_card(session, entry, reason, automatic=needs_person)
+
+
+def _landing_failure(entry: MergeQueueEntry, reason: MergeQueueStopReason) -> LandingFailure | None:
+    """The stop as the machine would take it on, or None when it has no move on it."""
+    if not entry.source_branch or reason not in CHANGE_AT_FAULT | NOTHING_JUDGED:
+        return None
+    judged = reason in CHANGE_AT_FAULT
+    conflict = reason is MergeQueueStopReason.CONFLICT
+    return LandingFailure(
+        source=LandingHoldSource.MERGE_QUEUE,
+        action=LandingHoldAction.REPAIR if judged else LandingHoldAction.RETRY,
+        branch=entry.source_branch,
+        tip=entry.head_sha,
+        detail=entry.detail,
+        failing=f"{entry.detail}\n\n{entry.log_tail}".strip() if judged and not conflict else "",
+        files=tuple(entry.conflicted_files()) if conflict else (),
+        entry_id=entry.id,
+    )
+
+
+def file_stopped_card(
+    session: Session, entry: MergeQueueEntry, reason: MergeQueueStopReason, *, automatic: str = ""
 ) -> Approval:
-    """File the card for an entry that left the queue unmerged, or refresh the open one."""
+    """File the card for an entry that left the queue unmerged, or refresh the open one.
+
+    ``automatic`` is what the machine tried first and why it stopped.
+    """
     action_text = stop_policy(reason).action
     impact = (
         f"**Why:** `{reason.value}`. PR #{entry.pr_number} ({entry.pr_url or 'no URL'}) left "
         f"the merge queue {entry.state.value}: {entry.detail}\n\n**What to do:** {action_text}"
     )
+    if automatic:
+        impact += f"\n\n**Tried first:** {automatic}"
     if entry.auto_retries:
         impact += f"\n\nThe queue retried it automatically {entry.auto_retries} time(s) first."
     if entry.artifact_ref:
@@ -147,7 +226,18 @@ def file_conflict_artifact(
     that must take the base. It also reopens a finished root, which is honest:
     the tree has not reached the base. A ticket with no such ancestor gets no
     artifact, and the card filed for the entry is the record.
+
+    None too while a repair turn may still resolve it: a ticket for work the
+    machine is about to do outlives it as a stale backlog item.
+    `landing_repairs` files it once no turn is left.
     """
+    workspace = session.get(Workspace, entry.workspace_id)
+    if (
+        workspace is not None
+        and entry.source_branch
+        and not person_needed(session, workspace, ticket, branch_sha=entry.head_sha)
+    ):
+        return None
     parent = _bug_holder(session, ticket)
     if parent is None:
         logger.warning(
@@ -156,7 +246,6 @@ def file_conflict_artifact(
             entry.pr_number,
         )
         return None
-    workspace = session.get(Workspace, entry.workspace_id)
     workspace_slug = workspace.slug if workspace else None
     try:
         return _create_artifact(session, entry, ticket, parent, workspace_slug)

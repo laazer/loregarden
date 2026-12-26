@@ -137,6 +137,13 @@ class PublishOutcome:
     #: (`publish_refusal`). The card is composed from this rather than from
     #: `detail`, so it can name the ticket, the field and the value.
     refusal: FixCoverageRefusal | None = None
+    #: The verification that refused the cut, when one ran: whether anything was
+    #: judged, and what a repair turn is shown.
+    verdict: VerifyOutcome | None = None
+    #: The paths that conflict with the base, when that is why nothing was cut.
+    conflicted_files: tuple[str, ...] = ()
+    #: The publish raised before it could answer; nothing was judged.
+    crashed: bool = False
 
 
 def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> PublishOutcome:
@@ -297,7 +304,15 @@ def _cut_and_publish(
     )
     refused = prepared.failure or _refusal(session, ticket, verdict, branch=branch)
     if refused:
-        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused, refusal=stale)
+        failed = PublishOutcome(
+            ok=False,
+            branch=branch,
+            tip=tip,
+            detail=refused,
+            refusal=stale,
+            verdict=verdict[1] if verdict else None,
+            conflicted_files=prepared.conflicted_files,
+        )
         _emit(session, ticket, base, failed)
         return failed
     superseded = _publish_ref_moved_past(
@@ -551,6 +566,7 @@ class _Prepared:
     subject: PublishSubject
     section: TreeUxSection = TreeUxSection()
     failure: str = ""
+    conflicted_files: tuple[str, ...] = ()
 
     @property
     def leased(self) -> str | None:
@@ -578,7 +594,11 @@ def _prepare(
     lease = read_publish_lease(repo_root, branch)
     cut = squash_onto(repo_root, base_sha, tip, message=subject.commit_message)
     if not cut.ok:
-        return _Prepared(subject, failure=_cut_failure(branch, config, cut))
+        return _Prepared(
+            subject,
+            failure=_cut_failure(branch, config, cut),
+            conflicted_files=tuple(cut.conflicted_files),
+        )
     try:
         section = tree_ux_section(
             session,
