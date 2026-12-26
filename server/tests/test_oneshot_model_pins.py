@@ -50,8 +50,8 @@ from tests.integration_merge_tree import Tree, build_merge_tree
 from tests.worktree_helpers import git
 
 #: The model the workspace is on, so a pin that reaches argv is distinguishable
-#: both from the workspace tier and from `claude_triage_invocation`'s "haiku"
-#: literal fallback. Opus is what the two 2026-10-19 merge turns actually ran on.
+#: both from the workspace tier and from `claude_triage_invocation`'s own
+#: default. Opus is what the two 2026-10-19 merge turns actually ran on.
 WORKSPACE_MODEL = "opus"
 
 #: `studio_agents.repair.default_model` as the live row and the registry carry it.

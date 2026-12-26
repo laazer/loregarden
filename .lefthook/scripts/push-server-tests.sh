@@ -5,8 +5,9 @@
 #
 #   push-server-tests.sh <command that queues and runs the suite…>
 #
-# LOREGARDEN_FULL_TESTS=1 always runs the suite. A push only: a landing calls
-# server-tests.sh itself and never reads a receipt.
+# A push only: a landing calls server-tests.sh itself and never reads a receipt.
+# LOREGARDEN_FULL_TESTS never reaches here from a push (push-prerequisites.sh
+# refuses it); run by hand, it always runs the suite.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -44,7 +45,7 @@ if [ -z "${LOREGARDEN_FULL_TESTS:-}" ]; then
   WANTED="$(wanted_tests)"
   if PASSED="$(bash "$SCRIPT_DIR/server_python.sh" "$SCRIPT_DIR/pass_receipt.py" covers \
     --repo "$ROOT" <<< "$WANTED")"; then
-    echo "pre-push: $PASSED; not running them again (LOREGARDEN_FULL_TESTS=1 does)"
+    echo "pre-push: $PASSED; not running them again"
     exec bash "$SCRIPT_DIR/server-tests.sh" --lint-only
   fi
 fi
