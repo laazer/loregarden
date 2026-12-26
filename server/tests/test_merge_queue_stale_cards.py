@@ -24,7 +24,7 @@ from loregarden.models.domain import (
 from loregarden.services.approval_views import approval_history, approval_to_view
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition
-from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE, report_stopped
+from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE, file_stopped_card
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
 from sqlmodel import Session
 from tests.merge_queue_helpers import place
@@ -72,7 +72,7 @@ def _stopped(session, workspace, ticket, head: str, *, pr: int = 7):
     entry = enqueue(session, ticket, workspace, _candidate(head, pr=pr)).entry
     assert place(session, entry, MergeQueueState.FAILED, detail="checks failed")
     session.refresh(entry)
-    card = report_stopped(session, entry, MergeQueueStopReason.CHECKS_FAILED)
+    card = file_stopped_card(session, entry, MergeQueueStopReason.CHECKS_FAILED)
     assert card.status is ApprovalStatus.PENDING
     return entry, card
 

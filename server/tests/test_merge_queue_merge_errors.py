@@ -20,6 +20,8 @@ import pytest
 from loregarden.config import settings
 from loregarden.models.domain import (
     Approval,
+    LandingHold,
+    LandingHoldAction,
     MergeQueueState,
     MergeQueueStopReason,
     MergeQueueWait,
@@ -203,7 +205,8 @@ def test_a_5xx_past_the_bound_stops_saying_github_errored(session, workspace, gi
     assert entry.stop_reason is MergeQueueStopReason.MERGE_UNANSWERED
     assert "GitHub errored" in entry.detail and "502 Bad Gateway" in entry.detail
     assert len(github.merges) == bound + 1
-    assert len(session.exec(select(Approval)).all()) == 1
+    assert session.exec(select(Approval)).all() == [], "asked again later, not of a person"
+    assert session.get(LandingHold, entry.ticket_id).action is LandingHoldAction.RETRY
 
 
 @pytest.mark.parametrize(

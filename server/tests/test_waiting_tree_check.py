@@ -182,7 +182,7 @@ def test_a_red_tree_goes_to_the_merge_turn_with_its_failure_and_moves_once_fixed
     assert _cards(session, root) == [], "the turn fixed it: nothing for a person"
 
 
-def test_a_turn_that_changes_nothing_is_refused_and_a_person_gets_a_card_until_it_passes(
+def test_turns_that_change_nothing_run_out_into_a_card_that_closes_once_it_passes(
     session, workspace, repo, root
 ):
     commit_on(repo, "main", "broken.txt", "main's change the branch collides with\n")
@@ -191,6 +191,12 @@ def test_a_turn_that_changes_nothing_is_refused_and_a_person_gets_a_card_until_i
     run_check(_only_tree(session, workspace))  # conftest's stub turn stages nothing
 
     assert _sha(repo, BRANCH) == before
+    assert _cards(session, root) == [], "one turn is left"
+    tree, now = _only_tree(session, workspace), utcnow()
+    assert not is_due(session, tree, now=now)
+    assert is_due(session, tree, now=now + waiting_tree_check.RETRY), "checked again for it"
+    run_check(tree)
+    assert not is_due(session, tree, now=now + waiting_tree_check.CHECK_INTERVAL), "carded now"
     [card] = _cards(session, root)
     assert "changed nothing" in card.impact
     assert SUITE in card.impact
@@ -198,7 +204,33 @@ def test_a_turn_that_changes_nothing_is_refused_and_a_person_gets_a_card_until_i
     commit_on(repo, "main", "fix.txt", "main fixed it on its side\n")
     run_check(_only_tree(session, workspace))
 
-    assert [c["outcome"] for c in _checks(session, root)] == ["failed", "passed"]
+    assert [c["outcome"] for c in _checks(session, root)] == ["failed", "failed", "passed"]
+    assert _cards(session, root) == []
+
+
+def _carded(session, workspace, repo) -> None:
+    commit_on(repo, "main", "broken.txt", "main's change the branch collides with\n")
+    run_check(_only_tree(session, workspace))
+    run_check(_only_tree(session, workspace))
+
+
+def test_a_card_closes_once_its_tree_no_longer_waits(session, workspace, repo, root):
+    """lg-run-durability-314's card outlived the merge of its PR #1622."""
+    _carded(session, workspace, repo)
+    check_waiting_trees(session)
+    assert len(_cards(session, root)) == 1, "still waiting, still red"
+
+    git(repo, "merge", "-q", "--squash", BRANCH)
+    git(repo, "commit", "-q", "-m", "squash-merged PR")
+    check_waiting_trees(session)
+
+    assert _cards(session, root) == []
+
+
+def test_a_card_closes_once_its_branch_is_gone(session, workspace, repo, root):
+    _carded(session, workspace, repo)
+    git(repo, "branch", "-D", BRANCH)
+    check_waiting_trees(session)
     assert _cards(session, root) == []
 
 

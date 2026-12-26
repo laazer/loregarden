@@ -2,9 +2,10 @@
 
 Every landing on a tree schedules its publish (`landing.land_before_done`, 958),
 and a publish either succeeds or files a "Publish failed" card. So landed work
-the base lacks should always have one of three things behind it: a publish
+the base lacks should always have one of four things behind it: a publish
 running, a publish of that very tip (its PR open, waiting on checks or a
-merge), or a card in front of a person. A tree with none of them has work that
+merge), a retry or repair turn owed (`landing_holds`), or a card in front of a
+person. A tree with none of them has work that
 nothing will deliver.
 
 `integration/lg-run-durability-314` was that, from 2026-10-12 to 2026-11-03:
@@ -44,7 +45,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.models.domain import Approval, IntegrationBranchMove, Ticket, Workspace
+from loregarden.models.domain import (
+    Approval,
+    IntegrationBranchMove,
+    LandingHoldSource,
+    Ticket,
+    Workspace,
+)
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.git.git_automation_config import (
@@ -55,6 +62,7 @@ from loregarden.services.git.git_automation_config import (
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.invariants import Violation
+from loregarden.services.landing_holds import held_for
 from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.publish_tree import tree_chain
@@ -203,6 +211,7 @@ def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -
         and _card_stands_for(card, root, tip, _arrived_at(base.repo_root, branch, tip))
     )
     published = root.landed_sha if root.landed_branch == branch else ""
+    held = held_for(session, root, tip) if tip else None
     return classify(
         TreeFacts(
             tip=tip,
@@ -212,6 +221,8 @@ def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -
             entry=entry_for(session, branch, tip),
             base_holds=lambda: base.holds(tip),
             only_base_since_published=lambda: base.only_brought_in(published, tip),
+            # A stopped queue entry's hold is the queue's: its state already says so.
+            repair_owed=held is not None and held.source is LandingHoldSource.PUBLISH,
         )
     )
 

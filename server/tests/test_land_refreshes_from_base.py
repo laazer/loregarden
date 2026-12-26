@@ -116,6 +116,10 @@ def test_a_base_that_conflicts_with_the_branch_still_lands_and_files_the_card(
     commit_on(repo, target, "shared.txt", "the tree's version\n")
     commit_on(repo, "main", "shared.txt", "main's version\n")
     target_before = _sha(repo, target)
+    # With turns allowed the next one is owed instead, and no card is due yet.
+    milestone.git_automation_json = '{"auto_resolve_conflicts": false}'
+    session.add(milestone)
+    session.commit()
 
     result = land_ticket(session, ticket, workspace)
 

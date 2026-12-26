@@ -19,12 +19,16 @@ publish card standing for that tip, and the merge-queue entry admitted for it.
 ``settled``     no tip, or nothing owns it and the base holds it
 ``unpublished`` landed work the base lacks, and nothing taking it there
 ``publishing``  a publish of the tree is running
+``held``        its publish failed and a retry or a repair turn is owed
+                (`landing_holds`): the machine's, and no card. A retry that has
+                failed too often is carded as well, and reads ``carded``
 ``carded``      a publish card stands for this tip: a person's
 ``published``   the tip is pushed and no queue entry is live for it (a PR
                 waiting on a person, or its entry withdrawn), or every
                 commit since the pushed tip only brought the base in
 ``queued``      the queue holds an entry for this tip
-``stopped``     the queue stopped this tip's entry; its card is a person's
+``stopped``     the queue stopped this tip's entry; a repair turn is owed, or
+                its card is a person's
 ``merged``      the queue merged this tip
 ==============  ============================================================
 
@@ -38,14 +42,16 @@ any                    ``publish_started``     ``publishing``                  `
 ``publishing``         ``publish_pushed``      ``published``                   `publish_tree._cut_and_publish`, no merge step
 ``publishing``         ``publish_enqueued``    ``queued``                      the same, its PR admitted (`merge_queue.enqueue`)
 ``publishing``         ``publish_held``        ``settled``                     `publish_tree._settled_on_base`
-``publishing``         ``publish_failed``      ``carded``                      `report_publish_failure`
-owned, not ``carded``  ``publish_refreshed``   itself                          `publish_tree._refresh_description`
+``publishing``         ``repair_owed``         ``held``                        `settle_publish_failure`, the machine has a move
+``publishing``/held    ``publish_failed``      ``carded``                      `report_publish_failure`, it has none
+owned, no failure      ``publish_refreshed``   itself                          `publish_tree._refresh_description`
 ``queued``             ``queue_stopped``       ``stopped``                     `MergeQueueCycle._stop`, `_conflicted`
 ``queued``/``stopped`` ``queue_withdrawn``     ``published``                   `merge_queue.withdraw`, `withdraw_stopped_entries`
 ``stopped``/pub.       ``queue_retried``       ``queued``                      `merge_queue.retry`
 ``queued``             ``queue_merged``        ``merged``                      `MergeQueueCycle._confirm_merged`
 ``unpublished``        ``base_held``           ``settled``                     a merge by hand, read by `holder`
 ``carded``             ``base_held``           ``settled``                     `close_published_cards`
+``held``               ``base_held``           ``settled``                     `landing_repairs` drops the hold
 ``carded``             ``card_dismissed``      ``unpublished``                 `ApprovalService.ignore`
 =====================  ======================  ==============================  =================================================
 
@@ -98,6 +104,7 @@ class TreeDelivery(str, Enum):
     SETTLED = "settled"
     UNPUBLISHED = "unpublished"
     PUBLISHING = "publishing"
+    HELD = "held"
     CARDED = "carded"
     PUBLISHED = "published"
     QUEUED = "queued"
@@ -111,6 +118,7 @@ class TreeEvent(str, Enum):
     PUBLISH_PUSHED = "publish_pushed"
     PUBLISH_ENQUEUED = "publish_enqueued"
     PUBLISH_HELD = "publish_held"
+    REPAIR_OWED = "repair_owed"
     PUBLISH_FAILED = "publish_failed"
     PUBLISH_REFRESHED = "publish_refreshed"
     QUEUE_STOPPED = "queue_stopped"
@@ -126,17 +134,20 @@ _T = TreeDelivery
 _E = TreeEvent
 
 #: The states a tip is owned in: something, or someone, is taking it to the base.
-OWNED = frozenset({_T.SETTLED, _T.CARDED, _T.PUBLISHED, _T.QUEUED, _T.STOPPED, _T.MERGED})
+OWNED = frozenset({_T.SETTLED, _T.HELD, _T.CARDED, _T.PUBLISHED, _T.QUEUED, _T.STOPPED, _T.MERGED})
 
 #: Every legal move. See the module docstring for the writer behind each.
 TREE_DELIVERY: dict[tuple[TreeDelivery, TreeEvent], TreeDelivery] = {
     **{(state, _E.LANDED): _T.PUBLISHING for state in TreeDelivery},
     **{(state, _E.PUBLISH_STARTED): _T.PUBLISHING for state in TreeDelivery},
-    **{(state, _E.PUBLISH_REFRESHED): state for state in OWNED - {_T.CARDED}},
+    **{(state, _E.PUBLISH_REFRESHED): state for state in OWNED - {_T.HELD, _T.CARDED}},
     (_T.PUBLISHING, _E.PUBLISH_PUSHED): _T.PUBLISHED,
     (_T.PUBLISHING, _E.PUBLISH_ENQUEUED): _T.QUEUED,
     (_T.PUBLISHING, _E.PUBLISH_HELD): _T.SETTLED,
+    (_T.PUBLISHING, _E.REPAIR_OWED): _T.HELD,
     (_T.PUBLISHING, _E.PUBLISH_FAILED): _T.CARDED,
+    (_T.HELD, _E.PUBLISH_FAILED): _T.CARDED,
+    (_T.HELD, _E.BASE_HELD): _T.SETTLED,
     (_T.QUEUED, _E.QUEUE_STOPPED): _T.STOPPED,
     (_T.QUEUED, _E.QUEUE_WITHDRAWN): _T.PUBLISHED,
     (_T.STOPPED, _E.QUEUE_WITHDRAWN): _T.PUBLISHED,
@@ -180,6 +191,8 @@ class TreeFacts:
     base_holds: Callable[[], bool]
     #: Whether every commit since ``published_tip`` only brought the base in. Reads git.
     only_base_since_published: Callable[[], bool] = lambda: False
+    #: Whether a retry or a repair turn is owed for a failed publish of this tip.
+    repair_owed: bool = False
 
 
 _ENTRY_STATE = {
@@ -201,6 +214,8 @@ def classify(facts: TreeFacts) -> TreeDelivery:
         return _T.PUBLISHING
     if facts.card_stands:
         return _T.CARDED
+    if facts.repair_owed:
+        return _T.HELD
     if facts.entry in _ENTRY_STATE:
         return _ENTRY_STATE[facts.entry]
     if facts.published_tip == facts.tip:

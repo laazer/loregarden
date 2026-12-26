@@ -74,6 +74,7 @@ from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landing_holds import repair_note
 from loregarden.services.landing_state import deliver
 from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
@@ -457,4 +458,5 @@ def delivery_of(session: Session, ticket: Ticket) -> DeliveryView:
         root_ref=root.external_id or root.id[:8],
         publish_card_id=card.id if card else "",
         publish_failure=card.impact if card else "",
+        landing_repair="" if card else repair_note(session, root),
     )

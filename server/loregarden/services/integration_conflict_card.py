@@ -32,8 +32,13 @@ from loregarden.models.domain import (
     HumanActionTier,
     Ticket,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.landing_holds import person_needed
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.root_cards import close_cards, file_card, pending_cards
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -85,12 +90,35 @@ def report_integration_conflict(
     base: str,
     files: tuple[str, ...],
     automatic: str = "",
-) -> Approval:
-    """File the card, or refresh the one already pending. Returns it.
+    crashed: bool = False,
+) -> Approval | None:
+    """File the card, or refresh the one already pending. None while the machine has a move.
+
+    Every finder of a conflict reports it here, and most find it between two
+    automatic attempts: those cards were open two minutes on median and closed
+    themselves. So the one question is asked here, for all of them: may a merge
+    turn still settle this tip (`landing_holds.person_needed`)?
 
     ``automatic`` is why the agent's merge turn (`integration_merge_agent`) did
     not resolve it — off, out of attempts, or failed — when one was considered.
+    ``crashed`` files whatever the budget says: a crash spends nothing, so
+    nothing else would ever bring it to a person.
     """
+    needs_person = _needs_person(session, root, branch=branch)
+    automatic = needs_person or automatic
+    if (
+        not needs_person
+        and not crashed
+        and not pending_cards(session, root, conflict_card_title(branch, base))
+    ):
+        logger.warning(
+            "Integration branch %s cannot take %s (conflicts in %s); a merge turn is owed%s",
+            branch,
+            base,
+            ", ".join(files),
+            f": {automatic}" if automatic else "",
+        )
+        return None
     title = conflict_card_title(branch, base)
     message = _message(branch, base, files, automatic)
     existing = pending_cards(session, root, title)
@@ -126,6 +154,21 @@ def report_integration_conflict(
         payload={"approval_id": card.id, "branch": branch, "base": base, "files": list(files)},
     )
     return card
+
+
+def _needs_person(session: Session, root: Ticket, *, branch: str) -> str:
+    """Why no merge turn will settle ``branch``'s conflict; "" while one may.
+
+    A closed root's tree is one the sweep that starts the turns skips
+    (`integration_branch_health`), so nothing but a person will act on it.
+    """
+    workspace = workspace_for_ticket(session, root)
+    if workspace is None or root.state in CLOSED_TICKET_STATES:
+        return "no automatic merge runs on this tree: its root ticket is closed"
+    tip = rev(resolve_workspace_root(workspace), f"refs/heads/{branch}")
+    if not tip:
+        return f"{branch} has no tip in the workspace repository for a merge turn to run on"
+    return person_needed(session, workspace, root, branch_sha=tip)
 
 
 def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, base: str) -> int:
