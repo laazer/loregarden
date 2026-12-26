@@ -16,13 +16,14 @@ from typing import Any
 
 from sqlmodel import Session
 
-from loregarden.agents.registry import SPEC_AGENT_ID
+from loregarden.agents.registry import REPAIR_AGENT_ID, SPEC_AGENT_ID
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import boolean_prop, enum_string_prop, string_prop, tool_schema
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket
 from loregarden.services.discovered_work import undecided
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.scope_round import decide_finding
+from loregarden.services.scope_round import decide_finding, spec_stage
+from loregarden.services.workflow_service import resolve_ticket_stages
 
 DISCOVERY_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -85,12 +86,31 @@ def _decider(session: Session, finding: Ticket, *, orchestrated: bool, run_id: s
             "loregarden_decide_finding from a pipeline agent must come from a supervised run, "
             "on a finding still waiting for its scope decision."
         )
-    if run.agent_id != SPEC_AGENT_ID or run.ticket_id != discovery.source_ticket_id:
+    if run.ticket_id != discovery.source_ticket_id or not _is_spec_run(session, run):
         raise ValueError(
             "Only the spec stage of the ticket a finding was filed against decides its scope. "
             "Name the finding in your stage report instead."
         )
     return f"run:{run.id}"
+
+
+def _is_spec_run(session: Session, run: AgentRun) -> bool:
+    """Whether ``run`` is the spec stage itself, or a repair turn re-running it.
+
+    A block on the spec stage is repaired under the repair agent for one
+    turn, which then does the spec stage's own work (`services.block_repair`)
+    — refusing it here left a scope round a repair turn could never close.
+    """
+    if run.agent_id == SPEC_AGENT_ID:
+        return True
+    if run.agent_id != REPAIR_AGENT_ID or run.ticket_id is None:
+        return False
+    ticket = session.get(Ticket, run.ticket_id)
+    if ticket is None:
+        return False
+    _, stages = resolve_ticket_stages(session, ticket)
+    owner = spec_stage(stages)
+    return owner is not None and run.stage_key == owner.key
 
 
 def decide_finding_tool(
