@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { createOfficeplaceOpenWalkGrid } from "../layouts/walkGrid";
 import {
-  OFFICEPLACE_DESKS,
+  OFFICEPLACE_DESK_ROW,
   OFFICEPLACE_ERRANDS,
   OFFICEPLACE_MAP,
   OFFICEPLACE_MDR_STAFF,
@@ -52,8 +52,14 @@ const EXPECTED = { width: 998, height: 656 } as const;
  * branch's commits touch none of the modules the fingerprint reads — a doc comment in
  * `officeplaceFloorPlan.ts` and the deletion of `officeplaceProps.ts`, which is not in it
  * — so the value below is the base's, not a loosened guard.
+ *
+ * Re-baselined again at verify: the desk entry imported a name that does not exist
+ * (`OFFICEPLACE_DESKS`), which jest's type-stripping transform resolved to `undefined`, so
+ * the desk row was silently absent from the digest while `tsc` failed on the import. The
+ * name is `OFFICEPLACE_DESK_ROW`; `client/src/lib/hive/layouts/` is byte-identical to
+ * `main`, so this value is still the base's.
  */
-const COLLISION_FINGERPRINT = "32ecc90db87d115aa2dfb2dae9e8b398d303c28a69c28c80a7583b737a498edc";
+const COLLISION_FINGERPRINT = "6ad1364150ba4e6d7587a94d3988b43774ca3401fdd888254391d6c296523ff1";
 
 function readPngHeader(file: string): { signatureOk: boolean; width: number; height: number; bitDepth: number; colorType: number } {
   const head = Buffer.alloc(26);
@@ -87,7 +93,7 @@ function collisionFingerprint(): string {
         map: OFFICEPLACE_MAP,
         grid: rows,
         stations: OFFICEPLACE_STATIONS,
-        desks: OFFICEPLACE_DESKS,
+        desks: OFFICEPLACE_DESK_ROW,
         waiting: OFFICEPLACE_WAITING,
         zones: OFFICEPLACE_ZONES,
         errands: OFFICEPLACE_ERRANDS,
