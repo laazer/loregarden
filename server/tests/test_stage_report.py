@@ -712,6 +712,21 @@ def test_a_blocked_kind_is_read_or_kept_as_written(written, kind, as_written):
     assert report.options == ["retry"]
 
 
+def test_environment_is_read_as_harness_not_thrown_away():
+    """An agent's `environment` is the harness kind under another name.
+
+    blob-sprite-studio-191 reported `environment` twice when Codex's sandbox
+    refused a nested `codex exec`. Both times the kind was discarded as
+    unknown, the message classified the block as `work`, and the
+    `HARNESS_BLOCKED` provider fallback -- which names this exact failure in
+    `ProviderUnavailableCause` -- never fired. Four tickets sat blocked for
+    23 days behind a wire that existed.
+    """
+    report = _blocked(blocked_kind=" Environment ")
+
+    assert (report.blocked_kind, report.kind_as_written) == (BlockKind.HARNESS, "")
+
+
 def test_unreadable_block_fields_cost_the_block_nothing():
     report = _blocked(blocked_kind=["conflict"], options="retry")
 

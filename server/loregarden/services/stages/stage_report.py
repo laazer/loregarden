@@ -454,6 +454,17 @@ class _WaiverItemPayload(BaseModel):
     reason: str
 
 
+#: Words agents write for a closed `BlockKind` member, mapped to it. `BlockKind`
+#: is closed on purpose, so an alias cannot be a member; but discarding one costs
+#: the block its kind, and the message-based fallback then has to guess. Only
+#: unambiguous aliases belong here: `environment` is what the enum's own docstring
+#: calls `harness` ("the control plane or the environment failed, not the work"),
+#: and `ProviderUnavailableCause.HARNESS_BLOCKED` names the nested-`codex exec`
+#: sandbox refusal that wrote it. Anything that could mean two kinds stays
+#: unknown, because `work` is where an unexplained block belongs.
+_BLOCK_KIND_SYNONYMS = {"environment": BlockKind.HARNESS.value}
+
+
 class _BlockPayload(BaseModel):
     """`blocked_kind` and `options`, parsed apart from the verdict like the
     criteria are: a kind the agent misspelt must not cost the block its
@@ -483,8 +494,9 @@ def _block_fields_of(payload: str) -> _BlockFields:
     kind: BlockKind | None = None
     unknown = ""
     if parsed.blocked_kind:
+        written = parsed.blocked_kind.strip().lower()
         try:
-            kind = BlockKind(parsed.blocked_kind.strip().lower())
+            kind = BlockKind(_BLOCK_KIND_SYNONYMS.get(written, written))
         except ValueError:
             unknown = parsed.blocked_kind.strip()
             logger.warning("stage report named an unknown blocked_kind %r", unknown)
