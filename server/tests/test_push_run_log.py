@@ -11,9 +11,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+_SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 _LOG_SCRIPT = _SCRIPTS / "push_run_log.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
 # push_run_finish reads these from its environment, so a run started under any of them
