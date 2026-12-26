@@ -39,6 +39,11 @@ class GateOutcome(str, Enum):
     then a whole agent re-run of a stage that had already passed, and round
     again. No agent can install a toolchain it cannot see. "Could not run" is a
     fact about the machine and goes straight to a human.
+
+    The same four states, spelled for the hooks and CI scripts that cannot
+    import this module, are `.lefthook/scripts/check_outcome.py`
+    (``CheckOutcome`` plus ``EX_UNAVAILABLE``). A pointer, not a copy: this
+    enum is the richer vocabulary and stays the one the control plane stores.
     """
 
     PASSED = "passed"

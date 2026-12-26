@@ -11,8 +11,8 @@ of four outcomes, naming it in words:
     verified_nothing  a count was recorded and it is 0   exit 1   "VERIFIED NOTHING"
     could_not_run     no usable count was recorded       exit 69  "COULD NOT RUN"
 
-Exit 69 is `sysexits.h` EX_UNAVAILABLE, the code `services/gates/gate_runner.py`
-already uses for `GateOutcome.UNAVAILABLE`; this reuses that vocabulary.
+The outcome words and the 69 come from `check_outcome.py`, the one definition
+this repository keeps of how a check ended; nothing here re-spells either.
 
 Two rules do the work, and both are the point rather than detail:
 
@@ -35,9 +35,22 @@ on macOS, and a 3.10 construct here would fail every push for the wrong reason.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
+
+
+def _check_outcome():
+    """The shared vocabulary, loaded by path: a hook is not on an import path."""
+    source = Path(__file__).with_name("check_outcome.py")
+    spec = importlib.util.spec_from_file_location("check_outcome", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CHECK_OUTCOME = _check_outcome()
 
 #: Written only by the runner's own plugin/reporter; read by this judge.
 COUNT_ENV = "LOREGARDEN_TEST_COUNT_FILE"
@@ -52,7 +65,7 @@ DECLARED = "1"
 STEP_ENV = "PUSH_PROGRESS_STEP"
 
 #: `sysexits.h` EX_UNAVAILABLE, == gate_runner.GATE_EX_UNAVAILABLE.
-EX_UNAVAILABLE = 69
+EX_UNAVAILABLE = CHECK_OUTCOME.EX_UNAVAILABLE
 #: A run that verified nothing: its own code, distinct from any runner's.
 EX_NOTHING = 1
 
@@ -60,6 +73,16 @@ PASSED = "passed"
 FAILED = "FAILED"
 NOTHING = "VERIFIED NOTHING"
 UNAVAILABLE = "COULD NOT RUN"
+
+#: The runner could not do its job. A named constant held to the 140-character
+#: first-line budget (lg-code-knowledge-2714 AC5), because every message this
+#: repository shows a person has to fit the one row it is read in. Its older
+#: siblings below predate that rule and are 219 and 249 characters; matching
+#: them is not a defence the rule offers.
+COULD_NOT_RUN_LINE = (
+    "pre-push verification: {word} - the suite ran {count} {unit}(s) and exited "
+    "{code}; a host tool it demanded was absent, so install it"
+)
 
 #: What to look at, per runner. The operator reading a blocked push has nothing
 #: else to go on, and `--no-verify` is never one of the options.
@@ -170,6 +193,15 @@ def _judge(runner, runner_exit, listed_files, step):
         return EX_UNAVAILABLE, line, _report(UNAVAILABLE, step, None, None)
     if count == 0:
         return _judge_zero(runner, listed_files, step)
+    if runner_exit == EX_UNAVAILABLE:
+        # The runner told us it could not do its job — an optional host tool it
+        # was told to demand was absent. Calling that FAILED routes a tool no
+        # agent can install to the stage's own agent, which is the collapse
+        # `GateOutcome.UNAVAILABLE` was split out of FAILED to stop.
+        line = COULD_NOT_RUN_LINE.format(
+            word=UNAVAILABLE, count=count, unit=unit, code=EX_UNAVAILABLE
+        )
+        return EX_UNAVAILABLE, line, _report(UNAVAILABLE, step, None, count)
     if runner_exit != 0:
         line = (
             f"pre-push verification: {FAILED} - the suite ran {count} {unit}(s) and "
@@ -197,7 +229,11 @@ def main(argv=None):
     )
     parser.add_argument("--runner", required=True, choices=sorted(UNITS))
     parser.add_argument(
-        "--exit", dest="runner_exit", required=True, type=int, help="the runner's own exit code"
+        "--exit",
+        dest="runner_exit",
+        required=True,
+        type=int,
+        help="the runner's own exit code",
     )
     parser.add_argument(
         "--listed-files",

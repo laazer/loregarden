@@ -15,7 +15,6 @@ stop path gets a second way to be wrong.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -54,6 +53,7 @@ from loregarden.services.runs.run_output_files import (
     wrap_for_files,
 )
 from sqlmodel import Session, select
+from tests import toolchain
 from tests.tmux_reaper import NO_SERVER
 
 #: The stem the pure-string assertions use. Anything that SPAWNS takes its
@@ -72,7 +72,9 @@ def run_key_fixture() -> tuple[str, str]:
     return f"run_{unique[:6]}", f"{unique}-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
 
 
-has_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+#: tmux is an optional host tool: the fixture skips and records a could-not-run,
+#: which LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 turns into exit 69 (tests/toolchain.py).
+has_tmux = pytest.mark.usefixtures("needs_tmux")
 
 
 @pytest.fixture(name="run_log_dir", autouse=True)
@@ -553,7 +555,9 @@ def test_a_tmux_pane_that_never_leads_its_group_is_killed_not_returned(run_log_d
 
 
 @pytest.mark.parametrize("transport", list(AgentTransport))
-def test_every_transport_delivers_the_whole_prompt(transport, run_log_dir, run_key, tmux_cleanup):
+def test_every_transport_delivers_the_whole_prompt(
+    transport, run_log_dir, run_key, tmux_cleanup, request
+):
     """AC1/AC3/AC18, parity rather than whatever this host happens to resolve.
 
     The tmux transport once ignored `stdin_prompt` entirely: a pane's stdin is
@@ -566,8 +570,11 @@ def test_every_transport_delivers_the_whole_prompt(transport, run_log_dir, run_k
     a real stage prompt is, and it is the size the pipe-based delivery could
     not get right.
     """
-    if transport is AgentTransport.TMUX and shutil.which("tmux") is None:
-        pytest.skip("tmux is not installed on this host")
+    if transport is AgentTransport.TMUX:
+        # The optional host tool, asked for by name so the run records it.
+        toolchain.need_optional_commands(
+            request.node.nodeid, "tmux", feature="the tmux transport for detached runs"
+        )
     prompt = "line of prompt text\n" * 20_000  # ~400KB
     script = "import sys\nsys.stdout.write(str(len(sys.stdin.read())))"
 

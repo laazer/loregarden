@@ -8,18 +8,25 @@ up" must not share an answer.
 
 from __future__ import annotations
 
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Protocol
 
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
     OrchestrationRun,
     OrchestrationRunStatus,
+    RunStatus,
     Ticket,
+    Workspace,
 )
+from loregarden.models.domain.git_tables import Worktree, WorktreeState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services import hierarchy_service
+from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
 #: An orchestration that owns its ticket: claimed (QUEUED) or driving (RUNNING).
@@ -32,6 +39,23 @@ ACTIVE_ORCHESTRATION_STATUSES = (OrchestrationRunStatus.QUEUED, OrchestrationRun
 #: ticket-keyed lookup can see. Canonical here because this module is the lowest
 #: one that has to tell conversation apart from work.
 TRIAGE_STAGE_KEY = "triage"
+
+
+class WritingRun(Protocol):
+    """What `runs_writing_tree` hands back: four fields off `agent_runs`, not a row.
+
+    The select is narrowed to what the function and its caller read — the whole
+    `AgentRun` would drag a 70-column table with `stdout` inline through a
+    query the gate issues twice per command — so the result is a SQLAlchemy
+    `Row`, not an ORM object. `gate_runner._writers_of` reads `run_code` and
+    nothing else; this states that contract rather than claiming an `AgentRun`
+    the caller would be wrong to treat as one.
+    """
+
+    id: str
+    run_code: str
+    started_at: datetime | None
+    finished_at: datetime | None
 
 
 def new_run_code() -> str:
@@ -130,6 +154,200 @@ def find_active_run(
     if only_agent_id is not None:
         query = query.where(AgentRun.agent_id == only_agent_id)
     return session.exec(query).first()
+
+
+def gated_run(
+    session: Session,
+    ticket_id: str,
+    *,
+    orchestration_run_id: str | None = None,
+    stage_key: str = "",
+) -> AgentRun | None:
+    """The in-flight run a gate is running FOR — what `excluding_run_id` wants.
+
+    `find_active_run` answers a different question: "is anything in flight for
+    this ticket", `.first()` with no ORDER BY, so on a ticket with more than
+    one in-flight run it returns an arbitrary row. A transition gate that
+    excluded an arbitrary run would count its own caller as a contender,
+    discard both guarded attempts and report UNAVAILABLE forever — the wedge
+    `runs_writing_tree`'s "the caller passes the run the gate is running for"
+    exists to stop. More than one is ordinary, not a corner: parallel review
+    lanes, fan-out groups and unreaped AWAITING_PERMISSION handoff runs (the
+    phantoms above) gave 3,950 overlapping run pairs across 399 tickets on the
+    live database.
+
+    So the run is IDENTIFIED rather than guessed, from what the orchestrator
+    already holds: its orchestration run, then the stage being left. Each
+    narrowing is applied only while it leaves a candidate, because a caller
+    with no orchestration (a land verification, a standalone transition) must
+    still get an answer.
+
+    The tiebreak when nothing identifies it is the most recently started
+    RUNNING row: a gate runs at the end of the run it belongs to, and a
+    phantom left behind by an earlier stage is both older and not RUNNING.
+    That is a heuristic and is the LAST resort, not the mechanism — widening
+    it to "every run of this ticket" is wrong, because a sibling run reusing
+    the ticket's tree genuinely is contention.
+    """
+    runs = session.exec(
+        select(AgentRun).where(
+            AgentRun.ticket_id == ticket_id,
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
+        )
+    ).all()
+    for narrowing in (
+        lambda run: (
+            orchestration_run_id is not None and run.orchestration_run_id == orchestration_run_id
+        ),
+        lambda run: bool(stage_key) and run.stage_key == stage_key,
+    ):
+        narrowed = [run for run in runs if narrowing(run)]
+        if narrowed:
+            runs = narrowed
+    return max(runs, key=_gate_run_recency, default=None)
+
+
+def _gate_run_recency(run: AgentRun) -> tuple[bool, float]:
+    """RUNNING before AWAITING_PERMISSION, then most recently started.
+
+    Ranked on a timestamp rather than on the datetime, so a row with no
+    `started_at` sorts last without putting a tz-aware sentinel next to
+    whatever awareness the driver handed back.
+    """
+    return (run.status == RunStatus.RUNNING, run.started_at.timestamp() if run.started_at else -1.0)
+
+
+def runs_writing_tree(
+    session: Session,
+    *,
+    workspace_id: str,
+    repo_root: Path,
+    since: datetime,
+    until: datetime,
+    excluding_run_id: str | None = None,
+) -> list[WritingRun]:
+    """Agent runs that held a live CLI against ``repo_root`` at any point in the window.
+
+    The attribution `gate_tree_guard` needs. A gate fingerprints the worktree
+    before and after its command; without this, every change in that window is
+    charged to the gate, so an agent writing the same checkout concurrently
+    reads as the gate rewriting it. ``find_active_run``'s docstring is where
+    the hazard is written down: an in-flight run holds "a live CLI subprocess
+    against the workspace's on-disk checkout, which is not worktree-isolated on
+    the default execution path".
+
+    An OVERLAP, not a point sample: a run that started and finished entirely
+    inside the window wrote the tree just as much as one still going, and
+    either end sampled alone misses it.
+
+    ``QUEUED`` never counts — it has no supervisor yet, so nothing of it is
+    executing — but every other status does, judged on its window rather than
+    on being live now.
+
+    ``excluding_run_id`` is not optional in practice, and nothing works without
+    it: a transition gate runs at a stage boundary while that stage's OWN run
+    is still in flight, so a query counting every in-flight run in the
+    workspace counts the gate's own caller and discards every result it ever
+    computes. The caller passes the run the gate is running for.
+
+    Scoped to the tree each run actually writes: its own worktree when it has
+    one, and the workspace's shared checkout when it does not.
+
+    Costed by the WINDOW, not by the workspace's history. The gate calls this
+    twice per command, so the window narrows the rows in SQL over
+    `ix_agent_runs_workspace_started` rather than after every row is loaded,
+    only the four columns below are selected off a 70-column table carrying
+    `stdout` inline, and `_trees_by_run` therefore binds one parameter per
+    OVERLAPPING run — past SQLite's variable limit that was an
+    `OperationalError`, which arrives as a gate that can compute no verdict at
+    all. `_overlaps` stays the pure statement of the predicate: the `where`
+    below must agree with it, and A4.5's five window cases read it through
+    here.
+    """
+    workspace = session.get(Workspace, workspace_id)
+    shared = _resolved(Path(workspace.repo_path)) if workspace is not None else None
+    target = _resolved(repo_root)
+    overlapping = session.exec(
+        select(AgentRun.id, AgentRun.run_code, AgentRun.started_at, AgentRun.finished_at).where(
+            AgentRun.workspace_id == workspace_id,
+            AgentRun.status != RunStatus.QUEUED,
+            col(AgentRun.started_at).is_not(None),
+            col(AgentRun.started_at) <= until,
+            or_(col(AgentRun.finished_at).is_(None), col(AgentRun.finished_at) >= since),
+        )
+    ).all()
+    candidates = [run for run in overlapping if run.id != excluding_run_id]
+    trees = _trees_by_run(session, [run.id for run in candidates])
+    return [run for run in candidates if (trees.get(run.id) or shared) == target]
+
+
+def _trees_by_run(session: Session, run_ids: list[str]) -> dict[str, Path]:
+    """The tree each run is writing, for the runs that are not in the shared checkout.
+
+    Resolved the way every other reader of this table resolves it, because a
+    lookup keyed on `agent_run_id` alone is inert on the live path. That column
+    is provenance for whichever run CUT the tree (`git_tables.py:80-85`); the
+    REUSE key is `ticket_id`, which is what `worktree_service.active_worktree_for_ticket`
+    matches on and therefore what the gate's own `repo_root` resolves through
+    (`resolve_ticket_root`). A ticket's stages share one tree, so every run
+    after the cutter has no row of its own — on this ticket, 20-odd agent runs
+    and exactly one `worktrees` row — and keying on the cutter resolved all of
+    them to `workspace.repo_path`: the concurrent writer this guard exists to
+    see was invisible at the tree it was writing, and was counted against a
+    checkout it was nowhere near.
+
+    So: the ticket's active tree first, then a row the run owns outright (the
+    fan-out and parallel-queue runs, which genuinely do), then the caller's
+    fallback to the shared checkout. `ACTIVE` and newest-first mirror
+    `active_worktree_for_ticket` exactly, so the two cannot answer differently
+    about the same ticket.
+
+    Keyed on run ids rather than on `AgentRun` rows, and the ticket side
+    reaches the ticket by JOIN rather than by a second pass over the rows: the
+    caller selects only the four columns it reads and `ticket_id` is not one of
+    them, and binding one parameter per run in the WORKSPACE — rather than per
+    run in the window — is what put this past SQLite's variable limit.
+    """
+    if not run_ids:
+        return {}
+    by_ticket: dict[str, Path] = {}
+    rows = session.exec(
+        select(AgentRun.id, Worktree.worktree_path)
+        .select_from(Worktree)
+        .join(AgentRun, col(AgentRun.ticket_id) == col(Worktree.ticket_id))
+        .where(col(AgentRun.id).in_(run_ids))
+        .where(Worktree.state == WorktreeState.ACTIVE)
+        .order_by(col(Worktree.created_at).desc())
+    ).all()
+    # Newest first, so the first row for a run wins — the same worktree
+    # `active_worktree_for_ticket` would hand back for that run's ticket.
+    for run_id, path in rows:
+        by_ticket.setdefault(run_id, _resolved(Path(path)))
+    own = session.exec(
+        select(Worktree.agent_run_id, Worktree.worktree_path).where(
+            col(Worktree.agent_run_id).in_(run_ids)
+        )
+    ).all()
+    by_run = {run_id: _resolved(Path(path)) for run_id, path in own}
+    return {
+        run_id: tree
+        for run_id in run_ids
+        if (tree := by_ticket.get(run_id) or by_run.get(run_id)) is not None
+    }
+
+
+def _resolved(path: Path) -> Path:
+    """Compared as an absolute path, without requiring the directory to exist."""
+    return Path(os.path.abspath(str(path)))
+
+
+def _overlaps(run: AgentRun, *, since: datetime, until: datetime) -> bool:
+    """Whether the run held a process at any point between ``since`` and ``until``."""
+    started = _as_utc(run.started_at)
+    if started is None or started > until:
+        return False
+    finished = _as_utc(run.finished_at)
+    return finished is None or finished >= since
 
 
 def find_active_stage_run(session: Session, ticket_id: str) -> AgentRun | None:

@@ -3,6 +3,12 @@
 A fresh worktree without `client/node_modules` reported "201 passed, 54
 skipped", and a skip nobody reads is a pass. `tests/toolchain.py` fails with the
 command that fixes it; this keeps new skips on the same things from coming back.
+
+This is **not** the suite's total skip count, and must not be read as one: it
+flags only a skip naming the REQUIRED list below, and leaves every
+optional-host-tool skip (tmux, bash, ssh-keygen) alone by design. The total,
+with the could-not-run subset split out, is reported by
+`.github/scripts/suite_timing.py skips`, which CI's Suite time job runs.
 """
 
 from __future__ import annotations

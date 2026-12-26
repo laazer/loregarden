@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -49,6 +48,7 @@ from loregarden.services.runs.run_output_files import (
     tmux_session_name,
 )
 from sqlmodel import Session
+from tests import toolchain
 
 
 class RunKey(NamedTuple):
@@ -124,7 +124,7 @@ def run_log_dir_fixture(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture(name="pinned_transport")
-def pinned_transport_fixture(monkeypatch, run_key):
+def pinned_transport_fixture(monkeypatch, run_key, request):
     """Pin `settings.agent_detach_transport`, and clean up what tmux leaves.
 
     `run_print_mode` resolves the transport from this setting, so a test that
@@ -134,8 +134,11 @@ def pinned_transport_fixture(monkeypatch, run_key):
     created: list[str] = []
 
     def pin(transport: AgentTransport) -> None:
-        if transport is AgentTransport.TMUX and shutil.which("tmux") is None:
-            pytest.skip("tmux is not installed on this host")
+        if transport is AgentTransport.TMUX:
+            # The optional host tool, asked for by name so the run records it.
+            toolchain.need_optional_commands(
+                request.node.nodeid, "tmux", feature="the tmux transport for detached runs"
+            )
         monkeypatch.setattr(settings, "agent_detach_transport", transport)
         if transport is AgentTransport.TMUX:
             created.append(run_key.session)

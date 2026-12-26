@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests import toolchain
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.toolchain import require_commands
 
@@ -62,7 +63,9 @@ COMMANDS_BEFORE_THE_CHECK = ("dirname",)
 #: rather than inferred from the absence of output (AC5c).
 CLI_LEAVES_A_MARKER = 'touch "$(dirname "$0")/../cli-ran"\n'
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+# bash is an optional host tool: the fixture skips and records a could-not-run,
+# which LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 turns into exit 69 (tests/toolchain.py).
+pytestmark = pytest.mark.usefixtures("needs_bash")
 
 
 @pytest.fixture(autouse=True)
@@ -174,7 +177,9 @@ def _run(
     if path is not None:
         env["PATH"] = path
     return subprocess.run(
-        [shutil.which("bash"), str(root / "scripts" / "sandbox.sh"), *args],
+        # An absolute path: these cases scrub PATH to prove the script's own
+        # refusals, and the interpreter must survive that.
+        [toolchain.optional_command_path("bash"), str(root / "scripts" / "sandbox.sh"), *args],
         capture_output=True,
         text=True,
         env=env,
