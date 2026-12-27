@@ -115,6 +115,13 @@ describe("HiveSprite (R4, R8 D1/D4/D5/D9)", () => {
       expect(img).toHaveClass("box");
       expect(container.querySelector("[data-sprite-kind='bundle']")).toBeNull();
       expect(getSpriteLoadFailures()).toEqual([{ key: "pam", url: "/assets/hero/canonical.png" }]);
+      // The STATIC branch's sentence is unchanged by criterion 11, and this is the
+      // call site that must keep it: R12 adds a branch for the animated cell rather
+      // than rewording this one, which is true of what is drawn here. Guards the
+      // mirror-image wiring defect — `fail()` passing the animated flag.
+      expect(useToastStore.getState().toasts[0]!.message).toBe(
+        "pam is drawn as its standing pose instead. Press Alt+G for the sprite list.",
+      );
     });
 
     it("shows the magenta marker naming the sheet in development (D5)", async () => {
