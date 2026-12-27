@@ -91,10 +91,13 @@
 /*
  * The office's host.
  *
- * `.hive-css` is `position: absolute; inset: 0` and sizes its sprites off
- * `100cqw`/`100cqh`, so it needs a relatively-positioned container of a known
- * size — the job `.hive-panel__floor` used to do before the per-ticket panel
- * was retired.
+ * `.hive-css` is `position: absolute; inset: 0` and letterboxes itself to the
+ * map's aspect inside this box, so it needs a relatively-positioned container
+ * of a known size — the job `.hive-panel__floor` used to do before the
+ * per-ticket panel was retired. The height must stay DEFINITE: a size
+ * container whose block axis is indefinite resolves every `cqh` inside it to
+ * 0 (lg-hive-office-3537), which is why `height: auto; aspect-ratio: ...` is
+ * not used here even though it would hug the floor by itself.
  */
 .machine-floor__office {
   position: relative;
@@ -106,6 +109,39 @@
   border-radius: 10px;
   background: var(--bg0);
   container-type: size;
+}
+
+/*
+ * Narrow viewports: reserve the height the floor will actually use, instead of
+ * a viewport-HEIGHT-derived clamp that leaves ~199px of empty band under a
+ * 189px floor at 390 CSS px (lg-hive-office-3537, decision D2).
+ *
+ * The floor is width-bound here, so its height follows the viewport's WIDTH:
+ *
+ *   host content width = 100vw - 60 (.app-sidebar, AppSidebar.css:28 -- a
+ *                                    constant 60px box at every width)
+ *                              - 40 (.machine-floor's 20px padding each side)
+ *                              -  2 (this rule's own 1px border)
+ *   floor height       = host content width / (998 / 656)
+ *                      = (100vw - 102px) / 1.5213 = 65.73vw - 67.05px
+ *   declared height    = that + 2px (the border this box is measured with)
+ *                             + ~8-12px of slack = 65.7vw - 57px
+ *
+ * 998 x 656 is the officeplace scenery's own size (officeplaceLayout.ts), read
+ * at runtime from the Image and published as `--hive-map-aspect`; CSS cannot
+ * see it, so it is baked here. Move the sidebar, change the page padding or
+ * swap the scenery art and this constant is what goes stale -- the floor is
+ * never clipped by that (it letterboxes inside whatever it gets), only the
+ * empty band grows back.
+ *
+ * `min-height: 0` is not optional: the 360px min-height above would otherwise
+ * swallow the whole thing. No transition on the height, by decision D6.
+ */
+@media (max-width: 640px) {
+  .machine-floor__office {
+    height: calc(65.7vw - 57px);
+    min-height: 0;
+  }
 }
 
 /* ── The list twin ── */

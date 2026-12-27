@@ -22,5 +22,9 @@ export function tilePercent(
 export function tileTranslate(tile: TilePoint, map: { width: number; height: number }): string {
   const x = ((tile.x + 0.5) / map.width) * 100;
   const y = ((tile.y + 0.5) / map.height) * 100;
+  /* cq-definite-ok: .hive-css__flyers declares position: absolute and inset: 0 in its OWN rule
+     (HiveCssFloor.css:861-867), inside .hive-css--rooms whose block axis this change makes
+     definite (inset: 0; margin: auto; aspect-ratio; max-height: 100%) — both block insets
+     resolve, so cqh here is the floor's height and never zero. */
   return `${x}cqw ${y}cqh`;
 }
