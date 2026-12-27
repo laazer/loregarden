@@ -119,8 +119,23 @@
      everything below is expressed as a multiple of it — sprites then stay in
      proportion to the furniture at any panel size. A tileset cell is 16px: a desk
      is 3 tiles wide and a person ~1, so agents get ~1.6 tiles to stay legible
-     without towering over the desks. */
-  --hive-tile: min(100cqw / var(--hive-map-w), 100cqh / var(--hive-map-h));
+     without towering over the desks.
+
+     Read on the INLINE axis only, and deliberately (lg-hive-office-3537). A
+     container-query BLOCK length (`cqh`/`cqb`) resolves to 0, not to the
+     rendered height, whenever the query container's block axis is indefinite —
+     and `min-height` does NOT make it definite. `min(100cqw / w, 100cqh / h)`
+     therefore made every sprite 0px inside a host that still measured hundreds
+     of pixels tall. The box below pins this element's own aspect to
+     `--hive-map-aspect`, so its height is exactly `100cqw / aspect` and the
+     block-axis read buys nothing. `container-type: size` below makes THIS
+     element the query container these lengths resolve against, so a tile is a
+     fraction of the letterbox rather than of the host — which is what the
+     paragraph above has always claimed. */
+  --hive-tile: min(
+    100cqw / var(--hive-map-w),
+    100cqw / var(--hive-map-aspect) / var(--hive-map-h)
+  );
   --hive-hq-sprite: calc(var(--hive-tile) * 1.8);
   --hive-station-sprite: calc(var(--hive-tile) * 1.6);
   --hive-agent-sprite: calc(var(--hive-tile) * 1.6);
@@ -136,13 +151,30 @@
 
   /* Letterbox to the map's aspect so tiles stay square and rooms keep their
      proportions, whatever shape the panel is. Every tile overlay is positioned in
-     percentages of this box, so they scale with it. */
-  inset: auto;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: min(100cqw, calc(100cqh * var(--hive-map-aspect)));
-  height: min(100cqh, calc(100cqw / var(--hive-map-aspect)));
+     percentages of this box, so they scale with it.
+
+     Insets + `aspect-ratio` + auto margins, NOT `min(100cqw, 100cqh * aspect)`:
+     the old pair read the host's block axis and went to 0 x 0 the moment that
+     axis was indefinite, taking every sprite with it. This form has no
+     indefinite case — the ratio comes from the custom property, the fit comes
+     from `max-*: 100%`, and the auto margins do the centring the deleted
+     `left/top/transform` used to do. The transform had to go with them: `inset`
+     overrides `left`/`top`, but a leftover `translate(-50%, -50%)` would shove
+     the floor half its own size up and left, out of its `overflow: hidden`
+     host, while `getBoundingClientRect()` still reported the right size.
+
+     `position: absolute` repeats `.hive-css` above on purpose: this rule's own
+     body is what says its block axis is definite, both to a reader and to
+     `src/test/__tests__/containerQueryDefiniteness.test.ts`. */
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: auto;
+  height: auto;
+  aspect-ratio: var(--hive-map-aspect);
+  max-width: 100%;
+  max-height: 100%;
+  container-type: size;
 }
 
 .hive-css--runeplace {
