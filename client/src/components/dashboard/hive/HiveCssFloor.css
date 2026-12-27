@@ -1120,6 +1120,14 @@
   animation: hive-bob 0.5s ease-in-out infinite;
 }
 
+/* The 2px bob is this floor's stand-in walk cycle, and it stays wherever a body
+   draws a static sprite — which is every live body today. It comes off per element,
+   exactly where bundle walk frames draw instead, so the two never run at once
+   (lg-hive-office-2783, D9). After the rules above, which it has to outrank. */
+.hive-css__agent--bundle-frames .hive-css__agent-avatar {
+  animation: none;
+}
+
 /* The feed carried no reading for this body at all (R21). */
 .hive-css__agent-unknown {
   position: absolute;

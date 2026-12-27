@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 
 import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
 
+import { HIVE_INITIAL_FACING } from "../../../lib/hive/bodyAnimation";
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
 import { HIVE_SPRITE_BUNDLE } from "../../../lib/hive/spriteBundle";
 import {
@@ -15,6 +16,7 @@ import {
   hiveScaledMs,
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
+import type { SpriteBundle } from "../../../lib/hive/spriteBundle/types";
 import type {
   HiveAgentState,
   HiveArtifactFlight,
@@ -34,12 +36,25 @@ interface HiveCssFloorProps {
   model: HiveWorldModel;
   speedMultiplier?: HiveSpeedMultiplier;
   /**
+   * The bundle these bodies draw from, injected rather than imported so a surface
+   * that has one can animate before `bundleData.ts` ships the real thing
+   * (lg-hive-office-2783, spec R9/R10). Omitted on the live floor, which falls back
+   * to `HIVE_SPRITE_BUNDLE` and so takes the static-sprite branch for every body.
+   */
+  bundle?: SpriteBundle;
+  /**
    * The read behind this floor failed and what is drawn is the last good
    * answer. Dims it, so a stalled feed cannot read as a busy office.
    */
   dimmed?: boolean;
   /** What a character leads to. Omitted where the floor is not interactive. */
   onActivateBody?: (agent: HiveAgentState) => void;
+  /**
+   * Force the `?hiveDebug` / Alt+G seam on, so the floor cost readings render without
+   * a query string a dev page cannot set. The dev floor case page's volume case is
+   * where criterion 5's frameP95 is read from (lg-hive-office-2783, D4).
+   */
+  debug?: boolean;
 }
 
 const FLYER_KEY_PREFIX = "flyer:";
@@ -71,8 +86,10 @@ function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArt
 export function HiveCssFloor({
   model,
   speedMultiplier = 1,
+  bundle = HIVE_SPRITE_BUNDLE,
   dimmed = false,
   onActivateBody,
+  debug: forceDebug = false,
 }: HiveCssFloorProps) {
   const clock = useHiveClock();
   const [, setExpiryTick] = useState(0);
@@ -85,9 +102,10 @@ export function HiveCssFloor({
   );
   // Calibration overlay for the walk grid + hand-placed positions. Off by default;
   // enable with ?hiveDebug in the URL, or toggle with Alt+G (handy in the desktop app).
-  const [debug, setDebug] = useState(
+  const [debugToggle, setDebug] = useState(
     () => typeof window !== "undefined" && new URLSearchParams(window.location.search).has("hiveDebug"),
   );
+  const debug = forceDebug || debugToggle;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || (e.key !== "g" && e.key !== "G")) return;
@@ -105,6 +123,11 @@ export function HiveCssFloor({
     layout: model.layout,
     reducedMotion,
     debug,
+    bundle,
+    // The frame a body draws is a pure function of scene time, which is what makes a
+    // hidden tab and a refetch both free (criteria 4 and 7). `clock` is memoised once
+    // per provider, so this is a stable reference and the loop is not rebuilt.
+    sceneNow: clock.sceneNow,
   });
   // One node, two readers: the motion loop writes body positions into it, and
   // Alt+G returns focus to it when the Sprites panel closes (D10).
@@ -115,7 +138,7 @@ export function HiveCssFloor({
     },
     [motion.registerScene],
   );
-  const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
+  const sprites = useMemo(() => resolveSkinSprites(model.skin, bundle), [model.skin, bundle]);
   const legacyCount = Object.values(sprites.character).filter((s) => s?.kind === "legacy").length;
   // What the Sprites panel reports (D6): this floor is drawing named characters. A skin that
   // declares a cast but resolves none — officeplace, until blob-sprite-studio-227's bundle
@@ -339,8 +362,11 @@ export function HiveCssFloor({
           key={agent.id}
           agent={agent}
           phase={motion.phases[agent.id] ?? null}
+          facing={motion.facing[agent.id] ?? HIVE_INITIAL_FACING}
+          drawnAnimation={motion.drawnAnimations[agent.id] ?? null}
           onActivate={onActivateBody}
           registerBody={motion.registerBody}
+          registerCell={motion.registerCell}
           avatar={withGenericFallback(
             agent.character ? sprites.character[agent.character] : undefined,
             sprites.agent[agent.cast],
@@ -375,7 +401,7 @@ export function HiveCssFloor({
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
       {debug ? (
         <HiveSpritePanel
-          bundle={HIVE_SPRITE_BUNDLE}
+          bundle={bundle}
           legacyCount={legacyCount}
           drawsNamedCast={drawsNamedCast}
         />

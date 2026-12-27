@@ -10,14 +10,31 @@ export interface SpriteLoadFailure {
 
 export interface ReportSpriteLoadFailureOptions {
   isDev?: boolean;
+  /**
+   * The failed cell was an OWNED (animated) one, which the floor's tiered loop draws
+   * rather than React (lg-hive-office-2783, spec R12). The non-dev sentence differs
+   * because what is on screen differs: no pose is drawn at an animated cell, so the
+   * message must name the static sprite criterion 10 steps down to instead.
+   *
+   * The caller always knows: `useFloorMotion`'s probe is by construction the animated
+   * one and `HiveSprite`'s `fail()` the static one, so no call site has to guess.
+   */
+  animated?: boolean;
 }
 
 let failures: readonly SpriteLoadFailure[] = [];
 let toasted = false;
 const listeners = new Set<() => void>();
 
-function toastMessage(key: string, isDev: boolean): string {
-  const drawn = isDev ? "is marked in magenta" : "is drawn as its standing pose instead";
+function toastMessage(key: string, isDev: boolean, animated: boolean): string {
+  // Dev is one sentence for both branches: the magenta marker is what an owned cell
+  // and a static one alike step down to, so the wording is already true (R12).
+  // Non-dev differs because what is on screen differs — an animated cell draws no
+  // pose of its own, so it falls back to the character's static sprite (R11).
+  let drawn: string;
+  if (isDev) drawn = "is marked in magenta";
+  else if (animated) drawn = "is not animated; its static sprite is drawn instead";
+  else drawn = "is drawn as its standing pose instead";
   return `${key} ${drawn}. Press Alt+G for the sprite list.`;
 }
 
@@ -39,7 +56,7 @@ export function reportSpriteLoadFailure(
   pushToast({
     tone: "warning",
     title: "Hive sprite failed to load",
-    message: toastMessage(key, options.isDev ?? IS_DEV),
+    message: toastMessage(key, options.isDev ?? IS_DEV, options.animated ?? false),
   });
 }
 

@@ -189,20 +189,44 @@ describe("one tiered loop for the whole floor (R25)", () => {
   beforeEach(() => mockReducedMotion(false));
 
   it("schedules one rAF chain, not twelve (R25-d)", () => {
+    // Twelve bodies walking in at once, which is what R25-d is about: a chain per
+    // body would schedule twelve. The first paint is NOT the case to ask on —
+    // bodies placed at their desks have nothing for a frame to recompute, and
+    // lg-hive-office-2783 stopped waking for it at all (the floor used to spend one
+    // frame discovering that on every poll that added a run).
     const frames = captureFrames();
-    queue({ activeRuns: activeRuns(12) });
-    renderFloor();
+    const all = activeRuns(12);
+    queue({ activeRuns: all.slice(0, 11) });
+    const { rerender } = renderFloor();
+    expect(frames.pending()).toBe(0);
+
+    queue({ activeRuns: all });
+    rerender(undefined as never);
 
     expect(frames.pending()).toBe(1);
   });
 
   it("parks once nothing is moving, cancelling the frame (R25-b)", () => {
+    // A body has to walk before there is a frame to cancel. On the first paint the
+    // floor now schedules none at all (lg-hive-office-2783: bodies placed at their
+    // desks have nothing for a frame to recompute, asserted directly in
+    // floorBodyFacing.test.tsx), so the park is observed after a real walk-in.
     const frames = captureFrames();
-    queue({ activeRuns: activeRuns(12) });
-    renderFloor();
+    const first = activeRuns(1);
+    queue({ activeRuns: first });
+    const { rerender } = renderFloor();
+    queue({ activeRuns: [...first, activeRun({ run_id: "run-new", ticket_id: "t-new" })] });
+    rerender(undefined as never);
+    expect(frames.pending()).toBe(1);
 
-    // Let the walk-ins settle.
-    for (let n = 0; n < 400; n += 1) frames.pump(n * 16);
+    // Pumped until it parks rather than a fixed count: the loop steps the simulation
+    // once per 1000/15 ms of frame time, so a door-to-desk walk takes several times
+    // more frames than tiles and a hard-coded number is a guess about the layout.
+    let pumped = 0;
+    while (frames.pending() > 0 && pumped < 4000) {
+      pumped += 1;
+      frames.pump(pumped * 16);
+    }
 
     expect(frames.cancel).toHaveBeenCalled();
     expect(frames.pending()).toBe(0);
