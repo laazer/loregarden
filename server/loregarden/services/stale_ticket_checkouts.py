@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import Workspace, Worktree, WorktreeState
+from loregarden.services.branch_landed import map_parallel
 from loregarden.services.directory_release import present_or_not_judged
 from loregarden.services.git import git_checkouts
 from loregarden.services.git.git_subprocess import run_git
@@ -158,17 +159,20 @@ def stale_ticket_checkouts(session: Session) -> list[StaleCheckout]:
         )
         .order_by(Worktree.id)
     ).all()
-    found: list[StaleCheckout] = []
+    judged: list[tuple[Path, Worktree]] = []
     for row in rows:
         if not present_or_not_judged(row.worktree_path, about=f"Worktree {row.id}"):
             continue
         workspace = session.get(Workspace, row.workspace_id) if row.workspace_id else None
         if workspace is None:
             continue
-        stale = _left_behind(resolve_workspace_root(workspace), row)
-        if stale is not None:
-            found.append(stale)
-    return found
+        judged.append((resolve_workspace_root(workspace), row))
+    # In parallel: each checkout costs three git launches, and boot waits for all of
+    # them, because a stage resumed on a stale index would commit the move backwards.
+    # 111 live checkouts took 7-9s one at a time. Only git runs on the workers; every
+    # read of the session is done above.
+    found = map_parallel(lambda pair: _left_behind(*pair), judged)
+    return [stale for stale in found if stale is not None]
 
 
 def align_stale_checkouts(session: Session, wanted: set[str]) -> int:
