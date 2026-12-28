@@ -338,6 +338,20 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="what changed outside the fingerprint since the pass a skip rests on",
     ),
     _row(
+        "CHECKOUT_PARK_IDLE_HOURS",
+        "python:server/loregarden/services/abandoned_checkouts.py:CHECKOUT_PARK_IDLE_HOURS",
+        unit="hours",
+        value_display="1",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="parking changes only which branch the checkout is on, while every ticket in the"
+        " tree waits for it; an hour with no edit and no process in it is not a merge someone"
+        " is in the middle of",
+        change_condition="raise it if someone returns to a merge by hand and finds it parked;"
+        " lower it only if trees are seen waiting out the hour",
+        rerun_after="server/tests/test_abandoned_checkouts.py::test_a_checkout_someone_is_using_is_left_alone",
+        cannot_see="whether a person who stepped away means to finish the merge today",
+    ),
+    _row(
         "WORKTREE_SWEEP_IDLE_HOURS",
         "python:server/loregarden/config.py:WORKTREE_SWEEP_IDLE_HOURS",
         unit="hours",
