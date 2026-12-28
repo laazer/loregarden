@@ -13,15 +13,19 @@
  * matches `button:not([disabled])`, which is how a tab-order test counts stops.
  */
 
+import { useCallback } from "react";
+
+import { BODY_ANIMATION, drawnMotionFor } from "../../../lib/hive/bodyAnimation";
 import { floorActivity, floorRunAriaLabel } from "../../../lib/hive/floorText";
+import {
+  HIVE_WALK_OUT_TILES_PER_S,
+  HIVE_WALK_TILES_PER_S,
+} from "../../../lib/hive/speed";
+import type { HiveDirection } from "../../../lib/hive/spriteBundle/types";
 import type { HiveCharacterSprite } from "../../../lib/hive/spriteUrls";
 import type { HiveAgentState } from "../../../lib/hive/worldModel";
 import { HiveSprite } from "./HiveSprite";
-import {
-  FLOOR_WALK_IN_TILES_PER_S,
-  FLOOR_WALK_OUT_TILES_PER_S,
-  type FloorBodyPhase,
-} from "./useFloorMotion";
+import { type FloorBodyPhase } from "./useFloorMotion";
 
 interface HiveCssAgentProps {
   agent: HiveAgentState;
@@ -33,6 +37,21 @@ interface HiveCssAgentProps {
   /** Open what this run leads to. Omitted where the floor is not interactive. */
   onActivate?: (agent: HiveAgentState) => void;
   registerBody: (id: string, element: HTMLElement | null) => void;
+  /**
+   * The direction the floor holds for this body (criterion 1). A data attribute and
+   * deliberately NOT part of any accessible name: `floorText`'s status word already
+   * carries the state in words, so the animation is a redundant encoding of it, and
+   * "facing east" read aloud on every body tells an operator nothing (D12).
+   */
+  facing: HiveDirection;
+  /**
+   * What the bundle resolved for this body, or null where it draws a static sprite.
+   * Null is also what keeps the 2px bob: with no bundle frames to draw, the bob is
+   * still the only walk cycle this floor has (D9).
+   */
+  drawnAnimation: string | null;
+  /** Hands the bundle cell to the floor's loop, which then owns the frame it draws. */
+  registerCell: (id: string, element: HTMLElement | null) => void;
 }
 
 function phaseClasses(phase: FloorBodyPhase | null): string {
@@ -47,9 +66,23 @@ export function HiveCssAgent({
   avatarFallback,
   onActivate,
   registerBody,
+  facing,
+  drawnAnimation,
+  registerCell,
 }: HiveCssAgentProps) {
   const activity = floorActivity(agent.status, agent.body.liveness);
   const label = floorRunAriaLabel(agent.body, activity);
+  const askedAnimation = BODY_ANIMATION[drawnMotionFor(agent.motion, phase !== null)].animation;
+  // Stable, so the cell is handed over on mount and unmount and not detached and
+  // re-attached on every unrelated re-render: the floor paints on handover, and a
+  // fresh closure each render would turn every re-render into a repaint of the floor.
+  const handOverCell = useCallback(
+    (element: HTMLElement | null) => registerCell(agent.id, element),
+    [agent.id, registerCell],
+  );
+  // D9: the bob and bundle walk frames are two stand-ins for one cycle, so the bob
+  // comes off exactly where the frames go on — per element, while this body walks.
+  const bundleFrames = drawnAnimation !== null && phase !== null;
 
   return (
     <div
@@ -59,10 +92,15 @@ export function HiveCssAgent({
       data-testid="floor-character"
       data-run-id={agent.id}
       data-at-desk={phase === null ? "true" : "false"}
-      data-walk-speed={phase === "out" ? FLOOR_WALK_OUT_TILES_PER_S : FLOOR_WALK_IN_TILES_PER_S}
-      data-walk-in-speed={FLOOR_WALK_IN_TILES_PER_S}
+      data-walk-speed={phase === "out" ? HIVE_WALK_OUT_TILES_PER_S : HIVE_WALK_TILES_PER_S}
+      data-walk-in-speed={HIVE_WALK_TILES_PER_S}
+      data-facing={facing}
+      data-motion-animation={askedAnimation}
+      data-drawn-animation={drawnAnimation ?? undefined}
       aria-label={label}
-      className={`hive-css__agent hive-css__agent--${agent.motion}${phaseClasses(phase)}`}
+      className={`hive-css__agent hive-css__agent--${agent.motion}${phaseClasses(phase)}${
+        bundleFrames ? " hive-css__agent--bundle-frames" : ""
+      }`}
       style={{ color: agent.color }}
       onClick={onActivate ? () => onActivate(agent) : undefined}
       // Not a tab stop (the list is the keyboard twin), but focus does land
@@ -102,6 +140,7 @@ export function HiveCssAgent({
         fallbackText={avatarFallback}
         className="hive-css__agent-avatar"
         alt={agent.name}
+        cellRef={drawnAnimation !== null ? handOverCell : undefined}
       />
     </div>
   );

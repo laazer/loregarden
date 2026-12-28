@@ -1,13 +1,13 @@
 import {
   ERRAND_PAUSE_MS,
   IDLE_BEFORE_ERRAND_MS,
-  TILE_SPEED,
   poseAt,
   retarget,
   stableErrandIndex,
   type AgentSegment,
 } from "../agentMotion";
 import type { HiveOfficeErrand } from "../layouts/officeplaceLayout";
+import { HIVE_WALK_TILES_PER_S } from "../speed";
 import { createOpenWalkGrid, type WalkGrid } from "../pathfinding";
 
 function openGrid(width = 12, height = 12): WalkGrid {
@@ -16,12 +16,15 @@ function openGrid(width = 12, height = 12): WalkGrid {
 
 describe("agentMotion (R2, AC2)", () => {
   it("exports the canonical motion constants", () => {
-    expect(TILE_SPEED).toBe(4.5);
+    // `TILE_SPEED` collapsed into the one walk-speed binding in lg-hive-office-2783
+    // (criterion 9): this module is dormant but kept for lg-hive-office-3540, so it
+    // must read the constant it will be wired back in with.
+    expect(HIVE_WALK_TILES_PER_S).toBe(4.5);
     expect(IDLE_BEFORE_ERRAND_MS).toBe(4500);
     expect(ERRAND_PAUSE_MS).toBe(3000);
   });
 
-  it("places a walking agent at TILE_SPEED * t tiles along the path and stops at target", () => {
+  it("places a walking agent at HIVE_WALK_TILES_PER_S * t tiles along the path and stops at target", () => {
     const grid = openGrid();
     const desk = { x: 1, y: 1 };
     const target = { x: 10, y: 1 };

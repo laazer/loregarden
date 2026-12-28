@@ -6,10 +6,9 @@
 // back in.
 import type { HiveOfficeErrand } from "./layouts/officeplaceLayout";
 import { findPathTiles, type TilePoint, type WalkGrid } from "./pathfinding";
+import { HIVE_WALK_TILES_PER_S } from "./speed";
 import type { HiveAgentMotion } from "./worldModel";
 
-/** Walking speed in tiles per scene second. */
-export const TILE_SPEED = 4.5;
 export const IDLE_BEFORE_ERRAND_MS = 4500;
 export const ERRAND_PAUSE_MS = 3000;
 /** Maximum errand cycles retained per segment schedule regardless of scene time. */
@@ -101,11 +100,11 @@ function polyline(from: TilePoint, path: readonly TilePoint[]): Polyline {
     cum.push(cum[cum.length - 1]! + d);
   }
   const length = cum[cum.length - 1]!;
-  return { points, cum, length, durationMs: (length / TILE_SPEED) * 1000 };
+  return { points, cum, length, durationMs: (length / HIVE_WALK_TILES_PER_S) * 1000 };
 }
 
 function pointAt(line: Polyline, elapsedMs: number): TilePoint {
-  const d = (elapsedMs * TILE_SPEED) / 1000;
+  const d = (elapsedMs * HIVE_WALK_TILES_PER_S) / 1000;
   const { points, cum } = line;
   if (d <= 0) return { ...points[0]! };
   if (d >= line.length) return { ...points[points.length - 1]! };

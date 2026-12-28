@@ -4,13 +4,13 @@ import {
   ERRAND_PAUSE_MS,
   IDLE_BEFORE_ERRAND_MS,
   MAX_RETAINED_ERRAND_CYCLES,
-  TILE_SPEED,
   poseAt,
   retainedErrandCycles,
   retarget,
   stableErrandIndex,
 } from "../../../../lib/hive/agentMotion";
 import type { HiveOfficeErrand } from "../../../../lib/hive/layouts/officeplaceLayout";
+import { HIVE_WALK_TILES_PER_S } from "../../../../lib/hive/speed";
 import { createOpenWalkGrid } from "../../../../lib/hive/pathfinding";
 import { runBody } from "../../../../test/hiveRunBodies";
 import { HIVE_FLYER_FADE_MS, hiveScaledMs } from "../../../../lib/hive/speed";
@@ -138,7 +138,7 @@ describe("Bounded clock-seam state on a long-lived floor (R10, AC10)", () => {
 
     // Break-pass (R10c): absolute cycle index salt and backward query must match analytical cycle.
     // Both errands are 4 tiles from desk on an open grid, so every cycle has identical duration.
-    const legMs = (4 / TILE_SPEED) * 1000;
+    const legMs = (4 / HIVE_WALK_TILES_PER_S) * 1000;
     const cycleDurationMs = IDLE_BEFORE_ERRAND_MS + legMs + ERRAND_PAUSE_MS + legMs;
 
     // Sample a late cycle (cycle 500) to kill relative-index salt mutations.
