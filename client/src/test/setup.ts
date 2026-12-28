@@ -2,6 +2,8 @@ import "@testing-library/jest-dom";
 import { configure } from "@testing-library/react";
 import { TextDecoder, TextEncoder } from "node:util";
 
+import { __resetSheetSizesForTest } from "../lib/hive/spriteBundle/sheetSize";
+
 Object.defineProperty(globalThis, "TextEncoder", { value: TextEncoder });
 Object.defineProperty(globalThis, "TextDecoder", { value: TextDecoder });
 
@@ -12,3 +14,13 @@ Object.defineProperty(globalThis, "TextDecoder", { value: TextDecoder });
 // jest.config.cjs: four tests had already raised it by hand (4000, 10_000).
 // A condition that never becomes true still fails, 4 s later.
 configure({ asyncUtilTimeout: 5_000 });
+
+// The sprite-sheet size cache is module-level by design — fifteen bodies on one
+// sheet is one decode, not fifteen (lg-hive-office-2783, plan decision 5). That
+// makes it state a suite carries between cases: a probe left in flight by one
+// case is handed to the next, which is how a deliberately-failing probe never
+// fails. Cleared here rather than in each suite, because the hazard is the
+// cache's, not any one test's.
+afterEach(() => {
+  __resetSheetSizesForTest();
+});

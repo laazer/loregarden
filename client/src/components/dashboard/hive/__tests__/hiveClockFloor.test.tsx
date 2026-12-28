@@ -1,7 +1,8 @@
 import { act, render } from "@testing-library/react";
 
 import { tilePercent } from "../../../../lib/hive/coords";
-import { TILE_SPEED, poseAt, retarget } from "../../../../lib/hive/agentMotion";
+import { poseAt, retarget } from "../../../../lib/hive/agentMotion";
+import { HIVE_WALK_TILES_PER_S } from "../../../../lib/hive/speed";
 import { HIVE_FLYER_FADE_MS, hiveScaledMs } from "../../../../lib/hive/speed";
 import { buildHiveWorld, type HiveAgentState, type HiveWorldModel } from "../../../../lib/hive/worldModel";
 import { wallClock, type Clock } from "../../../../lib/wallClock";
@@ -181,7 +182,7 @@ describe("HiveCssFloor injected clock (AC2, AC3, AC4, AC5, AC7)", () => {
     const topAfter = parsePercent(elAfter.style.top);
     const delayAfter = parseMs(avatarAfter!.style.animationDelay || "0ms");
 
-    const maxTileDelta = TILE_SPEED * 0.016;
+    const maxTileDelta = HIVE_WALK_TILES_PER_S * 0.016;
     const maxLeftPctDelta = (maxTileDelta / world.layout.map.width) * 100;
     const maxTopPctDelta = (maxTileDelta / world.layout.map.height) * 100;
 
