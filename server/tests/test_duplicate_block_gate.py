@@ -44,9 +44,9 @@ from loregarden.models.domain import Workspace
 from loregarden.services.block_catalog import blocks_covering_name, build_catalog
 from loregarden.services.block_catalog_lookup import look_up_blocks
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+_SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 _CHECKER_PATH = _SCRIPTS / "ts_duplicate_block_check.py"
 
 _EX_UNAVAILABLE = 69
@@ -122,7 +122,7 @@ def require_checker() -> Path:
     """
     if not _CHECKER_PATH.is_file():
         pytest.fail(
-            f"lg-carry-product-3360 R1 adds `{_CHECKER_PATH.relative_to(REPO_ROOT)}`; "
+            f"lg-carry-product-3360 R1 adds `{_CHECKER_PATH.relative_to(OWN_CHECKOUT_ROOT)}`; "
             "it is not there"
         )
     return _CHECKER_PATH
@@ -539,6 +539,27 @@ def test_a_node_modules_manifest_does_not_make_the_finding_actionable(repo: Path
     """AC4. `node_modules` is full of manifests that depend on everything. Reading
     them turns the report-only arm into the failing arm in every installed repo."""
     _write(repo, "client/node_modules/some-dep/package.json", _declares())
+    _write(
+        repo,
+        "client/src/components/DeleteViewConfirmModal.tsx",
+        _declaration("DeleteViewConfirmModal"),
+    )
+    _stage(repo)
+
+    result = _run(repo, _kit(tmp_path))
+
+    assert result.returncode == 0, result.stdout
+    assert "DeleteViewConfirmModal" in result.stdout, result.stdout
+
+
+def test_a_nested_checkouts_manifest_does_not_make_the_finding_actionable(
+    repo: Path, tmp_path: Path
+):
+    """A worktree under `.claude/worktrees` is another branch's tree. Its manifest
+    declaring the kit says nothing about whether THIS checkout can import it."""
+    _write(repo, ".gitignore", ".claude/worktrees/\n")
+    _write(repo, ".claude/worktrees/copy/.git", "gitdir: /nonexistent\n")
+    _write(repo, ".claude/worktrees/copy/client/package.json", _declares())
     _write(
         repo,
         "client/src/components/DeleteViewConfirmModal.tsx",
@@ -1025,7 +1046,12 @@ def test_the_kit_resolves_from_a_ticket_worktree_via_the_git_common_dir(tmp_path
     _git(primary, "worktree", "add", "-q", "-b", "ticket-x", str(worktree))
     scripts = worktree / ".lefthook" / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
-    for name in (_CHECKER_PATH.name, "precommit_git_diff.py", "gate_python_guard.py"):
+    for name in (
+        _CHECKER_PATH.name,
+        "checkout_walk.py",
+        "precommit_git_diff.py",
+        "gate_python_guard.py",
+    ):
         (scripts / name).write_bytes((_SCRIPTS / name).read_bytes())
     _write(
         worktree,

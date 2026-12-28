@@ -25,7 +25,6 @@ workspace the control plane drives gets the same rules.
 """
 
 import ast
-import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -44,6 +43,7 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from checkout_walk import walk_checkout  # noqa: E402 - path set above
 from gate_entry import (  # noqa: E402 - path set above
     run_gate,
 )
@@ -707,34 +707,30 @@ def build_repo_catalogs(
     enum_density: dict[str, int] = {}
     root = repo_root or Path(".")
     for walk_root in python_source_roots(root, changed_files):
-        for dirpath, dirnames, filenames in os.walk(walk_root):
-            # Prune in place so os.walk does not descend into excluded trees.
-            dirnames[:] = [d for d in dirnames if d not in _CATALOG_PRUNE_DIRS]
-            for filename in filenames:
-                if not filename.endswith(".py"):
-                    continue
-                py_file = Path(dirpath) / filename
-                try:
-                    parsed = _read_and_parse(py_file, repo=repo_root)
-                except UnexaminableFileError as exc:
-                    # Not a file this run grades — it is background the DRY and
-                    # enum catalogs are built from — so it cannot make the run
-                    # report a violation clean. It can still weaken a DRY match,
-                    # so it is reported rather than dropped.
-                    unreadable.append(str(exc))
-                    continue
-                if parsed is None:
-                    continue
-                source, tree = parsed
-                before = sum(len(v) for v in enum_catalog.values())
-                collect_enum_members(tree, enum_catalog)
-                added_members = sum(len(v) for v in enum_catalog.values()) - before
-                if added_members > 0:
-                    enum_density[repo_relative_posix(py_file, root.resolve())] = added_members
-                if py_file.resolve() in changed_set:
-                    continue
-                for key, func_name, lineno, _end in function_keys_from_tree(tree, source):
-                    catalog.setdefault(key, []).append((py_file.as_posix(), func_name, lineno))
+        for py_file in walk_checkout(walk_root, pruned=_CATALOG_PRUNE_DIRS):
+            if py_file.suffix != ".py":
+                continue
+            try:
+                parsed = _read_and_parse(py_file, repo=repo_root)
+            except UnexaminableFileError as exc:
+                # Not a file this run grades — it is background the DRY and
+                # enum catalogs are built from — so it cannot make the run
+                # report a violation clean. It can still weaken a DRY match,
+                # so it is reported rather than dropped.
+                unreadable.append(str(exc))
+                continue
+            if parsed is None:
+                continue
+            source, tree = parsed
+            before = sum(len(v) for v in enum_catalog.values())
+            collect_enum_members(tree, enum_catalog)
+            added_members = sum(len(v) for v in enum_catalog.values()) - before
+            if added_members > 0:
+                enum_density[repo_relative_posix(py_file, root.resolve())] = added_members
+            if py_file.resolve() in changed_set:
+                continue
+            for key, func_name, lineno, _end in function_keys_from_tree(tree, source):
+                catalog.setdefault(key, []).append((py_file.as_posix(), func_name, lineno))
     for detail in unreadable:
         print(f"note: catalog skipped an unreadable file, DRY matches may be short: {detail}")
     enum_home = max(enum_density, key=lambda path: enum_density[path], default="")
