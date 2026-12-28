@@ -197,8 +197,8 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     # come back rather than staying claimed by a run this process will never
     # hear from again — and so every child has reached the state it will
     # actually be in before its parents are summarised from it.
-    with timer.step("reconcile_once"):
-        reconcile_once(session, at_startup=True)
+    # Only the steps the resume below reads; the timer runs the rest once serving.
+    reconcile_once(session, at_startup=True, timer=timer)
     # Resume only after every orphan row and stranded stage has been made
     # durable. Recovery adds a fresh run; the failed rows remain the audit trail.
     run("resume_interrupted_orchestrations", resume_interrupted_orchestrations)

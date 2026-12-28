@@ -11,7 +11,8 @@ lane repair fired continuously *while someone was watching* and never otherwise.
 Repair correlating with observation is the least useful cadence available: the
 failure only survives when nobody is looking at it.
 
-So the pass is named, and it runs on a timer as well as at boot. Two sets:
+So the pass is named, and it runs on a timer. Boot runs the few of its steps
+marked `at_startup` before serving. Two sets:
 
 - **Periodic** — safe to run at any moment, against a live system. Each of these
   either consults a liveness predicate (`reconcile_lanes` via the orchestration
@@ -43,6 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.boot_timing import BootTimer
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
@@ -246,18 +248,20 @@ class SweepStep:
 
     name: str
     run: Callable[[Session], object]
-    #: False for a step boot must not pay for. Repair at boot is the point of
-    #: this pass, so the default is True; a step whose whole body is a network
-    #: read of a world that has not changed since the last tick adds seconds to
-    #: every start and repairs nothing, and the timer runs it a minute later.
-    at_startup: bool = True
+    #: True for a step boot must finish before it serves. Opt-in, because every
+    #: step here is a wait on the whole control plane at each reload: while it was
+    #: opt-out the list grew to 132 steps and most of a minute. A step belongs at
+    #: boot when `resume_interrupted_orchestrations` reads what it settles, or when
+    #: it clears what the restart itself left behind (a dead process's leases,
+    #: lanes, checkouts). Anything else runs on the timer's first tick.
+    at_startup: bool = False
     #: The invariant this step runs, if any, so a test can hold every scheduled
     #: invariant to the registry's contract: one left out of `INVARIANTS` ran on
     #: the timer with no check of its ticket, its prevention test or its repair.
     invariant: Invariant | None = None
 
 
-def _invariant(invariant: Invariant, *, at_startup: bool = True) -> SweepStep:
+def _invariant(invariant: Invariant, *, at_startup: bool = False) -> SweepStep:
     """A registered invariant as a step, under the invariant's own name."""
 
     def run(session: Session) -> object:
@@ -308,37 +312,37 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-tickets-reach-2987); they also skip canaries, for one finishing mid-pass.
     # Settling before starting means a canary still running is never stacked
     # under the next night's.
-    SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
+    SweepStep("settle_nightly_canaries", settle_canaries),
     # After the canary settle, whose purge is the one deleter of friction evidence.
     _invariant(FRICTION_LOOPS_KEEP_THEIR_EVIDENCE),
-    SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
-    SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    SweepStep("settle_expired_agent_runs", settle_expired_agent_runs, at_startup=True),
+    SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs, at_startup=True),
     # After the run sweeps, so an attempt whose run they just ended is settled
     # this pass and its fan-out can be promoted or declined.
-    _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN),
+    _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN, at_startup=True),
     # A settle the receipt gate refused for a passing reason is retried here.
     _invariant(SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE),
     # Before the lease sweep, which would fail an orphan and leave its ticket
     # for a person: a driver that died in a restart is replaced here, its
     # ticket queued to carry on from the stage its surviving agent finished.
-    _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER),
+    _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER, at_startup=True),
     # Before the lease sweep below, which would otherwise fail a run whose ticket
     # closed under it — a failure against work that succeeded (lg-carry-product-3347).
-    _invariant(ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET),
-    SweepStep("settle_expired_orchestration_leases", _settle_leases),
+    _invariant(ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET, at_startup=True),
+    SweepStep("settle_expired_orchestration_leases", _settle_leases, at_startup=True),
     # Before the sweep that settles the same state, so a re-entry is detected
     # rather than repaired quietly (lg-tickets-reach-2975).
-    _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN),
-    SweepStep("settle_stranded_stages", settle_stranded_stages),
+    _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN, at_startup=True),
+    SweepStep("settle_stranded_stages", settle_stranded_stages, at_startup=True),
     # After the lease sweep and the stranded-stage settle: a drive either just
     # failed between two stages is queued to carry on this same pass, and a stage
     # still reading running is theirs, not this one's (lg-workflow-integrity-3220).
-    _invariant(FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES),
+    _invariant(FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES, at_startup=True),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
     # sweep *repairs* a ghost lane already — quietly, as backlog — so running
     # this after it would mean the detector never saw one and a DEFECT re-entry
     # was never reported. Detection has to get there first (775).
-    _invariant(EVERY_BUSY_LANE_HAS_AN_OCCUPANT),
+    _invariant(EVERY_BUSY_LANE_HAS_AN_OCCUPANT, at_startup=True),
     # Before the lanes are driven: a hold whose ticket still reads blocked is
     # re-armed here, so the same pass's re-dispatch runs the stage (1656). It is
     # independent of the ghost-lane detector above: that one reads `agent_slots`
@@ -346,42 +350,42 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # state, so either order gives the same answer.
     # Before the re-arm below and the drive: a hold an older build granted to a
     # block its settlement had escalated is settled, not re-dispatched (3043).
-    _invariant(ESCALATED_BLOCKS_HOLD_NO_LANE),
-    _invariant(HELD_REPAIRS_READ_IN_PROGRESS),
+    _invariant(ESCALATED_BLOCKS_HOLD_NO_LANE, at_startup=True),
+    _invariant(HELD_REPAIRS_READ_IN_PROGRESS, at_startup=True),
     # Before the lanes are driven: a waiting entry whose own run is live would be
     # started a second time by that pass.
-    _invariant(WAITING_ENTRIES_HAVE_NO_LIVE_WORK),
+    _invariant(WAITING_ENTRIES_HAVE_NO_LIVE_WORK, at_startup=True),
     # Also before the lanes are driven: a ticket carrying several waiting entries
     # would have each of them run its stage in turn (3297).
-    _invariant(ONE_WAITING_ENTRY_PER_TICKET),
-    SweepStep("reconcile_lanes", _reconcile_lanes),
+    _invariant(ONE_WAITING_ENTRY_PER_TICKET, at_startup=True),
+    SweepStep("reconcile_lanes", _reconcile_lanes, at_startup=True),
     # After the lanes are driven, which is where a hold settles: a settled hold
     # whose stage is still re-armed is blocked again here (1420).
-    _invariant(SETTLED_HOLDS_READ_BLOCKED),
+    _invariant(SETTLED_HOLDS_READ_BLOCKED, at_startup=True),
     # Periodic by the same rule: it consults liveness predicates (a pid, the
     # run behind the lease, and docker itself) rather than assuming everything
     # in flight is an orphan. It also never frees a lease it could not verify,
     # so a sweep during a docker restart is a no-op rather than a mass reclaim.
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
-    SweepStep("reap_docker_leases", reap_docker_leases),
+    SweepStep("reap_docker_leases", reap_docker_leases, at_startup=True),
     # After the reaper, so only leases still held are measured: what held agent
     # runs use past their bookings, counted as held by the next claim.
-    SweepStep("sample_agent_overuse", sample_agent_overuse, at_startup=False),
+    SweepStep("sample_agent_overuse", sample_agent_overuse),
     # Temp checkouts whose maker died before its `finally` (a server restart
     # mid land verification). Only a holder whose owner file names a process
     # that is gone; before the process sweep, which then stops whatever its
     # tests left running from it.
-    SweepStep("sweep_orphaned_holders", sweep_orphaned_holders),
+    SweepStep("sweep_orphaned_holders", sweep_orphaned_holders, at_startup=True),
     # Processes an agent's tests left running from a temp checkout loregarden
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.
-    SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
+    SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes, at_startup=True),
     # Processes an agent's shell put in the background and left behind when its
     # command ended: Claude Code runs each command in a session of its own, so
     # the run's `killpg` never reaches them. Acts only on an adopted process
     # whose session has ended, in a worktree no run holds.
-    SweepStep("reap_orphaned_run_processes", reap_orphaned_run_processes),
+    SweepStep("reap_orphaned_run_processes", reap_orphaned_run_processes, at_startup=True),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`
@@ -390,43 +394,43 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # suite, and boot runs on the event loop before the server answers. Three
     # parked tickets kept a restarted server dark for over half an hour; the
     # timer lands them a tick later, on a worker thread.
-    SweepStep("finish_parked_terminal_tickets", finish_parked_terminal_tickets, at_startup=False),
+    SweepStep("finish_parked_terminal_tickets", finish_parked_terminal_tickets),
     # After the sweep, which gets the first go at a resolver pin no orchestration
     # holds (it re-lands, and blocks if the conflict is still there): what it
     # skipped (a parent) or what armed since is blocked here.
-    _invariant(LANDING_RESOLVERS_HAVE_A_LOOP, at_startup=False),
+    _invariant(LANDING_RESOLVERS_HAVE_A_LOOP),
     # Report-only: a fixable land failure left blocked while it still has repair
     # turns means the routing in landing._repair_offer was bypassed (2831).
-    _invariant(FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN, at_startup=False),
+    _invariant(FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN),
     # Report-only: a workspace whose stages would run on the local stub with no
     # pin choosing it passes every stage without a model (2843).
     _invariant(NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB),
     # Report-only: loregarden's reload sentinel at the tip of another workspace's
     # shipping branch means a commit sweep took it (2860). Not at startup: it
     # reads every workspace's refs.
-    _invariant(RELOAD_SENTINEL_STAYS_IN_LOREGARDEN, at_startup=False),
+    _invariant(RELOAD_SENTINEL_STAYS_IN_LOREGARDEN),
     # Same selection rule (nothing live behind the ticket), for the BLOCKED
     # terminal stage the step above leaves alone. It acts only when a read-only
     # merge preview says the landing would now succeed, so a conflict that is
     # still there is never retried (928).
-    _invariant(LANDING_BLOCKS_CLEAR, at_startup=False),
+    _invariant(LANDING_BLOCKS_CLEAR),
     # Right after it: a landing that step retried on tips land verification had
     # already refused is the state its guard exists to prevent (2284).
-    _invariant(REFUSED_LANDINGS_WAIT_FOR_A_CHANGE, at_startup=False),
-    SweepStep("reconcile_all_parents", reconcile_all_parents),
+    _invariant(REFUSED_LANDINGS_WAIT_FOR_A_CHANGE),
+    SweepStep("reconcile_all_parents", reconcile_all_parents, at_startup=True),
     # After the parents settle, so a parent whose last child resolved this pass is
     # held in progress, and its owed gate started, in the same pass (2980).
-    _invariant(PARENTS_RUN_THEIR_OWED_GATE),
+    _invariant(PARENTS_RUN_THEIR_OWED_GATE, at_startup=True),
     # After the parents settle, so a feature ticket finished this pass is read
     # as done: its chat loop marks the round met and starts the queued one.
-    SweepStep("advance_feature_loops", advance_feature_loops),
+    SweepStep("advance_feature_loops", advance_feature_loops, at_startup=True),
     # Same liveness rule as docker reaping: identify() is a predicate, UNKNOWN
     # is never GONE, and a sweep during a pid-lookup failure is a skip rather
     # than a drop. resume_chat_waits stays boot-only.
     # Before the waits: a turn a restart cut off holds its thread's waits until it
     # ends. Not at startup: its agent calls this server's tools from the start,
     # and boot runs before the server answers.
-    SweepStep("start_queued_chat_turns", start_queued_chat_turns, at_startup=False),
+    SweepStep("start_queued_chat_turns", start_queued_chat_turns),
     SweepStep("poll_chat_waits", poll_chat_waits),
     # Report-only: this one observes and writes findings, it repairs nothing.
     # It rides the existing timer rather than adding a loop, and the wrapper
@@ -435,7 +439,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only like the monitor scan, and weekly: due at most once a week per
     # workspace (sooner only after a failed filing), so most ticks it reads one
     # row per workspace and returns (lg-tickets-reach-2988).
-    SweepStep("review_interventions_weekly", run_weekly_reviews, at_startup=False),
+    SweepStep("review_interventions_weekly", run_weekly_reviews),
     # Blocks, and settles, the tickets an exhausted gate parked before its
     # writer blocked them (lg-milestone-that-1432).
     _invariant(EXHAUSTED_GATES_BLOCK),
@@ -488,7 +492,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A landing that failed and that the machine still owes a retry or a repair
     # turn. The turn runs on a thread of its own, like the two above.
     # Not at startup: it fetches the base of a workspace with one held.
-    SweepStep("settle_landing_holds", settle_landing_holds, at_startup=False),
+    SweepStep("settle_landing_holds", settle_landing_holds),
     # A stopped PR its author has not queued again within the hour: until then
     # the comment on the PR is the only notice.
     SweepStep("report_unanswered_author_stops", report_unanswered_author_stops),
@@ -500,31 +504,31 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # three weeks (lg-milestone-that-1995). After the card sweep above, so a
     # card it just closed (the base holds the work) is not read as missing.
     # Not at startup: it fetches the base, and boot runs before the server answers.
-    _invariant(LANDED_WORK_REACHES_THE_BASE, at_startup=False),
+    _invariant(LANDED_WORK_REACHES_THE_BASE),
     # The same publish for a tip from outside loregarden (a person's commit or
     # update-ref on the branch): expected, so a finding and a publish, no bug.
     # Its base fetch is the step above's, rate-limited in `base_delivery`.
-    _invariant(HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED, at_startup=False),
+    _invariant(HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED),
     # Records when the base holds a landing, for the ticket's "not on main" row.
     # Not at startup: its first pass asks git about every landing once.
-    SweepStep("record_base_holdings", record_base_holdings, at_startup=False),
+    SweepStep("record_base_holdings", record_base_holdings),
     # The same record for a ticket `record_base_holdings` never asks about,
     # because no `land_ticket` wrote its landing: a plain PR merged on GitHub.
     # After it, so a ticket it just recorded is no longer awaiting one.
     # Not at startup: it reads the base's whole history per workspace.
-    _invariant(DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED, at_startup=False),
+    _invariant(DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED),
     # A survey card closed only by a click, so "clone failed" stayed pending for
     # days after the next pass cloned without trouble. The feeder now closes
     # them as it succeeds; this catches any it did not.
     _invariant(SURVEY_CARDS_CLOSE),
     # Lands work (finalize_workflow), so periodic only, like the terminal sweep
     # it hands each carrier to (lg-reference-sources-2018).
-    _invariant(FINISHED_PASSES_CLOSE_THEIR_CARRIER, at_startup=False),
+    _invariant(FINISHED_PASSES_CLOSE_THEIR_CARRIER),
     # A map with a directory no slice can take starves it through every pass
     # (beluga's 895-file `packages/mac`). Detection is a DB read; a repair walks
     # one local clone per map that needs it (47 on the first pass, 2026-11-06),
     # so periodic only, off the boot path.
-    _invariant(SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD, at_startup=False),
+    _invariant(SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD),
     # A source below priority 1 sends every pass on it ahead of its workspace's
     # others (lg-reference-sources-3218). An unindexed scan of a few hundred
     # sources; a repair is a column write.
@@ -542,7 +546,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # finalise closed with its own branch's work landed nowhere
     # (lg-milestone-that-2604). Not at startup: an unlanded branch costs a
     # superseding-commit scan per ref, memoized until a tip moves.
-    _invariant(PARENTS_CLOSE_WITH_THEIR_OWN_WORK, at_startup=False),
+    _invariant(PARENTS_CLOSE_WITH_THEIR_OWN_WORK),
+    # Not at startup: it walks each ticket branch's history in git.
     # A branch that merged a squash of its integration branch conflicts on every
     # later checkout merge (lg-external-harness-1318). The next checkout repairs
     # it too; this catches the idle ones and reports one entering after #654.
@@ -557,7 +562,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # still showed pending or blocked ones (lg-workflow-integrity-1328). The
     # flush guard closes them now; this repairs the backlog and reports a writer
     # that gets past it.
-    _invariant(CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS),
+    _invariant(CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS, at_startup=True),
     # After the stages are closed, so the note this one keys on is written: a
     # ticket closed wont_do had its stage map derive back to done, and an
     # initiative holding such a leaf could never read FINISHED
@@ -620,23 +625,23 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After holds resume: dropping a parent-edge must not unpark a ticket whose
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
-    _invariant(NO_WAIT_LOOP_THROUGH_A_PARENT, at_startup=False),
+    _invariant(NO_WAIT_LOOP_THROUGH_A_PARENT),
     # Report-only, and not at startup: a pair is live only while both suites
     # run, so a boot-time reading says nothing about a race that has ended.
-    _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
+    _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES),
     # Beside it, and the same shape one layer up: a landing whose publish ref
     # moved past the sha it leased is verifying a tree that can never be the PR
     # head (lg-milestone-that-3350). Not at startup — every claim row a boot
     # finds is a dead process's, and `resume_interrupted_publishes` has already
     # taken them by the time this would run.
-    _invariant(NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST, at_startup=False),
+    _invariant(NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST),
     # Report-only, and not at startup: a branch pushed with no pull request has
     # not changed since the last tick, and each reading costs a git process per
     # workspace (3387).
-    _invariant(EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST, at_startup=False),
-    _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE, at_startup=False),
-    _invariant(RUN_FILINGS_ARE_FINDINGS, at_startup=False),
-    _invariant(LANDINGS_SURVIVE_THEIR_BRANCH, at_startup=False),
+    _invariant(EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST),
+    _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE),
+    _invariant(RUN_FILINGS_ARE_FINDINGS),
+    _invariant(LANDINGS_SURVIVE_THEIR_BRANCH),
     # Two hand repairs failed to prevent the next instance of "a ticket is done,
     # its tests landed, its implementation is missing" (lg-milestone-that-1419).
     # Report-only and bounded by its own `since`: it reads R3's land-verification
@@ -650,19 +655,19 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A land verification's scratch checkout whose process died before its
     # `finally` removed it (lg-workflow-integrity-3252). Its owner lock is free,
     # so it is reclaimed, at boot and on the timer; a live one keeps its lock.
-    _invariant(ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED),
+    _invariant(ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED, at_startup=True),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the
     # directory and left the row is closed; an operator removing a checkout by
     # hand is the way in that stays, so this settles it on the timer.
-    _invariant(ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT),
+    _invariant(ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT, at_startup=True),
     # A row whose parked_at names a path that is gone while the checkout is
     # present: directory_release._restore asked a person to move it back by
     # hand, they did, and the locator still points at the vanished park copy
     # (lg-external-harness-1416). The checkout is still owned; clear the
     # false locator, do not settle the row.
-    _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
+    _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH, at_startup=True),
     # A checkout a release parked and never deleted, which no row names: the
     # process died between the claim and the delete (lg-workflow-integrity-3255).
     # Boot finishes the server's own; this finishes a CLI process's.
@@ -683,18 +688,18 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ref moved out from under it and the alignment that follows the move did
     # not land (lg-milestone-that-3250). Repaired with the same two-tree
     # `read-tree` the guard uses, which refuses rather than overwriting.
-    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
+    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH, at_startup=True),
     # A chat thread's tree the base moved past, holding nothing of its own: the
     # guard only reaches a thread that acts again, and a tree nobody returns to
     # drifts until its build is older than the live database
     # (lg-carry-product-3368). Not at startup: it is a per-tree git read of a
     # world a reboot did not change, and the timer runs it a minute later.
-    _invariant(CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE, at_startup=False),
+    _invariant(CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
     # decides every such tree there, on the same premises.
-    _invariant(FINISHED_TICKETS_RELEASE_LANDED_TREES, at_startup=False),
+    _invariant(FINISHED_TICKETS_RELEASE_LANDED_TREES),
     # A finished ticket's tree holding committed work its base does not.
     # Report-only; landing it or discarding it is a person's call.
     _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
@@ -713,7 +718,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # using, with a live `holder_pid` the reaper will therefore never judge
     # (lg-machine-resource-1923). EXPECTED — a SIGKILL of the server skips
     # execute()'s `finally`.
-    _invariant(RUN_PARENTS_END_WITH_THEIR_RUN),
+    _invariant(RUN_PARENTS_END_WITH_THEIR_RUN, at_startup=True),
     # A run completed after it already had a final status: the later completion
     # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
     # writes the lost history back onto the row; the status is left as acted on.
@@ -727,7 +732,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(FINAL_RUNS_RECORD_THEIR_COMPLETION),
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
-    _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND, at_startup=True),
     # After the backfill above, which classifies with the same function: a run
     # refused before its agent started that still reads as work, then the block
     # settled from such a run (lg-workflow-integrity-3044).
@@ -758,33 +763,33 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # settled once that pid is provably gone (lg-carry-product-3340). Not at
     # startup — the boot reaper has just run, and a turn spared there is spared
     # on purpose; this pass is what settles it later.
-    _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT, at_startup=False),
+    _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT),
     # The scratch volume every test suite writes its basetemp to, against the
     # largest suite the hooks have measured on it (lg-carry-product-3354). Not at
     # startup: it shells out to the reaper, and boot is not where that belongs.
-    _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE, at_startup=False),
+    _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE),
     # Waiters holding a place in line for a command that is gone — a pre-push
     # hook orphaned by a killed `git push` (lg-carry-product-3338). At startup
     # too: a restart is exactly when the board carries ghosts from the session
     # that ended, and the check is two reads and a `kill(pid, 0)`.
-    _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER),
+    _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER, at_startup=True),
     # Capacity held by work inside this process that stopped renewing, or that
     # promised no renew at all (lg-carry-product-3343). At startup too: a
     # restart leaves exactly those behind, and the check is one read.
-    _invariant(IN_SERVER_HOLDS_RENEW_OR_END),
+    _invariant(IN_SERVER_HOLDS_RENEW_OR_END, at_startup=True),
     # Landed work that reaches no remote ref (lg-carry-product-3294). Not at
     # startup: the repair pushes, and boot is not where a network call belongs.
-    _invariant(LANDINGS_REACH_A_REMOTE, at_startup=False),
+    _invariant(LANDINGS_REACH_A_REMOTE),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
     # Not at startup: the first passes after this landed compact a backlog of
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
-    _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
+    _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands, so it is resumed here
     # (lg-intervention-guards-3027). Not at startup: it may fetch the base.
-    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP, at_startup=False),
+    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
     # A stage dispatched again into a missing repo path: the hold above it should
     # have refused it (lg-workflow-integrity-3261). Report-only.
     _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),
@@ -832,7 +837,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-carry-product-3506). Report-only: re-pointing a record means deciding
     # which test now proves the fix, which no sweep can do — the owning ticket
     # corrects it through the repair turn its next refusal arms.
-    _invariant(FIX_COVERAGE_POINTERS_RESOLVE, at_startup=False),
+    _invariant(FIX_COVERAGE_POINTERS_RESOLVE),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.
@@ -858,67 +863,68 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE),
     # The nightly canary starts here, after the settle at the head of the pass;
     # see that step. Not at startup: the timer's first tick is a minute away.
-    SweepStep("start_nightly_canaries", start_due_canaries, at_startup=False),
+    SweepStep("start_nightly_canaries", start_due_canaries),
     # Last of the invariants: the two that reach the network, so a slow or
     # unreachable GitHub delays nothing else in the pass.
     SweepStep(
         DONE_TICKET_SHIP_IS_OBSERVABLE.name,
         _probe_and_report_ships,
-        at_startup=False,
         invariant=DONE_TICKET_SHIP_IS_OBSERVABLE,
     ),
     # Also asks GitHub, once per stopped queue entry: a PR closed outside the
     # queue after its entry stopped leaves nothing for anyone to do
     # (lg-milestone-that-2641).
-    _invariant(STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR, at_startup=False),
+    _invariant(STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR),
     # A stopped card whose PR was queued again (lg-milestone-that-2821). DB only.
     _invariant(STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN),
     # A queued entry still naming a head that left the line (lg-milestone-that-2808).
     # DB only; at startup too, so labels a dead process left behind are right at boot.
-    _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
+    _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD, at_startup=True),
     # A merged entry whose commit on the base names no `Ticket:` line for the
     # ticket it landed, so the done ledger cannot settle it (lg-carry-product-3303).
     # Local git only, two cheap reads per merged entry; report-only, because the
     # base's history cannot be rewritten. Not at startup: nothing boots wrong.
-    _invariant(MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET, at_startup=False),
+    _invariant(MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET),
     # A live entry staging the tree its base tip already has (lg-carry-product-3358).
     # Local git only, one `rev-parse` per live entry, so at startup too: such an entry
     # holds the head slot through a full CI run over a diff of nothing.
-    _invariant(NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF),
+    _invariant(NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF, at_startup=True),
     # A map partition whose checkout is gone. Inert when it ships: nothing
     # builds the map in production yet (lg-code-knowledge-281), so the table
     # is empty and the detector reports nothing to judge rather than nothing
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
-    _invariant(ORPHANED_SYMBOL_MAP_PARTITION, at_startup=False),
+    _invariant(ORPHANED_SYMBOL_MAP_PARTITION),
     # After the orphan sweep, which settles partitions whose checkout is gone
     # first; this one retires the ones still on disk but idle (3070).
-    _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE),
     # After both partition sweeps, so a content their deletes should have
     # released is checked on the same pass.
-    _invariant(UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED, at_startup=False),
+    _invariant(UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED),
     # Not at startup: a reattaching run is settled during startup, and its
     # files belong to `run_resupervise` until then (3070).
-    _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),
+    _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES),
     # After everything that settles a run or finishes a ticket this pass, so a run
     # that concluded a step ago is graded now. Not at startup: the first passes
     # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).
-    _invariant(CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS, at_startup=False),
-    _invariant(BRIEFINGS_COUNT_WHAT_THEY_DELIVERED, at_startup=False),
+    _invariant(CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS),
+    _invariant(BRIEFINGS_COUNT_WHAT_THEY_DELIVERED),
     # Stored diffs a parser fixed since rendered wrongly. Not at startup: it
     # reads every diff artifact naming the bad row, and nothing waits on it.
-    _invariant(DIFFS_SHOW_NO_DELETED_FILE_HEADER, at_startup=False),
+    _invariant(DIFFS_SHOW_NO_DELETED_FILE_HEADER),
     # External runs that finished with no start commit; report-only, since the
     # commit cannot be recovered (lg-verdict-outcome-2756).
-    _invariant(EXTERNAL_RUNS_RECORD_THEIR_START, at_startup=False),
+    _invariant(EXTERNAL_RUNS_RECORD_THEIR_START),
     # Codex pins its account no longer runs; report-only, the operator picks the
     # model. Not at startup: the catalogue probe answers on a later pass anyway
     # (lg-free-model-2915).
-    _invariant(NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL, at_startup=False),
+    _invariant(NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL),
 )
 
 
-def reconcile_once(session: Session, *, at_startup: bool = False) -> list[str]:
+def reconcile_once(
+    session: Session, *, at_startup: bool = False, timer: BootTimer | None = None
+) -> list[str]:
     """Run every periodic sweep. Returns the names of the ones that raised.
 
     Never raises. A sweep is repair, and repair that can take the caller down
@@ -926,14 +932,17 @@ def reconcile_once(session: Session, *, at_startup: bool = False) -> list[str]:
     startup it would stop the server booting over a row nobody has looked at in
     a month.
 
-    ``at_startup`` skips the steps that say they are not worth a boot's time;
-    see `SweepStep.at_startup`.
+    ``at_startup`` runs only the steps boot must finish before it serves; see
+    `SweepStep.at_startup`. ``timer`` records each step under its own name, so a
+    slow boot's report says which sweep it was rather than "the reconcile pass".
     """
+    timer = timer or BootTimer()
     failed: list[str] = []
     steps = [s for s in PERIODIC_STEPS if s.at_startup] if at_startup else PERIODIC_STEPS
     for step in steps:
         try:
-            step.run(session)
+            with timer.step(step.name):
+                step.run(session)
         except Exception:  # noqa: BLE001 — best-effort by design; see module docstring
             logger.exception("Reconciliation step %s failed; continuing", step.name)
             session.rollback()
