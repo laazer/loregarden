@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+from dataclasses import fields
 from pathlib import Path
 from unittest import mock
 
@@ -448,8 +449,8 @@ def test_build_progress_is_derived_from_rows_and_not_written_by_a_progress_loop(
     assert "files_behind" not in columns
 
 
-def test_map_status_is_a_frozen_value_with_exactly_five_fields():
-    """AC11, as a shape. A sixth field added by a later ticket without a
+def test_map_status_is_a_frozen_value_with_exactly_six_fields():
+    """AC11, as a shape. A seventh field added by a later ticket without a
     decision is how a value object becomes a bag.
 
     lg-code-knowledge-1335 adds the fifth with a decision: `coverage`, the
@@ -457,6 +458,22 @@ def test_map_status_is_a_frozen_value_with_exactly_five_fields():
     its rows and the completeness of the index behind them in one value. It
     is named here rather than defaulted — the constructor refusing is the
     only mechanical guard that no arm inherits a coverage nobody decided.
+
+    lg-code-knowledge-304 adds the sixth, and this test asking for a stated
+    decision is where it is stated: `indexed_sha`, the commit the partition was
+    built from, so an MCP reply can say which commit its line numbers came out
+    of. `status_for` is the one function holding both the partition and the
+    live comparison, and this value is what it already hands every reader, so
+    the sha rides HERE rather than as a new `symbol_map.__all__` export —
+    `test_symbol_map.py:862-874` and `test_symbol_fingerprints.py:722-733` each
+    assert that `__all__` as an exact set, and a second accessor would be a
+    second way to ask one question.
+
+    It is typed `str | None` and declared without a default for the same reason
+    `coverage` is: `None` means "no stamp to report" and must be DECIDED by
+    each of the four arms, never inherited. The compatibility posture on 304 is
+    `internal`, so editing this test is the change itself rather than a way
+    around it.
     """
     coverage = ParseCoverage(files_in_scope=1, parsed=1, unsupported=0, parse_failed=0)
     status = MapStatus(
@@ -465,6 +482,7 @@ def test_map_status_is_a_frozen_value_with_exactly_five_fields():
         files_behind=0,
         build_progress=1.0,
         coverage=coverage,
+        indexed_sha="a" * 40,
     )
 
     assert (
@@ -473,7 +491,9 @@ def test_map_status_is_a_frozen_value_with_exactly_five_fields():
         status.files_behind,
         status.build_progress,
         status.coverage,
-    ) == (Freshness.MATCHES, 0, 0, 1.0, coverage)
+        status.indexed_sha,
+    ) == (Freshness.MATCHES, 0, 0, 1.0, coverage, "a" * 40)
+    assert len(fields(MapStatus)) == 6
     with pytest.raises((AttributeError, TypeError, ValueError)):
         status.age_ms = 5
 
@@ -1082,6 +1102,16 @@ def test_two_concurrent_refreshes_of_the_same_partition_both_complete(
 # ==========================================================================
 
 
+@pytest.mark.slow(
+    reason="It is the seeding path end to end over three real checkouts: a full "
+    "build of the primary, then a refresh of a cold clone, with git and the "
+    "extractor both real. Mocking either would remove the thing under test — "
+    "that an unchanged file is not re-parsed is measured by recording real "
+    "extraction calls. Marked by lg-code-knowledge-304, which edits the "
+    "MapStatus shape test in this file and so brings every test in it under "
+    "the 2s stage budget; at 2.6s it is well inside CI's 5s ceiling and was "
+    "never the ticket's to speed up."
+)
 def test_a_cold_checkout_seeds_from_an_ancestor_and_reanalyzes_only_the_delta(
     session, workspace, ancestor_checkouts
 ):
