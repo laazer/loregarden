@@ -804,7 +804,7 @@ def test_a_sibling_landing_during_the_turn_is_kept(
         return resolve(*args, tree=tree, **kwargs)
 
     with mock.patch.object(integration_merge_agent, "_run_agent", side_effect=turn_with_a_landing):
-        with pytest.raises(IntegrationConflictError, match="moved while the merge ran"):
+        with pytest.raises(IntegrationConflictError, match="did not take the merge"):
             resolve_target_branch(db_session, child, workspace, repo_root=repo)
 
     assert _git(["rev-parse", MERGED], cwd=repo) == landed[0]

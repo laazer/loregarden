@@ -63,6 +63,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.abandoned_checkouts import free_branch
 from loregarden.services.block_classification import classify_block_message
 from loregarden.services.cli_agent_runner import (
     CliAgentProfile,
@@ -411,6 +412,10 @@ def _merge_in_worktree(
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
+    # Asked before the agent runs: a resolution the branch cannot take is thrown away.
+    in_the_way = free_branch(repo_root, branch)
+    if in_the_way:
+        return _unable(f"{branch} cannot move: {in_the_way}"), ""
     with throwaway_tree(
         repo_root,
         branch_sha,
@@ -894,11 +899,9 @@ def _move_branch(tree: Path, *, branch: str, expected: str, move: MoveRef) -> Me
     head = rev(tree, "HEAD")
     refused = move(branch, head, expected)
     if refused:
-        # A sibling landed while the turn ran. Its work is kept; the next
+        # A sibling landed, or a checkout was edited, while the turn ran. The next
         # dispatch finds the branch still behind the base and merges again.
-        return _unable(
-            f"{branch} moved while the merge ran, so {head[:12]} was not applied: {refused}"
-        )
+        return _unable(f"{branch} did not take the merge {head[:12]}: {refused}")
     logger.warning("Merged the base into %s as %s (was %s)", branch, head[:12], expected[:12])
     return MergeResolution(True)
 

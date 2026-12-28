@@ -29,6 +29,7 @@ import logging
 from pathlib import Path
 
 from loregarden.models.domain import IntegrationBranchMove, Workspace
+from loregarden.services.abandoned_checkouts import free_branch
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git import git_checkouts
 from loregarden.services.git.git_checkouts import CheckoutLookupError, checkouts_holding
@@ -103,6 +104,30 @@ def _another_writer_got_there(
     return True
 
 
+def _checkouts_to_bring_along(
+    root: Path, branch: str, *, old_tip: str, new_tip: str
+) -> tuple[Path, ...]:
+    """The checkouts holding ``branch``, once none of them stands in the move's way.
+
+    Raises `BranchMoveRefused` naming the one that does.
+    """
+    try:
+        holding = checkouts_holding(root, branch) if old_tip else ()
+        in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
+        if in_the_way and new_tip and not free_branch(root, branch):
+            # The checkout was abandoned and is parked now: ask again without it.
+            holding = checkouts_holding(root, branch)
+            in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
+    except CheckoutLookupError as exc:
+        raise BranchMoveRefused(
+            f"{branch} was not moved: whether a worktree has it checked out could not be "
+            f"read, and 'unknown' is not 'nobody': {exc}"
+        ) from exc
+    if in_the_way:
+        raise BranchMoveRefused(f"{branch} was not moved: {in_the_way}")
+    return holding
+
+
 def move_integration_branch(
     session: Session,
     workspace: Workspace,
@@ -135,16 +160,7 @@ def move_integration_branch(
     # and no ledger row for a move that never happened (lg-milestone-that-3250).
     # A creation (no old tip) is not asked: a branch that does not exist yet is
     # checked out nowhere, and the compare-and-swap below refuses it if it now does.
-    try:
-        holding = checkouts_holding(root, branch) if old_tip else ()
-        in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
-    except CheckoutLookupError as exc:
-        raise BranchMoveRefused(
-            f"{branch} was not moved: whether a worktree has it checked out could not be "
-            f"read, and 'unknown' is not 'nobody': {exc}"
-        ) from exc
-    if in_the_way:
-        raise BranchMoveRefused(f"{branch} was not moved: {in_the_way}")
+    holding = _checkouts_to_bring_along(root, branch, old_tip=old_tip, new_tip=new_tip)
     forward = bool(old_tip and new_tip) and is_ancestor(root, old_tip, new_tip)
     if old_tip and not forward:
         if _another_writer_got_there(
