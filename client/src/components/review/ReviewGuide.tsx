@@ -68,7 +68,7 @@ export function ReviewGuide({
         <p>
           No steps were written for this ticket, so nothing says what you are asked to judge.{" "}
           {kit.screenshots.length > 0 && !opensPages
-            ? "The screenshot captions below are all there is. "
+            ? "The captions below are all there is. "
             : opensPages
               ? "The pages below are all there is. "
               : ""}

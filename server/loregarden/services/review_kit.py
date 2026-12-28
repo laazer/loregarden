@@ -29,7 +29,9 @@ pictures or steps describe a build that no longer exists.
 
 Screenshots are copied into ``settings.review_captures_dir`` when attached and
 the path is replaced by a capture id, so the review page serves only bytes the
-control plane stored itself and never a path an agent named.
+control plane stored itself and never a path an agent named. An MP4 goes in the
+same list and plays where a picture would show: a won playthrough is evidence
+no still can give.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ logger = logging.getLogger(__name__)
 #: The key inside an evidence artifact's ``content_json`` that holds the kit.
 REVIEW_KEY = "review"
 MAX_CAPTURE_BYTES = 10 * 1024 * 1024
+MAX_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_SCREENSHOTS = 12
 MAX_REQUESTS = 20
 #: A reviewer works through these by hand; more is a test suite, not a review.
@@ -78,11 +81,18 @@ _IMAGE_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
     (b"GIF89a", "image/gif", ".gif"),
 )
 _CAPTURE_ID = re.compile(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$")
+_VIDEO_ID = re.compile(r"^[0-9a-f]{32}\.mp4$")
+#: The brands of an ISO media file a browser plays as MP4. The box type alone
+#: also names HEIC pictures and QuickTime movies, which not every browser opens.
+_MP4_BRANDS = frozenset({b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1"})
 _TICKET_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
 def is_capture_id(value: str) -> bool:
-    """Whether `value` is an id THIS store wrote, rather than a path on a machine.
+    """Whether `value` is the id of a picture THIS store wrote, not a path on a machine.
+
+    Pictures only: the readers below show or judge a still image. A kit's own
+    list may also hold a video (`_VIDEO_ID`), which `capture_path` serves.
 
     Public because a second reader needs the same answer: the visual lane's
     record references captures by id and must refuse a path
@@ -373,8 +383,27 @@ def _sniff_image(data: bytes) -> tuple[str, str]:
     raise ReviewKitError("is not a PNG, JPEG, GIF or WebP image")
 
 
+def _is_mp4(source: Path) -> bool:
+    with source.open("rb") as handle:
+        head = handle.read(12)
+    return head[4:8] == b"ftyp" and head[8:12] in _MP4_BRANDS
+
+
 def _store_capture(ticket_id: str, source: Path) -> str:
-    return store_image_file(captures_root() / ticket_id, source)
+    target_dir = captures_root() / ticket_id
+    if source.is_file() and _is_mp4(source):
+        return _store_video_file(target_dir, source)
+    return store_image_file(target_dir, source)
+
+
+def _store_video_file(target_dir: Path, source: Path) -> str:
+    size = source.stat().st_size
+    if size > MAX_VIDEO_BYTES:
+        raise ReviewKitError(f"video {source} is {size} bytes; it must be 1..{MAX_VIDEO_BYTES}")
+    capture_id = f"{uuid4().hex}.mp4"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target_dir / capture_id)
+    return capture_id
 
 
 def store_image_file(target_dir: Path, source: Path) -> str:
@@ -456,7 +485,9 @@ def _discard(ticket_id: str, capture_ids: list[str]) -> None:
 
 def capture_path(ticket_id: str, capture_id: str) -> Path | None:
     """The stored capture file, or None when the ids are malformed or it is absent."""
-    if not _TICKET_ID.match(ticket_id) or not _CAPTURE_ID.match(capture_id):
+    if not _TICKET_ID.match(ticket_id):
+        return None
+    if not (_CAPTURE_ID.match(capture_id) or _VIDEO_ID.match(capture_id)):
         return None
     path = captures_root() / ticket_id / capture_id
     return path if path.is_file() else None
@@ -491,6 +522,7 @@ def capture_mime(capture_id: str) -> str:
         ".jpg": "image/jpeg",
         ".gif": "image/gif",
         ".webp": "image/webp",
+        ".mp4": "video/mp4",
     }[suffix]
 
 
@@ -553,6 +585,19 @@ class _ArtifactContent(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     review: ReviewKit | None = None
+
+
+def has_video(artifact: Artifact) -> bool:
+    """Whether this evidence's kit carries a video whose file is stored."""
+    try:
+        kit = _ArtifactContent.model_validate_json(artifact.content_json).review
+    except ValidationError:
+        logger.warning("review kit on artifact %s does not parse", artifact.id)
+        return False
+    return kit is not None and any(
+        _VIDEO_ID.match(shot.capture_id) and capture_exists(artifact.ticket_id, shot.capture_id)
+        for shot in kit.screenshots
+    )
 
 
 class EvidenceShots(BaseModel):

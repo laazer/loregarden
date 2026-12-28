@@ -70,7 +70,7 @@
 }
 
 /* `margin: auto` centres and, unlike centring alignment, never clips an overflowing start edge. */
-.shot-gallery-stage > img {
+.shot-gallery-stage > :is(img, video) {
   margin: auto;
   max-width: 100%;
   max-height: 100%;

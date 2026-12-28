@@ -8,6 +8,7 @@ import { REVIEW_QUEUE_KEY, useLaunchBuild } from "../../hooks/useReviewLaunch";
 import { useReviewPreview } from "../../hooks/useReviewPreview";
 import { ticketPath } from "../../lib/appNavigation";
 import { checkedScene } from "../../lib/reviewScene";
+import { shotsTitle } from "../../lib/shotMedia";
 import { impactWithoutCriteria } from "../../utils/approvalCriteria";
 import { ApprovalCard } from "../ApprovalCard";
 import { Button } from "../ui/Button";
@@ -78,7 +79,7 @@ export function ReviewItemPanel({
 
       {kit.screenshots.length > 0 ? (
         <section className="review-section" aria-label="Screenshots">
-          <h3 className="review-section-title">Screenshots ({kit.screenshots.length})</h3>
+          <h3 className="review-section-title">{shotsTitle(kit.screenshots.map((shot) => shot.capture_id))} ({kit.screenshots.length})</h3>
           <ShotStrip
             shots={kit.screenshots.map((shot) => ({
               src: captureUrl(ticket.id, shot.capture_id),
