@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,6 +46,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.checkout_guard import checkout_removal_refusal, find_precious, named
+from loregarden.services.disk_usage.process_cwds import list_process_cwds
 from loregarden.services.disk_usage.roots import ScanPlan, WorktreeRef, list_worktrees
 from loregarden.services.disk_usage.scanner import kind_for_name
 from loregarden.services.disk_usage.store import data_dir, database_path
@@ -83,39 +83,6 @@ class SafetyContext:
     process_cwds: list[tuple[str, str, Path]] | None
     worktree_rows: dict[Path, Worktree] = field(default_factory=dict)
     ticket_states: dict[str, object] = field(default_factory=dict)
-
-
-def list_process_cwds() -> list[tuple[str, str, Path]] | None:
-    """Every process's working directory, via lsof; None when lsof cannot answer.
-
-    lsof exits 1 when it could not inspect *some* process, while still listing
-    the rest, so the exit code alone does not decide: output decides.
-    """
-    try:
-        proc = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-Fpcn"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("lsof could not list process working directories: %s", exc)
-        return None
-    if not proc.stdout.strip():
-        logger.warning("lsof listed no processes (exit %s): %s", proc.returncode, proc.stderr)
-        return None
-    found: list[tuple[str, str, Path]] = []
-    pid = command = ""
-    for line in proc.stdout.splitlines():
-        tag, value = line[:1], line[1:]
-        if tag == "p":
-            pid, command = value, ""
-        elif tag == "c":
-            command = value
-        elif tag == "n" and value.startswith("/"):
-            found.append((pid, command, Path(value)))
-    return found
 
 
 def build_context(session: Session, plan: ScanPlan) -> SafetyContext:

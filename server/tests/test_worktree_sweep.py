@@ -25,9 +25,9 @@ from loregarden.models.domain import (
 )
 from loregarden.services import worktree_sweep
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.worktree_activity import last_activity
 from loregarden.services.landed_branch_sweep import BranchSweepReport
 from loregarden.services.worktree_sweep import (
-    last_activity,
     start_worktree_sweep_loop,
     sweep_idle_worktrees,
 )
