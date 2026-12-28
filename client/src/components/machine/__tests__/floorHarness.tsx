@@ -53,15 +53,33 @@ export const NOW = Date.parse("2026-11-27T12:00:00Z");
  * that need the clock to *move* install fake timers at `NOW` on top of it.
  */
 let pinnedClock: jest.SpyInstance<number, []> | null = null;
+let clockOffsetMs = 0;
 
 beforeEach(() => {
-  pinnedClock = jest.spyOn(Date, "now").mockReturnValue(NOW);
+  clockOffsetMs = 0;
+  pinnedClock = jest.spyOn(Date, "now").mockImplementation(() => NOW + clockOffsetMs);
 });
 
 afterEach(() => {
   pinnedClock?.mockRestore();
   pinnedClock = null;
+  clockOffsetMs = 0;
 });
+
+/**
+ * Move the pinned clock to `NOW + atMs`.
+ *
+ * `lg-hive-office-3540`: the floor's bodies take their position from
+ * `HiveClockProvider`'s scene time, and `MachineFloorView` mounts that provider with
+ * no `clock` prop (MachineFloorView.tsx:252), so scene time is a function of
+ * `Date.now()` — the value pinned above. A test that pumps rAF frames without also
+ * moving this advances no walk. Call it from the frame pump and nowhere else:
+ * `beforeEach` re-pins to `NOW`, so `ago()` and every staleness reading still start
+ * from the same instant in every test.
+ */
+export function advanceClockTo(atMs: number): void {
+  clockOffsetMs = atMs;
+}
 
 export function ago(ms: number): string {
   return new Date(NOW - ms).toISOString();

@@ -13,7 +13,7 @@
  * matches `button:not([disabled])`, which is how a tab-order test counts stops.
  */
 
-import { useCallback } from "react";
+import { useCallback, type CSSProperties } from "react";
 
 import { BODY_ANIMATION, drawnMotionFor } from "../../../lib/hive/bodyAnimation";
 import { floorActivity, floorRunAriaLabel } from "../../../lib/hive/floorText";
@@ -25,7 +25,7 @@ import type { HiveDirection } from "../../../lib/hive/spriteBundle/types";
 import type { HiveCharacterSprite } from "../../../lib/hive/spriteUrls";
 import type { HiveAgentState } from "../../../lib/hive/worldModel";
 import { HiveSprite } from "./HiveSprite";
-import { type FloorBodyPhase } from "./useFloorMotion";
+import { type FloorBodyPhase, type FloorBodyPose } from "./useFloorMotion";
 
 interface HiveCssAgentProps {
   agent: HiveAgentState;
@@ -52,6 +52,18 @@ interface HiveCssAgentProps {
   drawnAnimation: string | null;
   /** Hands the bundle cell to the floor's loop, which then owns the frame it draws. */
   registerCell: (id: string, element: HTMLElement | null) => void;
+  /**
+   * Where this body stands, and how its bob is phased, at the instant being rendered
+   * (`lg-hive-office-3540`). Null only on the render that first mounts a body, before
+   * the floor's layout effect has diffed it; the loop's imperative paint writes the
+   * position then, and the effect's publishes bring this one along on the next render.
+   *
+   * Rendered rather than written imperatively because the claims it answers — a floor
+   * drawn at an arbitrary instant with no frame pumped, and a remount that resumes
+   * mid-stride — are claims about a render. It is the SAME pure function the loop's
+   * paint reads, so the two cannot disagree.
+   */
+  pose: FloorBodyPose | null;
 }
 
 function phaseClasses(phase: FloorBodyPhase | null): string {
@@ -69,6 +81,7 @@ export function HiveCssAgent({
   facing,
   drawnAnimation,
   registerCell,
+  pose,
 }: HiveCssAgentProps) {
   const activity = floorActivity(agent.status, agent.body.liveness);
   const label = floorRunAriaLabel(agent.body, activity);
@@ -83,6 +96,15 @@ export function HiveCssAgent({
   // D9: the bob and bundle walk frames are two stand-ins for one cycle, so the bob
   // comes off exactly where the frames go on — per element, while this body walks.
   const bundleFrames = drawnAnimation !== null && phase !== null;
+  // Left/top rather than a transform: three suites read `style.left`/`style.top` and
+  // this ticket's criterion 5 forbids moving an assertion (design D5, an accepted
+  // limit against motion_v1 — the per-frame relayout is a smell for its own ticket).
+  const placement: CSSProperties =
+    pose === null ? {} : { left: pose.left, top: pose.top };
+  // D4: the bob is resumed by a negative delay, never by re-keying the element. A
+  // re-key would unmount it every frame and lose MachineFloorView's focus return.
+  const bobStyle: CSSProperties | undefined =
+    pose?.bobDelayMs == null ? undefined : { animationDelay: `${pose.bobDelayMs}ms` };
 
   return (
     <div
@@ -101,7 +123,7 @@ export function HiveCssAgent({
       className={`hive-css__agent hive-css__agent--${agent.motion}${phaseClasses(phase)}${
         bundleFrames ? " hive-css__agent--bundle-frames" : ""
       }`}
-      style={{ color: agent.color }}
+      style={{ color: agent.color, ...placement }}
       onClick={onActivate ? () => onActivate(agent) : undefined}
       // Not a tab stop (the list is the keyboard twin), but focus does land
       // here programmatically — closing the approval drawer returns it to the
@@ -139,6 +161,7 @@ export function HiveCssAgent({
         sprite={avatar}
         fallbackText={avatarFallback}
         className="hive-css__agent-avatar"
+        style={bobStyle}
         alt={agent.name}
         cellRef={drawnAnimation !== null ? handOverCell : undefined}
       />
