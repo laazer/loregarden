@@ -318,7 +318,7 @@ def landed_branches(repo_root: Path, base: str, branches: list[str]) -> set[str]
     unresolved = [name for name in branches if name not in tip_of]
     landed = {
         name
-        for name, verdict in _map_parallel(
+        for name, verdict in map_parallel(
             lambda name: (name, _check(repo_root, base, name)), unresolved
         )
         if verdict is not None and verdict.landed
@@ -330,7 +330,7 @@ def landed_branches(repo_root: Path, base: str, branches: list[str]) -> set[str]
     with _memos_lock:
         memo = _memos.get(key)
     by_tip = _reusable(repo_root, memo, base_sha, set(tip_of.values()))
-    fresh = _map_parallel(
+    fresh = map_parallel(
         lambda tip: (tip, _check(repo_root, base_sha, tip)),
         sorted(set(tip_of.values()) - by_tip.keys()),
     )
@@ -341,7 +341,8 @@ def landed_branches(repo_root: Path, base: str, branches: list[str]) -> set[str]
     return landed | {name for name, tip in tip_of.items() if tip in by_tip and by_tip[tip].landed}
 
 
-def _map_parallel(fn: Callable[[_T], _R], items: list[_T]) -> list[_R]:
+def map_parallel(fn: Callable[[_T], _R], items: list[_T]) -> list[_R]:
+    """`fn` over `items` on a few threads, in order; for work that waits on git."""
     if len(items) <= 1:
         return [fn(item) for item in items]
     with ThreadPoolExecutor(max_workers=min(LANDED_SCAN_MAX_WORKERS, len(items))) as pool:

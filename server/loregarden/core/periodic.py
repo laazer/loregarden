@@ -5,8 +5,8 @@ reconcile pass, autopilot, the reference-survey feeder, …) used to carry its o
 copy of this loop. The copies agreed on the rules, and the rules are the reason
 there is one place to read them now:
 
-- **Sleep first.** Startup has usually just run the same pass, so repeating it
-  immediately costs a query per boot and buys nothing.
+- **Sleep first.** Startup has just settled what could not wait, so the first pass
+  leaves the server its first seconds to answer the requests a reload held up.
 - **The pass runs on a worker thread.** Every pass does blocking SQLite and
   subprocess work; run on the event loop, one slow pass would stall every
   request the server is serving.
