@@ -61,6 +61,17 @@ def render_table(card: GateScorecard) -> str:
     lines.append("")
     lines.append("by producer (adapter/model of first attempt):")
     lines += [_row(f"  {key}", line) for key, line in card.by_producer.items()]
+    # The two unattributed arms are separate fields rather than keys in the
+    # real keyspace, so they are separate rows here: a formatter that printed
+    # only `by_producer` would drop those episodes and the table would just be
+    # shorter, with nothing saying so. Each row is omitted when its arm is
+    # empty — a line about nothing is the same defect as a zero-episode line.
+    lines += [
+        _row(f"  {adapter} (model unrecorded)", line)
+        for adapter, line in card.model_unknown_by_adapter.items()
+    ]
+    if card.unattributed is not None:
+        lines.append(_row("  (unattributed)", card.unattributed))
     lines.append("")
     lines.append("harness causes: " + json.dumps(card.harness_causes))
     lines.append(f"producer joins: {card.producer_coverage.model_dump_json()}")
