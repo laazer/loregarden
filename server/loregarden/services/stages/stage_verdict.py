@@ -36,6 +36,7 @@ from loregarden.services.handoff_requirements import (
 from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
+from loregarden.services.playtest_film import missing_win_film
 from loregarden.services.read_evidence import latest_stage_run, stage_read_evidence
 from loregarden.services.spec_snapshot import run_spec_drift, unsettled_criteria_detail
 from loregarden.services.stages.stage_report import StageReport
@@ -70,6 +71,7 @@ _UX_ANSWERS_NAME = "ux_answers missing"
 _FIX_COVERAGE_NAME = "fix_coverage missing"
 _REVIEW_KIT_NAME = "review_kit missing"
 _VISUAL_QA_NAME = "visual_qa_result missing"
+_WIN_FILM_NAME = "win_film missing"
 _OPERATION_CRITERIA_NAME = "operation_criteria pending"
 _OPERATOR_QUESTIONS_NAME = "operator_questions unanswered"
 #: A waiver in the run's report does not clear these: the signal is live, read
@@ -637,6 +639,20 @@ def _folded_pass_held_signals(
             )
         )
     signals.extend(_visual_qa_signals(session, ticket, agent_id, stage_key=stage_key))
+    film_missing = missing_win_film(session, ticket, agent_id=agent_id)
+    if film_missing:
+        signals.append(
+            VerdictSignal(
+                source="win_film",
+                item_key=_WIN_FILM_NAME,
+                # Not rework: that goes to the implementer, who has no video to give.
+                outcome=StageReportStatus.BLOCKED,
+                producer_agent_id=agent_id,
+                producer_stage_key=stage_key,
+                detail=film_missing,
+                block_kind=BlockKind.HARNESS,
+            )
+        )
     kit_missing = missing_review_kit(session, ticket, stage_key=stage_key)
     if kit_missing:
         signals.append(

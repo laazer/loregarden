@@ -116,29 +116,52 @@ def test_the_archetype_is_absent_from_both_patch_models():
     assert UpdateTicketRequest.model_config.get("extra") == "forbid"
 
 
+#: The owner recorded for a write outside any function, and never a function's
+#: own name: `<module>` is not a Python identifier.
+_MODULE_OWNER = "<module>"
+
+#: Hoisted out of the census loop below, because `isinstance(node, A | B)` builds
+#: a fresh `types.UnionType` on EVERY call. Written inline this census ran 10.3s
+#: over the package and 0.70s with these tuples, same answer (15x, measured
+#: 2026-12-28); on CI the inline form took 5.29s against the 5.02s per-test
+#: ceiling and failed the merge queue on PR #1619.
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+_ASSIGN_NODES = (ast.Assign, ast.AugAssign, ast.AnnAssign)
+
+
+def _archetype_writers_in(tree: ast.Module) -> set[str]:
+    """Names of the outermost functions in ``tree`` that assign to `.archetype`.
+
+    One descent carrying the owner down, rather than a node-to-name map built
+    for every node of every function: the map was the whole cost, and only the
+    handful of assignment nodes ever needed an owner. A nested function's write
+    is still attributed to the OUTERMOST enclosing function, as the map's
+    breadth-first `setdefault` did.
+    """
+    owners: set[str] = set()
+    stack: list[tuple[ast.AST, str]] = [(tree, _MODULE_OWNER)]
+    while stack:
+        node, owner = stack.pop()
+        if owner == _MODULE_OWNER and isinstance(node, _FUNCTION_NODES):
+            owner = node.name
+        if isinstance(node, _ASSIGN_NODES):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Attribute) and t.attr == "archetype" for t in targets):
+                owners.add(owner)
+        stack.extend((child, owner) for child in ast.iter_child_nodes(node))
+    return owners
+
+
 def test_only_archetype_choice_writes_the_column(package_trees):
     # The pattern is `test_block_settlement.BLOCK_WRITERS`: enumerate the
     # capability over the source rather than exercise one path, because the next
     # writer is the one nobody thinks about. The trees come from the session's
     # shared parse (`tests/source_ast.py`), so the per-test ceiling times the
-    # census rather than a parse of the whole package (5.32s on CI over 5s).
+    # census rather than a parse of the whole package.
     found: set[str] = set()
     for path, tree in sorted(package_trees.items()):
-        enclosing: dict[ast.AST, str] = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                for child in ast.walk(node):
-                    enclosing.setdefault(child, node.name)
-        for node in ast.walk(tree):
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                targets = list(node.targets)
-            elif isinstance(node, ast.AugAssign | ast.AnnAssign):
-                targets = [node.target]
-            for target in targets:
-                if isinstance(target, ast.Attribute) and target.attr == "archetype":
-                    rel = path.relative_to(SOURCE_ROOT).as_posix()
-                    found.add(f"{rel}::{enclosing.get(node, '<module>')}")
+        rel = path.relative_to(SOURCE_ROOT).as_posix()
+        found |= {f"{rel}::{owner}" for owner in _archetype_writers_in(tree)}
     # The set is `archetype_shapes.ARCHETYPE_WRITERS`, shared with AC-3c's guard
     # loop, so a third writer cannot be added to one list and forgotten in the
     # other.

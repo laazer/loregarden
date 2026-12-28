@@ -427,6 +427,17 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether the capture is of the surface the ticket changed",
     ),
     _row(
+        "MAX_VIDEO_BYTES",
+        "python:server/loregarden/services/review_kit.py:MAX_VIDEO_BYTES",
+        unit="MB",
+        value_display="50 MB",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a won blobert run's film is a small part of this, so a longer finish still fits",
+        change_condition="raise it only when a legitimate film is refused",
+        rerun_after="server/tests/test_review_kit_video.py::test_a_video_is_stored_and_served_in_ranges",
+        cannot_see="whether the film shows what its caption claims",
+    ),
+    _row(
         "EX_UNAVAILABLE",
         "sh:.lefthook/scripts/workspace-gates.sh:EX_UNAVAILABLE",
         unit="exit code",

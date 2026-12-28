@@ -1,7 +1,9 @@
 import { useState } from "react";
 
+import { isVideo, shotsTitle } from "../../lib/shotMedia";
 import { Button } from "../ui/Button";
 import { ShotGallery, type Shot } from "./ShotGallery";
+import { ShotThumb } from "./ShotThumb";
 import "./ShotStrip.css";
 
 /** Tiles in the row, the "+N" one included. */
@@ -30,7 +32,7 @@ export function ShotStrip({ shots }: { shots: Shot[] }) {
             <Button
               variant="plain"
               className="shot-strip-tile"
-              aria-label={`View ${hidden} more screenshots`}
+              aria-label={`View ${hidden} more ${shotsTitle(shots.slice(shown.length).map((shot) => shot.src)).toLowerCase()}`}
               onClick={() => setActiveSrc(shots[shown.length].src)}
             >
               +{hidden}
@@ -45,18 +47,19 @@ export function ShotStrip({ shots }: { shots: Shot[] }) {
 
 function Tile({ shot, open, onOpen }: { shot: Shot; open: boolean; onOpen: () => void }) {
   const [missing, setMissing] = useState(false);
-  const name = shot.caption || "screenshot";
+  const video = isVideo(shot.src);
+  const name = shot.caption || (video ? "video" : "screenshot");
   return (
     <Button
       variant="plain"
       className="shot-strip-tile"
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-label={missing ? `Did not load: ${name}` : `View larger: ${name}`}
+      aria-label={missing ? `Did not load: ${name}` : `${video ? "Play" : "View larger"}: ${name}`}
       title={shot.caption || undefined}
       onClick={onOpen}
     >
-      {missing ? "Did not load" : <img src={shot.src} alt={name} loading="lazy" onError={() => setMissing(true)} />}
+      {missing ? "Did not load" : <ShotThumb src={shot.src} alt={name} onError={() => setMissing(true)} />}
     </Button>
   );
 }

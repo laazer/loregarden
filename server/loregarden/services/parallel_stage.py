@@ -52,6 +52,7 @@ from loregarden.services.parallel_provider_refusal import (
     lane_refusal,
     moved_lanes_to_next_provider,
 )
+from loregarden.services.parallel_sole_lane import block_on_sole_lane
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.provider_errors import model_unavailable
@@ -747,12 +748,17 @@ def _hold_without_rework(
     """The routes that hold the stage instead of reworking it, or None for rework.
 
     A missing workspace file outranks everything, a genuine rejection included;
+    a stage's only lane saying it is blocked is that stage's block;
     a provider's refusal (a usage limit, a model the plan lacks) moves the stage
     to the next provider in the chain, or parks or blocks it, only when no lens
     genuinely rejected.
     """
     if any(result.environment_fault for result in results):
         return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
+    reports = [result.report for result in results]
+    blocked = block_on_sole_lane(session, ticket, orch_run, stage_key, reports, message)
+    if blocked is not None:
+        return blocked
     if _genuinely_rejecting(results):
         return None
     refused = [

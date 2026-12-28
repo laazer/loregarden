@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { scrollIntoRow } from "../../lib/scrollWithin";
 import { sceneName } from "../../lib/reviewScene";
+import { isVideo } from "../../lib/shotMedia";
 import { IconCloseButton } from "../IconCloseButton";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
+import { ShotThumb } from "./ShotThumb";
 import "./ShotGallery.css";
 
-/** One captured image, addressed by the URL it loads from. */
+/** One captured picture or video, addressed by the URL it loads from. */
 export interface Shot {
   src: string;
   caption: string;
@@ -65,6 +67,8 @@ function GalleryBody({
   const stageRef = useRef<HTMLDivElement>(null);
   const shot = shots[index];
   const several = shots.length > 1;
+  const video = isVideo(shot.src);
+  const scrolls = actualSize && !video;
 
   // Wraps, so neither arrow is ever disabled under the focus that pressed it.
   const step = (by: number) => onSelect(shots[(index + by + shots.length) % shots.length].src);
@@ -74,8 +78,8 @@ function GalleryBody({
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      // At actual size the stage scrolls, and focus inside it means the arrows pan.
-      if (actualSize && event.target instanceof Node && stageRef.current?.contains(event.target)) return;
+      // Focus in a stage that scrolls means the arrows pan; in a video, that they seek.
+      if ((scrolls || video) && event.target instanceof Node && stageRef.current?.contains(event.target)) return;
       event.preventDefault();
       step(event.key === "ArrowLeft" ? -1 : 1);
     }
@@ -88,16 +92,18 @@ function GalleryBody({
     <>
       <div className="shot-gallery-head">
         <h2 id={titleId} className="shot-gallery-title">
-          Screenshot {index + 1} of {shots.length}
+          {video ? "Video" : "Screenshot"} {index + 1} of {shots.length}
         </h2>
-        <Button
-          variant="secondary"
-          compact
-          aria-pressed={actualSize}
-          onClick={() => setActualSize((current) => !current)}
-        >
-          Actual size
-        </Button>
+        {video ? null : (
+          <Button
+            variant="secondary"
+            compact
+            aria-pressed={actualSize}
+            onClick={() => setActualSize((current) => !current)}
+          >
+            Actual size
+          </Button>
+        )}
         <a className="shot-gallery-original" href={shot.src} target="_blank" rel="noreferrer">
           Open in new tab
         </a>
@@ -107,13 +113,13 @@ function GalleryBody({
         {several ? <StepButton label="Previous screenshot" path="M15 18l-6-6 6-6" onClick={() => step(-1)} /> : null}
         <div
           ref={stageRef}
-          className={`shot-gallery-stage${actualSize ? " shot-gallery-stage--actual" : ""}`}
+          className={`shot-gallery-stage${scrolls ? " shot-gallery-stage--actual" : ""}`}
           role="group"
-          aria-label="Screenshot"
+          aria-label={video ? "Video" : "Screenshot"}
           // Only a stage that scrolls is worth a tab stop.
-          tabIndex={actualSize ? 0 : undefined}
+          tabIndex={scrolls ? 0 : undefined}
         >
-          <StageImage key={shot.src} shot={shot} />
+          <StageMedia key={shot.src} shot={shot} />
         </div>
         {several ? <StepButton label="Next screenshot" path="M9 18l6-6-6-6" onClick={() => step(1)} /> : null}
       </div>
@@ -153,12 +159,15 @@ function StepButton({ label, path, onClick }: { label: string; path: string; onC
 }
 
 /** Keyed by its shot, so a failure or a load belongs to one picture only. */
-function StageImage({ shot }: { shot: Shot }) {
+function StageMedia({ shot }: { shot: Shot }) {
   const [state, setState] = useState<"loading" | "loaded" | "missing">("loading");
+  const video = isVideo(shot.src);
+  const noun = video ? "video" : "screenshot";
+  const name = shot.caption || `The ${noun} the agent captured`;
   if (state === "missing") {
     return (
       <div className="shot-gallery-missing" role="status">
-        <p>The screenshot&rsquo;s file did not load. If it stays missing, ask the agent to capture it again.</p>
+        <p>The {noun}&rsquo;s file did not load. If it stays missing, ask the agent to capture it again.</p>
         <Button variant="secondary" compact onClick={() => setState("loading")}>
           Try again
         </Button>
@@ -167,13 +176,19 @@ function StageImage({ shot }: { shot: Shot }) {
   }
   return (
     <>
-      {state === "loading" ? <p className="shot-gallery-loading">Loading the screenshot…</p> : null}
-      <img
-        src={shot.src}
-        alt={shot.caption || "Screenshot the agent captured"}
-        onLoad={() => setState("loaded")}
-        onError={() => setState("missing")}
-      />
+      {state === "loading" ? <p className="shot-gallery-loading">Loading the {noun}…</p> : null}
+      {video ? (
+        <video
+          src={shot.src}
+          aria-label={name}
+          controls
+          playsInline
+          onLoadedData={() => setState("loaded")}
+          onError={() => setState("missing")}
+        />
+      ) : (
+        <img src={shot.src} alt={name} onLoad={() => setState("loaded")} onError={() => setState("missing")} />
+      )}
     </>
   );
 }
@@ -205,12 +220,12 @@ function Filmstrip({
           <Button
             variant="plain"
             className="shot-gallery-thumb"
-            aria-label={`Show screenshot ${position + 1}${shot.caption ? `: ${shot.caption}` : ""}`}
+            aria-label={`Show ${isVideo(shot.src) ? "video" : "screenshot"} ${position + 1}${shot.caption ? `: ${shot.caption}` : ""}`}
             aria-current={position === index ? "true" : undefined}
             tabIndex={position === index ? 0 : -1}
             onClick={() => onSelect(shot.src)}
           >
-            <img src={shot.src} alt="" loading="lazy" />
+            <ShotThumb src={shot.src} alt="" />
           </Button>
         </li>
       ))}

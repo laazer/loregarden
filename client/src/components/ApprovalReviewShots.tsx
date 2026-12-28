@@ -1,5 +1,6 @@
 import type { TicketReviewKit } from "../api/reviewApi";
 import { captureUrl } from "../api/reviewApi";
+import { shotsTitle } from "../lib/shotMedia";
 import { ShotStrip } from "./review/ShotStrip";
 import "./ApprovalReviewShots.css";
 
@@ -20,7 +21,7 @@ export function ApprovalReviewShots({
   if (!ticketId || shots.length === 0) return null;
   return (
     <section className="approval-review-shots" aria-label="Screenshots captured for this review">
-      <div className="approval-review-shots-label">Screenshots the review captured ({shots.length})</div>
+      <div className="approval-review-shots-label">{shotsTitle(shots.map((shot) => shot.capture_id))} the review captured ({shots.length})</div>
       <ShotStrip
         shots={shots.map((shot) => ({
           src: captureUrl(ticketId, shot.capture_id),

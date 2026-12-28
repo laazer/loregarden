@@ -454,7 +454,7 @@ def cli_auto_approve(
         command = as_text(tool_input.get("command"))
         # Not `str(command)`: a missing or non-string command is a request this
         # cannot read, and reading it wrongly is the failure that matters.
-        if command is not None and is_safe_command(command):
+        if command is not None and is_safe_command(command, policy.commands):
             return DECISION_ALLOWLIST, "safe command"
     if policy.file_writes and tool_name in FILE_WRITE_TOOLS:
         return DECISION_ALLOWLIST, "workspace policy"

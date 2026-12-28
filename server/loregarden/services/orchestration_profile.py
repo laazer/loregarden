@@ -362,6 +362,10 @@ class ApprovalPolicyConfig(BaseModel):
     #: Run tests and linters unattended, subject to `services.command_allowlist`,
     #: which reads the whole command rather than its leading verb.
     safe_commands: bool = True
+    #: This workspace's own commands to allow beside those, each as its opening
+    #: words up to a space. Read by the same rules: no chaining, no redirects.
+    #: Nothing when `safe_commands` is off.
+    commands: list[str] = Field(default_factory=list)
     #: Let Write/Edit through on stage runs. Off by default; see above.
     file_writes: bool = False
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -54,6 +55,34 @@ HOLDER_UNKNOWN = 0
 #: gone (its publish ended) or dead (it crashed), and both are takeable. A third
 #: would be a retry loop on a lock, which is what the refusal is instead of.
 _TAKE_ATTEMPTS = 2
+
+_HELD_GUARD = threading.Lock()
+#: Roots this process is publishing *right now*, maintained by the take and the
+#: drop. The pid alone cannot answer that: the pid on the row is the server's,
+#: and the server outlives the publish, so a publish that ended without
+#: dropping its row (`_release_the_tree`'s rollback arm, or a hard failure
+#: between the two) leaves a row naming a process that is still alive. That row
+#: then refuses every later landing of the tree `ok=True, skipped=True` for the
+#: life of the server — observed on 2026-12-25, when nine `lg-carry-product-817`
+#: landings in a row cut nothing and the pid they named was uvicorn. Inside this
+#: process the question IS answerable, and this set is the answer.
+_HELD_HERE: set[str] = set()
+
+
+def _remember_held(root_id: str) -> None:
+    with _HELD_GUARD:
+        _HELD_HERE.add(root_id)
+
+
+def _forget_held(root_id: str) -> None:
+    with _HELD_GUARD:
+        _HELD_HERE.discard(root_id)
+
+
+def held_here(root_id: str) -> bool:
+    """Whether a publish of ``root_id`` is running in THIS process, holding the claim."""
+    with _HELD_GUARD:
+        return root_id in _HELD_HERE
 
 
 @dataclass(frozen=True)
@@ -121,6 +150,17 @@ def _holder_or_steal(session: Session, root_id: str) -> ClaimHeld | None:
     existing = session.get(TreePublishClaim, root_id)
     if existing is None:
         return None
+    if existing.server_pid == os.getpid() and not held_here(root_id):
+        logger.warning(
+            "Stealing the publish claim on %s from this process (pid %s): it was taken %s and "
+            "no publish of that tree is running here, so the row outlived its publish",
+            root_id,
+            existing.server_pid,
+            existing.started_at.isoformat(timespec="seconds"),
+        )
+        session.delete(existing)
+        session.commit()
+        return None
     if pid_alive(existing.server_pid):
         return ClaimHeld(root_id=root_id, pid=existing.server_pid, started_at=existing.started_at)
     logger.warning(
@@ -159,6 +199,7 @@ def _insert_claim(session: Session, root_id: str, workspace_id: str) -> bool:
             exc.orig,
         )
         return False
+    _remember_held(root_id)
     return True
 
 
@@ -186,22 +227,37 @@ def record_cut(session: Session, root_id: str, *, leased: str | None, cut: str) 
 
 
 def drop_claim(session: Session, root_id: str) -> None:
-    """Forget this process's claim on ``root_id``. Another process's row is left for its boot."""
-    claim = session.get(TreePublishClaim, root_id)
-    if claim is not None and claim.server_pid == os.getpid():
-        session.delete(claim)
-        session.commit()
+    """Forget this process's claim on ``root_id``. Another process's row is left for its boot.
+
+    The in-process record is dropped whatever the database does. A failed
+    delete — the session needing a rollback, SQLite's one writer busy — leaves
+    the row, and the row names a pid that is still alive; forgetting here is
+    what lets the next landing recognise it as stale and steal it instead of
+    being refused for the life of the server.
+    """
+    try:
+        claim = session.get(TreePublishClaim, root_id)
+        if claim is not None and claim.server_pid == os.getpid():
+            session.delete(claim)
+            session.commit()
+    finally:
+        _forget_held(root_id)
 
 
 def claims_here(session: Session) -> list[TreePublishClaim]:
-    """The publishes running in this process, oldest first."""
-    return list(
-        session.exec(
-            select(TreePublishClaim)
-            .where(TreePublishClaim.server_pid == os.getpid())
-            .order_by(col(TreePublishClaim.started_at))
-        ).all()
-    )
+    """The publishes running in this process, oldest first.
+
+    A row carrying this pid is not enough: one a finished publish left behind
+    names a process that is still alive, and the reload watcher reads this list
+    as "work a restart would lose". A stale row would hold every reload for the
+    life of the server, for a publish that ended.
+    """
+    rows = session.exec(
+        select(TreePublishClaim)
+        .where(TreePublishClaim.server_pid == os.getpid())
+        .order_by(col(TreePublishClaim.started_at))
+    ).all()
+    return [row for row in rows if held_here(row.root_id)]
 
 
 def all_claims(session: Session) -> list[TreePublishClaim]:
