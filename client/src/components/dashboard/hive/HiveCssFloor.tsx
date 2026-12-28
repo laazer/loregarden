@@ -100,6 +100,7 @@ export function HiveCssFloor({
     () => new Set(model.agents.map((a) => a.character).filter(Boolean)),
     [model.agents],
   );
+  const liveAgentIds = useMemo(() => new Set(model.agents.map((a) => a.id)), [model.agents]);
   // Calibration overlay for the walk grid + hand-placed positions. Off by default;
   // enable with ?hiveDebug in the URL, or toggle with Alt+G (handy in the desktop app).
   const [debugToggle, setDebug] = useState(
@@ -124,10 +125,12 @@ export function HiveCssFloor({
     reducedMotion,
     debug,
     bundle,
-    // The frame a body draws is a pure function of scene time, which is what makes a
-    // hidden tab and a refetch both free (criteria 4 and 7). `clock` is memoised once
-    // per provider, so this is a stable reference and the loop is not rebuilt.
-    sceneNow: clock.sceneNow,
+    // Both the frame a body draws AND where it stands are pure functions of scene
+    // time, which is what makes a hidden tab and a refetch free (criteria 4 and 7).
+    // The whole clock, not just `sceneNow`: the walks live in its ledger so they
+    // outlive this floor (lg-hive-office-3540). It is memoised once per provider, so
+    // this is a stable reference and the loop is not rebuilt.
+    clock,
   });
   // One node, two readers: the motion loop writes body positions into it, and
   // Alt+G returns focus to it when the Sprites panel closes (D10).
@@ -357,7 +360,12 @@ export function HiveCssFloor({
         </div>
       ) : null}
 
-      {[...model.agents, ...motion.departing].map((agent) => (
+      {/* `departing` is published state, so it trails the layout effect by one render:
+          a run that comes back before its character reached the door is in BOTH lists
+          for that render, and React warns about the duplicate `key`. The live feed
+          wins — it carries the fresher agent — and the next render drops the stale
+          entry on its own. */}
+      {[...model.agents, ...motion.departing.filter((agent) => !liveAgentIds.has(agent.id))].map((agent) => (
         <HiveCssAgent
           key={agent.id}
           agent={agent}
@@ -367,6 +375,7 @@ export function HiveCssFloor({
           onActivate={onActivateBody}
           registerBody={motion.registerBody}
           registerCell={motion.registerCell}
+          pose={motion.poses[agent.id] ?? null}
           avatar={withGenericFallback(
             agent.character ? sprites.character[agent.character] : undefined,
             sprites.agent[agent.cast],
