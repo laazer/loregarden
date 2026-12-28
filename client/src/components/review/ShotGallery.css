@@ -1,0 +1,191 @@
+/* The full-window screenshot viewer. Above the reader (2001), which it opens from; toasts stay on top. */
+.modal-overlay:has(+ .shot-gallery) {
+  z-index: 2100;
+}
+
+.modal-panel.shot-gallery {
+  z-index: 2101;
+  width: calc(100vw - 32px);
+  height: calc(100dvh - 32px);
+  max-height: none;
+  overflow: hidden;
+}
+
+.shot-gallery-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 10px 20px;
+  border-bottom: 1px solid var(--bd);
+}
+
+.shot-gallery-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--ui);
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.shot-gallery-head [aria-pressed="true"] {
+  border-color: var(--ac);
+  color: var(--ac2);
+}
+
+.shot-gallery-original {
+  font-size: var(--fs-small);
+  color: var(--ac2);
+  white-space: nowrap;
+}
+
+.shot-gallery-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg0);
+}
+
+.shot-gallery-step {
+  flex: none;
+  width: 48px;
+  display: grid;
+  place-items: center;
+  color: var(--txm);
+}
+
+.shot-gallery-step:hover {
+  background: var(--bg2);
+  color: var(--tx);
+}
+
+.shot-gallery-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding: 12px 0;
+  overflow: hidden;
+}
+
+/* `margin: auto` centres and, unlike centring alignment, never clips an overflowing start edge. */
+.shot-gallery-stage > img {
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.shot-gallery-stage--actual {
+  overflow: auto;
+}
+
+.shot-gallery-stage--actual > img {
+  flex: none;
+  max-width: none;
+  max-height: none;
+}
+
+/* Unseen for its first 200ms, so a picture that loads at once does not flash it. */
+.shot-gallery-loading {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-small);
+  color: var(--txm);
+  animation: shot-gallery-loading-in var(--t-fast) var(--t-med) backwards;
+}
+
+@keyframes shot-gallery-loading-in {
+  from {
+    visibility: hidden;
+  }
+}
+
+.shot-gallery-missing {
+  margin: auto;
+  max-width: 44ch;
+  padding: 16px;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  text-align: center;
+  color: var(--txm);
+}
+
+.shot-gallery-missing p {
+  margin: 0 0 12px;
+}
+
+.shot-gallery-about {
+  flex: none;
+  padding: 10px 20px;
+  border-top: 1px solid var(--bd);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* A caption can run to a paragraph; it scrolls rather than taking the picture's room. */
+.shot-gallery-caption {
+  max-width: 100ch;
+  max-height: 20vh;
+  overflow-y: auto;
+}
+
+.shot-gallery-about .shot-gallery-quiet {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.shot-gallery-strip {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 20px 12px;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.shot-gallery-strip li {
+  flex: none;
+}
+
+.shot-gallery-thumb {
+  display: block;
+  width: 96px;
+  height: 60px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg0);
+}
+
+.shot-gallery-thumb[aria-current="true"] {
+  border-color: var(--ac);
+}
+
+.shot-gallery-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+@media (max-width: 640px) {
+  .modal-panel.shot-gallery {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .shot-gallery-step {
+    width: 44px;
+  }
+}

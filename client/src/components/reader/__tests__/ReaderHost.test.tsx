@@ -158,7 +158,7 @@ describe("a review kit's screenshots", () => {
 
     const image = screen.getByRole("img", { name: "Contact sheet, one failing cell" });
     expect(image.getAttribute("src")).toMatch(new RegExp(`/api/review/captures/t-1/${first}$`));
-    expect(screen.getByRole("link", { name: "Open full size: Character over the office floor" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View larger: Character over the office floor" })).toBeInTheDocument();
     expect(screen.queryByText(first)).not.toBeInTheDocument();
   });
 

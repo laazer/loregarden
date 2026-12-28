@@ -15,7 +15,7 @@ import { ReviewCriteria } from "./ReviewCriteria";
 import { ReviewGuide } from "./ReviewGuide";
 import { ReviewPages } from "./ReviewPages";
 import { ReviewRequests } from "./ReviewRequests";
-import { ReviewShot } from "./ReviewShot";
+import { ShotStrip } from "./ShotStrip";
 
 /**
  * One ticket's review: what to open, what to check, what the agent captured,
@@ -79,12 +79,13 @@ export function ReviewItemPanel({
       {kit.screenshots.length > 0 ? (
         <section className="review-section" aria-label="Screenshots">
           <h3 className="review-section-title">Screenshots ({kit.screenshots.length})</h3>
-          <ul className="review-shots">
-            {kit.screenshots.map((shot) => {
-              const src = captureUrl(ticket.id, shot.capture_id);
-              return <ReviewShot key={src} src={src} caption={shot.caption} scene={shot.scene} />;
-            })}
-          </ul>
+          <ShotStrip
+            shots={kit.screenshots.map((shot) => ({
+              src: captureUrl(ticket.id, shot.capture_id),
+              caption: shot.caption,
+              scene: shot.scene,
+            }))}
+          />
         </section>
       ) : null}
 

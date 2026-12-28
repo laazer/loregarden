@@ -48,12 +48,12 @@ const GATE: Approval = {
 };
 
 describe("a gate's review kit on its approval card", () => {
-  it("shows the screenshots the review captured, each opening full size", () => {
+  it("shows the screenshots the review captured, each opening the gallery", () => {
     renderWithRouter(<ApprovalCard approval={GATE} onApprove={() => {}} onReject={() => {}} />);
 
     const shot = screen.getByRole("img", { name: "Style v0001 on hive_office" });
     expect(shot).toHaveAttribute("src", expect.stringContaining(`/api/review/captures/${TICKET_ID}/${SHOT}`));
-    expect(screen.getByRole("link", { name: "Open full size: Style v0001 on hive_office" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View larger: Style v0001 on hive_office" })).toBeInTheDocument();
     expect(screen.getByText(/What to judge, from the review/)).toBeInTheDocument();
   });
 
@@ -94,7 +94,7 @@ describe("a decision question's review kit", () => {
     renderWithRouter(<ApprovalCard approval={DECISION} onApprove={() => {}} onReject={() => {}} />);
 
     expect(screen.getByRole("region", { name: "Screenshots captured for this review" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open full size: Style v0001 on hive_office" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View larger: Style v0001 on hive_office" })).toBeInTheDocument();
     expect(screen.getByText(/What to judge, from the review/)).toBeInTheDocument();
   });
 });
