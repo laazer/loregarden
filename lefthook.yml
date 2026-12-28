@@ -58,6 +58,14 @@
 # server/tests/test_lefthook_globs.py holds this setting.
 glob_matcher: doublestar
 
+# Older lefthooks open a pseudo-terminal per job even with no terminal attached.
+# When parallel jobs open /dev/ptmx together, macOS can leak its internal "retry
+# this open" code (EREDRIVEOPEN, printed as `errno -6`), and lefthook fails a job
+# whose check never ran. 2.1.6 opens none when stdout is not a terminal; with one
+# (a person committing from a shell) every version up to 2.3.3 still can. An
+# older binary is refused by name. server/tests/test_lefthook_portability.py holds this.
+min_version: 2.1.6
+
 # A passing gate prints one summary line; a failing gate prints its full output.
 # A green commit used to print ~4 KB of box art and every gate's success log,
 # which an agent paid for on every commit. This lives here, not in a config
