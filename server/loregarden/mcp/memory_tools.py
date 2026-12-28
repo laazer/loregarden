@@ -42,9 +42,10 @@ from loregarden.services.initiative_coverage import initiative_workspace_slugs
 from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.retrieval_basis import envelope_partial
+from loregarden.services.retrieval_basis import envelope_partial, index_envelope
 from loregarden.services.retrieval_ordering import Ordering
 from loregarden.services.retrieval_verdict import diagnostic_from_search_result
+from loregarden.services.symbol_map.freshness import map_status
 from loregarden.services.symbol_map.grounding import (
     UNGROUNDED_FALLBACK,
     ClaimGrounding,
@@ -391,6 +392,7 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
         else {}
     )
     graded: dict[str, ClaimGrounding] = {}
+    envelope: dict[str, Any] = {}
     gradable = [(node_id, anchors) for node_id, anchors in anchored if node_id not in foreign]
     if checkout is not None and gradable:
         graded = dict(
@@ -400,6 +402,19 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
                 checkout.root,
                 [(node_id, json.dumps(anchors)) for node_id, anchors in gradable],
             )
+        )
+        # Computed HERE and not at the top of this function: the envelope is a
+        # statement about an index this reply read, and the two earlier
+        # returns, plus a reply whose anchored hits are all foreign, read no
+        # index at all. `claim_verdicts` discards the status it derived and
+        # widening it is a nine-site migration (lg-code-knowledge-304), so this
+        # is one more partition lookup and one more `rev-parse`, on a reply
+        # that already paid for a batched grading call.
+        status = map_status(session, checkout.workspace_id, checkout.root)
+        envelope = index_envelope(
+            indexed_sha=status.indexed_sha,
+            age_ms=status.age_ms,
+            freshness=status.freshness.value,
         )
     annotated = {
         node_id: _grounding_block(
@@ -415,6 +430,7 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
     }
     return {
         **result,
+        **envelope,
         "graph": [
             {**hit, "grounding": annotated[hit["id"]]} if hit["id"] in annotated else hit
             for hit in hits

@@ -308,3 +308,56 @@ def partial_reductions(basis: RetrievalBasis) -> dict[str, Any]:
         for name, reduction in basis.reductions.items()
         if reduction.truncated
     }
+
+
+#: What `index_sha` says when there is no stamp to report. Eight characters,
+#: so it can neither collide with a 40-hex sha nor be parsed as one. An empty
+#: string, a null or a zeroed sha would each be read as a commit by some
+#: consumer; this cannot be.
+INDEX_SHA_UNKNOWN = "unknown"
+
+#: The verdict that means the index describes a commit the caller has moved
+#: past. A plain string rather than `Freshness`: this module imports no
+#: `loregarden` module but `models/domain/enums`, and the producers already
+#: hand the enum's value across (`test_retrieval_basis.py:92-105`).
+_DIVERGED = "sha_mismatch"
+
+
+def index_envelope(*, indexed_sha: str | None, age_ms: int, freshness: str) -> dict[str, Any]:
+    """How far a caller should trust the index-derived rows beside this.
+
+    Built in one place because two surfaces answer it — `loregarden_find_code`'s
+    query arm and `loregarden_search_memory`'s graded reply — and two spellings
+    of one fact is how the vocabulary starts drifting. Primitives in, mapping
+    out: this module may not import `MapStatus` or `Freshness`, so the caller
+    reads `MapStatus.indexed_sha`, `.age_ms` and `.freshness.value` and passes
+    the three across.
+
+    An absent stamp renders as `INDEX_SHA_UNKNOWN` with a NULL age in the same
+    breath. A 0 age for a repository that indexed nothing reads as
+    built-just-now, which is the claim this envelope exists to stop.
+
+    The warning fires on a divergence this envelope can actually name: the
+    verdict is `sha_mismatch` AND there is a sha to put in the sentence. A
+    blanked stamp compared against a real HEAD lands on `sha_mismatch` with no
+    sha, and a sentence naming `unknown` as though it were a commit is the
+    confident lie again, in the field written to prevent it. It names only the
+    INDEXED sha: live HEAD would need a git call this module may not make, and
+    `find_code` already reports the magnitude as `files_behind`.
+
+    Present-and-null is not the same as absent. These four keys on a reply mean
+    the index was consulted; no keys at all mean nothing in the reply came out
+    of it. A caller that has no index-derived rows must not call this.
+    """
+    diverged = freshness == _DIVERGED and indexed_sha is not None
+    return {
+        "index_state": freshness,
+        "index_sha": indexed_sha if indexed_sha is not None else INDEX_SHA_UNKNOWN,
+        "index_age_ms": age_ms if indexed_sha is not None else None,
+        "index_stale_warning": (
+            f"The index was built from {indexed_sha}, which is not the commit in front of "
+            "you: a line number it reports may have moved. Check it before trusting it."
+            if diverged
+            else None
+        ),
+    }

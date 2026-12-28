@@ -66,6 +66,14 @@ class MapStatus:
     #: in one value. Deliberately without a default: a default would let an
     #: arm nobody decided inherit a claim about coverage it never measured.
     coverage: ParseCoverage
+    #: The commit this partition was built from, so a reply can say which
+    #: commit its line numbers came out of (lg-code-knowledge-304). `None`
+    #: means there is no stamp to report — no partition at all, or a row whose
+    #: `head_sha` is the column default (`symbol_map_tables.py:67`), which no
+    #: writer produces and which must never be served as a sha. Without a
+    #: default for the same reason `coverage` is: each of the four arms below
+    #: decides it, and none inherits a sha claim it never read.
+    indexed_sha: str | None
 
 
 def partition_for(
@@ -185,7 +193,16 @@ def status_for(
     session: Session, repo_root: Path, partition: SymbolMapPartition | None
 ) -> MapStatus:
     """The status of an ALREADY-RESOLVED partition, so a reader that has one
-    in hand does not look it up twice and risk the two disagreeing."""
+    in hand does not look it up twice and risk the two disagreeing.
+
+    `indexed_sha` is `partition.head_sha or None` wherever a stamp is read:
+    the column defaults to the empty string (`symbol_map_tables.py:67`), so an
+    empty stamp is representable even though neither writer produces one
+    (`store.py` and `refresh.py` both source `sources.head_sha`, which raises
+    rather than storing nothing). An empty string served as a sha is the
+    confident lie lg-code-knowledge-304 exists to remove, so it becomes the
+    absence it is here, in the one function that holds the column.
+    """
     if partition is None:
         age_ms, files_behind, build_progress, coverage = _COLD
         return MapStatus(
@@ -194,6 +211,7 @@ def status_for(
             files_behind=files_behind,
             build_progress=build_progress,
             coverage=coverage,
+            indexed_sha=None,
         )
     freshness = _verdict(partition, repo_root)
     if freshness is Freshness.NO_PARTITION:
@@ -206,6 +224,9 @@ def status_for(
             files_behind=files_behind,
             build_progress=build_progress,
             coverage=coverage,
+            # A partition with no commit to compare against reports no stamp:
+            # nothing it holds can be trusted, the sha included.
+            indexed_sha=None,
         )
     if freshness is Freshness.MATCHES:
         return MapStatus(
@@ -214,6 +235,7 @@ def status_for(
             files_behind=0,
             build_progress=1.0,
             coverage=_coverage(session, partition.id),
+            indexed_sha=partition.head_sha or None,
         )
     behind = _files_behind(partition, repo_root)
     indexed = _indexed_files(session, partition.id)
@@ -231,6 +253,7 @@ def status_for(
         # coverage: the rows the index holds were parsed or not parsed
         # whatever the tree has since done.
         coverage=_coverage(session, partition.id),
+        indexed_sha=partition.head_sha or None,
     )
 
 
