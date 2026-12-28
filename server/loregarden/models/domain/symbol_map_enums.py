@@ -74,8 +74,10 @@ class Freshness(StrEnum):
 
     Four-valued and never a bool: no partition, a sha mismatch, a peer
     writing this index right now and a genuine zero hit would otherwise all
-    arrive as an empty list. 304 adds `WORKING_TREE_DIRTY` here without
-    changing a return type or a consumer signature.
+    arrive as an empty list. Four members, and a dirty working tree is not a
+    fifth: this comparison is an indexed sha against live HEAD, which cannot
+    see an uncommitted edit, and `test_verified_locations_grep.py:286-290`
+    pins MATCHES on a dirty tree deliberately.
 
     `BUILDING` is reachable rather than vocabulary: lg-code-knowledge-284
     stamps `symbol_map_partitions.refresh_started_at` before any row is
