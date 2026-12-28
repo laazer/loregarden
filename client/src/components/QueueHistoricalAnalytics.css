@@ -272,3 +272,34 @@
   color: var(--ac2);
   font-variant-numeric: tabular-nums;
 }
+
+/* The wait, in the shape of the answer: three cards' worth of placeholder in
+   the same grid, so the panel does not collapse and reflow when data lands.
+   Only `opacity` animates, per the motion tokens. */
+.analytics-skeleton-card {
+  height: 148px;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 13px;
+  animation: analytics-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes analytics-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+/* Why the headline weighs fewer types than the cards above it. Muted: a state
+   meaning "we could not measure this" must not draw the eye harder than the
+   measured ones. */
+.summary-note {
+  margin-top: 4px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+  line-height: 1.35;
+}

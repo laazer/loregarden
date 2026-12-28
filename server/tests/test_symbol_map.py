@@ -843,14 +843,16 @@ def test_the_package_never_reads_the_workspaces_recorded_repo_path():
         assert "repo_path" not in module.read_text(encoding="utf-8"), module.name
 
 
-def test_the_public_surface_is_exactly_nine_functions():
-    """R5, widened by lg-code-knowledge-284 and -368: consumers (282, 283,
-    300, 304, 385) import from here and nothing deeper, so the seam is worth
-    pinning. 284 adds the writer that keeps the map current and renames the
-    verdict reader (the old spelling is gone rather than aliased, an internal
-    posture); 368 adds the write-time half and the read paths' entry point.
-    `verdicts_for` is deliberately not here: `claim_verdicts` calls it and
-    nothing outside the package does."""
+def test_the_public_surface_is_exactly_ten_functions():
+    """R5, widened by lg-code-knowledge-284, -368 and -1335: consumers (282,
+    283, 300, 304, 385) import from here and nothing deeper, so the seam is
+    worth pinning. 284 adds the writer that keeps the map current and renames
+    the verdict reader (the old spelling is gone rather than aliased, an
+    internal posture); 368 adds the write-time half and the read paths' entry
+    point; 1335 adds `unparsed_files`, the enumeration of what the index could
+    not read, so no consumer walks `SymbolMapFile` itself. `verdicts_for` is
+    deliberately not here: `claim_verdicts` calls it and nothing outside the
+    package does."""
     exported = {
         name
         for name in getattr(symbol_map_package, "__all__", [])
@@ -864,6 +866,7 @@ def test_the_public_surface_is_exactly_nine_functions():
         "outline_for",
         "resolve_anchors",
         "suggest_names",
+        "unparsed_files",
         "map_status",
         "refresh_at_run_entry",
         "refresh_symbol_map",

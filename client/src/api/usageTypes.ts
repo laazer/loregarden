@@ -18,7 +18,11 @@ export interface UsageBreakdownItem {
   name: string;
   amount: number;
   unit: string;
-  share_percent: number;
+  /**
+   * Share of the provider's measured total, or `null` when that total was
+   * zero — a share over no activity is not-applicable, never 0.
+   */
+  share_percent: number | null;
 }
 
 export interface UsageProviderSnapshot {
