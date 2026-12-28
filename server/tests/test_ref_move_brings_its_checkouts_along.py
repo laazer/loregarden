@@ -551,7 +551,7 @@ def test_the_owner_prechecks_before_it_keeps_the_tip_it_leaves():
         name = (
             node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         )
-        if name in {"checkouts_holding", "would_refuse", "dirt_in"}:
+        if name in {"_checkouts_to_bring_along", "checkouts_holding", "would_refuse", "dirt_in"}:
             at["precheck"] = min(at.get("precheck", node.lineno), node.lineno)
         elif name in {"refuse_dropping_landings", "_keep"}:
             at[name] = min(at.get(name, node.lineno), node.lineno)

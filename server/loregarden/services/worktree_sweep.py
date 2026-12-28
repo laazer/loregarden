@@ -61,16 +61,12 @@ from loregarden.services.disk_usage.roots import WorktreeRef, scan_plan
 from loregarden.services.disk_usage.safety import assess, build_context
 from loregarden.services.disk_usage.store import data_dir
 from loregarden.services.git.git_subprocess import run_git
-from loregarden.services.git.reflog_time import last_entry_time
+from loregarden.services.git.worktree_activity import git_dir_of, last_activity
 from loregarden.services.landed_branch_sweep import sweep_landed_branches
 from loregarden.services.worktree_state import transition
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
-
-#: The files in a worktree's git directory that move when anyone works in it.
-#: Its reflog is read by its entries instead: `git gc` rewrites the file.
-_ACTIVITY_FILES = ("HEAD", "index")
 
 #: How often the timer asks whether a pass is due.
 _DUE_CHECK_SECONDS = 600.0
@@ -87,50 +83,6 @@ class SweepReport:
     kept: dict[str, int] = field(default_factory=dict)
     #: Trees the check allowed and `git worktree remove` would not remove.
     failed: list[str] = field(default_factory=list)
-
-
-def _git_dir(tree: Path) -> Path | None:
-    """The worktree's own directory under the repository's `.git/worktrees`."""
-    try:
-        text = (tree / ".git").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not text.startswith("gitdir:"):
-        return None
-    path = Path(text.removeprefix("gitdir:").strip())
-    return path if path.is_absolute() else (tree / path).resolve()
-
-
-def last_activity(tree: Path) -> float | None:
-    """When anyone last moved this tree's HEAD, index or top level; None if unreadable.
-
-    The top level is the tree's own directory, whose time moves when an entry is
-    added or removed there. A file edited deeper down moves none of these, and
-    does not need to: an edit is an uncommitted change, which the safety check
-    refuses on its own.
-    """
-    git_dir = _git_dir(tree)
-    if git_dir is None:
-        return None
-    times: list[float] = []
-    for candidate in (tree, *(git_dir / name for name in _ACTIVITY_FILES)):
-        try:
-            times.append(candidate.stat().st_mtime)
-        except FileNotFoundError:  # silent-ok: a tree nothing was staged in has no index
-            continue
-        except OSError:
-            logger.warning("Cannot read %s to judge whether %s is idle", candidate, tree)
-            return None
-    try:
-        moved = last_entry_time(git_dir / "logs" / "HEAD")
-    except FileNotFoundError:  # silent-ok: git keeps no reflog here; the files above still answer
-        moved = None
-    except (OSError, ValueError) as exc:
-        logger.warning("Cannot read the reflog of %s to judge whether it is idle: %s", tree, exc)
-        return None
-    if moved is not None:
-        times.append(moved)
-    return max(times) if times else None
 
 
 def _tree_bytes(tree: Path) -> int:
@@ -218,7 +170,7 @@ def sweep_idle_worktrees(
     for ref in plan.worktrees.values():
         if ref.is_main:
             continue
-        git_dir = _git_dir(ref.path)
+        git_dir = git_dir_of(ref.path)
         if git_dir is not None and (git_dir / "locked").exists():
             report.kept["it is locked"] = report.kept.get("it is locked", 0) + 1
             continue

@@ -729,7 +729,7 @@ def test_execute_with_an_unknown_plan_is_a_conflict(client) -> None:
 
 def _lsof_printing(stdout: str, returncode: int = 0):
     return mock.patch(
-        "loregarden.services.disk_usage.safety.subprocess.run",
+        "loregarden.services.disk_usage.process_cwds.subprocess.run",
         return_value=subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="denied"),
     )
 
@@ -752,7 +752,9 @@ def test_lsof_that_lists_nothing_is_no_answer():
     "failure", [FileNotFoundError("lsof"), subprocess.TimeoutExpired(["lsof"], 20)]
 )
 def test_lsof_that_cannot_run_is_no_answer(failure):
-    with mock.patch("loregarden.services.disk_usage.safety.subprocess.run", side_effect=failure):
+    with mock.patch(
+        "loregarden.services.disk_usage.process_cwds.subprocess.run", side_effect=failure
+    ):
         assert list_process_cwds() is None
 
 
