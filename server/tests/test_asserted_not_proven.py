@@ -69,7 +69,7 @@ from tests.asserted_not_proven_helpers import (
     make_workspace,
     paths_this_change_adds,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 RECORD_TOOL = "loregarden_record_asserted_not_proven"
 
@@ -129,7 +129,7 @@ def test_the_change_ships_no_migration():
     write, and the fix would be to weaken the assertion. See
     `asserted_not_proven_helpers.paths_this_change_adds`, which is fail-closed.
     """
-    root = REPO_ROOT
+    root = OWN_CHECKOUT_ROOT
     offenders = paths_this_change_adds(root, ("server/loregarden/db/versions/",))
     if offenders is None:
         pytest.skip("no comparable origin/main in this checkout")
