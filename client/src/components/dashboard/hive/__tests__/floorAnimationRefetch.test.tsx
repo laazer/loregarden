@@ -25,7 +25,7 @@ import {
   mockReducedMotion,
   stubSheetProbe,
 } from "../../../../test/hiveBundleFixture";
-import { HiveClockProvider } from "../HiveClock";
+import { HiveClockProvider, useHiveClock } from "../HiveClock";
 import { HiveCssFloor } from "../HiveCssFloor";
 import { useFloorMotion } from "../useFloorMotion";
 import type { HiveAgentState } from "../../../../lib/hive/worldModel";
@@ -180,7 +180,16 @@ describe("the published phases and facing survive a refetch by IDENTITY (R8)", (
     layout: HiveWorldModel["layout"];
     onPublish: (published: { phases: unknown; facing: unknown }) => void;
   }) {
-    const motion = useFloorMotion({ agents, layout, reducedMotion: false, debug: false });
+    // `lg-hive-office-3540`: the hook takes the whole clock, not an optional
+    // `sceneNow` — the walks live in its ledger. This Probe already renders inside
+    // `HiveClockProvider`, so the migration is the one line.
+    const motion = useFloorMotion({
+      agents,
+      layout,
+      reducedMotion: false,
+      debug: false,
+      clock: useHiveClock(),
+    });
     onPublish({ phases: motion.phases, facing: motion.facing });
     return null;
   }

@@ -35,11 +35,34 @@
  * two mechanisms: `HiveClock` already re-rates scene time to 0 on
  * `visibilitychange`, and a refetch does not move the clock. Nothing here adds a
  * listener or a piece of state for either.
+ *
+ * `lg-hive-office-3540` makes the body's PLACE the same kind of answer. The loop
+ * used to integrate `body.pos` from frame deltas, so where a body stood was path
+ * state: it could not be rendered at an arbitrary instant, it restarted on a
+ * remount, and a pumped frame moved it whether or not any scene time had passed.
+ * Now each body carries an `AgentSegment` — one walk, from a tile at a scene
+ * instant — held in the `HiveClock` ledger under `body:<id>` so it outlives the
+ * floor, and its place, its bob phase and its facing leg at any instant are
+ * `agentMotion`'s `poseAt`/`walkLegAt` of that segment and that instant. The loop
+ * stops being a simulation and becomes a repaint pump.
+ *
+ * The pose is also RENDERED, not only written by the loop: `HiveCssAgent` takes
+ * `left`/`top` and the bob's delay as props. "Renders at its scene-time position
+ * with no frame pumped" and "a remount resumes" are claims about a render, and one
+ * pure function feeding both call sites is what stops them disagreeing.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import {
+  poseAt,
+  retarget,
+  walkLegAt,
+  type AgentPose,
+  type AgentSegment,
+  type WalkLeg,
+} from "../../../lib/hive/agentMotion";
 import {
   HIVE_INITIAL_FACING,
   drawnMotionFor,
@@ -53,19 +76,37 @@ import { tilePercent } from "../../../lib/hive/coords";
 import { selectFrameRate, type HiveFrameRate } from "../../../lib/hive/frameRate";
 import type { HiveLayout } from "../../../lib/hive/layouts";
 import { HIVE_WALK_OUT_TILES_PER_S, HIVE_WALK_TILES_PER_S } from "../../../lib/hive/speed";
-import { findPathTiles, type TilePoint } from "../../../lib/hive/pathfinding";
+import type { TilePoint, WalkGrid } from "../../../lib/hive/pathfinding";
 import { cropStyle } from "../../../lib/hive/spriteBundle/crop";
 import { measureSheet, sheetSize } from "../../../lib/hive/spriteBundle/sheetSize";
 import type { HiveDirection, SpriteBundle } from "../../../lib/hive/spriteBundle/types";
 import { reportSpriteLoadFailure } from "../../../lib/hive/spriteLoadFailures";
 import type { HiveAgentState } from "../../../lib/hive/worldModel";
+import type { HiveClockValue } from "./HiveClock";
 
 /** How many frames a pointer-down counts as interaction before the tier drops. */
 const INTERACTION_FRAMES = 30;
 /** Frame times kept for the debug readings. */
 const FRAME_SAMPLES = 120;
-/** Longest step the simulation will take at once, so a long gap is not a jump. */
-const MAX_STEP_SECONDS = 0.1;
+/** How near its desk a body counts as standing on it. */
+const AT_DESK_TILES = 0.05;
+/**
+ * One turn of the 2px bob, in ms, which is what the walking body's `animationDelay`
+ * is taken modulo so a remount resumes the cycle rather than restarting it.
+ *
+ * 500, not 450: `HiveCssFloor.css`'s `--walk-in|--walk-out` rule (0.5s) and its
+ * `--walking` rule (0.45s) have the same specificity and a walking body carries both
+ * classes, so the later one wins (design D3).
+ */
+const BOB_CYCLE_MS = 500;
+/** The floor passes `poseAt` no errands (spec C-4); one frozen array, so no identity churn. */
+const NO_ERRANDS: readonly never[] = Object.freeze([]);
+/** Ledger keys for the walk a body is a reading of. Mirrors `HiveCssFloor`'s `flyer:`. */
+const BODY_KEY_PREFIX = "body:";
+
+function bodyKey(id: string): string {
+  return `${BODY_KEY_PREFIX}${id}`;
+}
 
 /** `null` is standing still: at a desk, or at the waiting position. */
 export type FloorBodyPhase = "in" | "out";
@@ -81,19 +122,70 @@ export interface FloorDebugReadings {
   repositioned: number;
 }
 
+/**
+ * One body, and the walk its place is read from.
+ *
+ * This object IS the `body:<id>` ledger entry (`lg-hive-office-3540`): the floor
+ * recalls it on mount rather than building a fresh one, which is the whole of
+ * criterion 2 — a floor remounted mid-stride resumes the walk it was already
+ * walking. `agent` is refreshed from the feed on every diff, so the ledger holds a
+ * reference to one `HiveAgentState` per live run and the sweep below drops it with
+ * the run.
+ */
 interface BodyMotion {
   agent: HiveAgentState;
-  pos: TilePoint;
-  path: TilePoint[];
-  index: number;
+  /** The walk this body's place at any instant is `poseAt` of. */
+  segment: AgentSegment;
+  /** Where it is heading; `null` once the walk is over and it is standing still. */
   phase: FloorBodyPhase | null;
-  speed: number;
   /**
-   * The direction this body faces, HELD (criterion 1). Written only where a path
-   * step gives a non-null delta, which is the whole of the criterion: a body that
-   * walked east stands facing east because nothing resets it when it stops.
+   * The direction this body faces, HELD (criterion 1). Written only where the walk's
+   * current LEG gives a non-null delta, which is the whole of the criterion: a body
+   * that walked east stands facing east because nothing resets it when it stops.
    */
   facing: HiveDirection;
+}
+
+/** What a body renders: where it stands, and the phase its bob resumes at. */
+export interface FloorBodyPose {
+  left: string;
+  top: string;
+  /** A NEGATIVE ms delay that resumes the bob mid-cycle; `null` for a body standing still. */
+  bobDelayMs: number | null;
+}
+
+/**
+ * Scene ms into this body's walk, with the walk-out's brisker rate applied.
+ *
+ * The scale is written inline and bound to no name on purpose (spec C-2/D-5):
+ * `poseAt` is single-speed by design and `oneWalkSpeedBinding.test.ts` refuses a
+ * second declared walking speed anywhere under these two trees. This is the floor's
+ * one two-speed call site, so the ratio lives here and nowhere else.
+ */
+function elapsedFor(body: BodyMotion, sceneNow: number): number {
+  const raw = Math.max(0, sceneNow - body.segment.t0Scene);
+  if (body.phase !== "out") return raw;
+  return raw * (HIVE_WALK_OUT_TILES_PER_S / HIVE_WALK_TILES_PER_S);
+}
+
+/** Where this body is at `sceneNow`: one pure function, read by the paint AND the render. */
+function poseFor(body: BodyMotion, sceneNow: number, grid: WalkGrid): AgentPose {
+  return poseAt(
+    body.segment,
+    NO_ERRANDS,
+    body.agent.desk,
+    body.agent.motion,
+    // `poseAt` takes an instant, not an elapsed, so the walk-out's scaled elapsed is
+    // handed back as one. Its own clamp to >= 0 is unchanged.
+    body.segment.t0Scene + elapsedFor(body, sceneNow),
+    body.agent.id,
+    grid,
+  );
+}
+
+/** The leg this body is on at `sceneNow`, or `null` once its walk is over. */
+function legFor(body: BodyMotion, sceneNow: number): WalkLeg | null {
+  return walkLegAt(body.segment, elapsedFor(body, sceneNow));
 }
 
 
@@ -121,6 +213,14 @@ export interface FloorMotion {
    * change rather than a per-frame one.
    */
   drawnAnimations: Record<string, string>;
+  /**
+   * Body id → where it stands and how its bob is phased, at the instant React is
+   * rendering. Recomputed every render rather than published as state: it is the
+   * SAME `poseFor` the per-frame paint writes (spec C-6), so a render with no frame
+   * pumped is already right and a remount resumes rather than restarts. Absent for a
+   * body the layout effect has not diffed yet; the paint below writes it then.
+   */
+  poses: Record<string, FloorBodyPose>;
   registerBody: (id: string, element: HTMLElement | null) => void;
   /** The bundle cell the loop draws frames into. Null for a body with no bundle entry. */
   registerCell: (id: string, element: HTMLElement | null) => void;
@@ -133,8 +233,8 @@ export interface FloorMotion {
 const NO_FACING: Record<string, HiveDirection> = Object.freeze({});
 const NO_ANIMATIONS: Record<string, string> = Object.freeze({});
 
-/** Scene time for a caller that passes no clock: a floor that draws no bundle frame. */
-const NO_SCENE_TIME = () => 0;
+/** Published before the first body exists; one frozen object, so identity holds. */
+const NO_POSES: Record<string, FloorBodyPose> = Object.freeze({});
 
 /** What this body draws now, from the world model's own fields. */
 function drawFor(body: BodyMotion, bundle: SpriteBundle | undefined): BodyDraw | null {
@@ -147,15 +247,16 @@ function drawFor(body: BodyMotion, bundle: SpriteBundle | undefined): BodyDraw |
 }
 
 /**
- * The direction the body's next path step points, held where the step gives nothing.
- * Tile to tile, which is what spec R1's input is: the fractional position the loop
- * integrates between tiles would make the facing depend on the frame rate.
+ * The direction the body's current walk LEG points, held where the leg gives nothing.
+ *
+ * Tile to tile, which is what spec R1's input is: the fractional position between two
+ * tiles would make the facing depend on the frame rate, and so would recovering the
+ * direction by differencing two poses (`lg-hive-office-3540` spec C-7). The leg comes
+ * from `walkLegAt`, which reads the same cached polyline `poseAt` does.
  */
-function faceAlongPath(body: BodyMotion): boolean {
-  const from = body.path[body.index - 1];
-  const to = body.path[body.index];
-  if (!from || !to) return false;
-  const faced = facingFor(from, to);
+function faceAlongLeg(body: BodyMotion, leg: WalkLeg | null): boolean {
+  if (!leg) return false;
+  const faced = facingFor(leg.from, leg.to);
   if (faced === null || faced === body.facing) return false;
   body.facing = faced;
   return true;
@@ -180,7 +281,7 @@ export function useFloorMotion({
   reducedMotion,
   debug,
   bundle,
-  sceneNow = NO_SCENE_TIME,
+  clock,
 }: {
   agents: readonly HiveAgentState[];
   layout: HiveLayout;
@@ -188,8 +289,14 @@ export function useFloorMotion({
   debug: boolean;
   /** The bundle these bodies draw from. Omitted is the static-sprite branch for every body. */
   bundle?: SpriteBundle;
-  /** Scene ms, from `HiveClock`. The frame index is a pure function of it (R4, R7, R8). */
-  sceneNow?: () => number;
+  /**
+   * The floor's clock AND its motion ledger. Not just `sceneNow()`: the walks live in
+   * the ledger so they outlive the floor (criterion 2), and this hook owns their
+   * `body:` keys end to end — it both deletes one with its body and sweeps the keys no
+   * body answers for (spec D-4). `HiveClockProvider` memoises the value once, so this
+   * is a stable reference and no callback below is rebuilt by it.
+   */
+  clock: HiveClockValue;
 }): FloorMotion {
   const bodies = useRef(new Map<string, BodyMotion>());
   const elements = useRef(new Map<string, HTMLElement>());
@@ -218,6 +325,8 @@ export function useFloorMotion({
   const frame = useRef(0);
   const lastFrameAt = useRef<number | null>(null);
   const sinceStep = useRef(0);
+  /** Scene instant the last repaint read, so a jumped clock is drawn on the next frame. */
+  const lastStepScene = useRef<number | null>(null);
   const interactionFrames = useRef(0);
   const samples = useRef<number[]>([]);
   const repositioned = useRef(0);
@@ -242,11 +351,11 @@ export function useFloorMotion({
    */
   const paint = useCallback(() => {
     let moved = 0;
-    const at = sceneNow();
+    const at = clock.sceneNow();
     for (const [id, body] of bodies.current) {
       const element = elements.current.get(id);
       if (element) {
-        const pos = tilePercent(body.pos, map);
+        const pos = tilePercent(poseFor(body, at, layout.walkGrid).tile, map);
         if (element.style.left !== pos.left || element.style.top !== pos.top) moved += 1;
         element.style.left = pos.left;
         element.style.top = pos.top;
@@ -285,7 +394,11 @@ export function useFloorMotion({
       cell.style.transformOrigin = String(style.transformOrigin ?? "");
     }
     repositioned.current = moved;
-  }, [map, reducedMotion, sceneNow]);
+    // The bob's `animationDelay` is deliberately NOT written here. Re-setting a
+    // running animation's delay skips it ahead (the flyers re-key for exactly this
+    // reason), so the phase is anchored once per render, where the element is also
+    // the one being mounted after a remount — which is the instant criterion 2 reads.
+  }, [clock, layout.walkGrid, map, reducedMotion]);
   const paintRef = useRef(paint);
   paintRef.current = paint;
 
@@ -417,10 +530,19 @@ export function useFloorMotion({
     );
   }, []);
 
-  const anyMoving = useCallback(
-    () => [...bodies.current.values()].some((body) => body.phase !== null),
-    [],
-  );
+  /**
+   * Is any body still mid-walk at this instant? Derived from the pose rather than from
+   * a flag the loop sets, so a completed walk parks the loop on the very frame it ends.
+   * While the tab is hidden scene time is frozen, so a mid-walk body reads as walking
+   * and the loop keeps asking for frames a hidden browser never runs — which is what
+   * today's loop does too, and is out of this ticket's scope (spec D-7).
+   */
+  const anyMoving = useCallback(() => {
+    const at = clock.sceneNow();
+    return [...bodies.current.values()].some(
+      (body) => body.phase !== null && legFor(body, at) !== null,
+    );
+  }, [clock]);
 
   /**
    * D6: a body that is both in a stepping state and resolved to more than one frame.
@@ -451,51 +573,46 @@ export function useFloorMotion({
     lastFrameAt.current = null;
   }, []);
 
-  const step = useCallback(
-    (seconds: number) => {
-      let changed = false;
-      let turned = false;
-      for (const [id, body] of [...bodies.current]) {
-        if (body.phase === null) continue;
-        const next = body.path[body.index];
-        if (!next) {
-          if (body.phase === "out") {
-            bodies.current.delete(id);
-          } else {
-            body.phase = null;
-          }
-          changed = true;
-          continue;
+  /**
+   * One repaint from the clock: no simulation, no delta, no argument.
+   *
+   * What it still decides is the two STATE changes a walk has — it ended, and the body
+   * turned a corner — because both change what the bundle resolves and what React
+   * renders. Where the body IS comes from `paint()` below, which reads the same pure
+   * function the render does.
+   */
+  const step = useCallback(() => {
+    const at = clock.sceneNow();
+    let changed = false;
+    let turned = false;
+    for (const [id, body] of [...bodies.current]) {
+      if (body.phase === null) continue;
+      const leg = legFor(body, at);
+      if (!leg) {
+        // The walk is over at this instant. A departing body goes, and its ledger
+        // entry goes with it rather than outliving the run (criterion 7).
+        if (body.phase === "out") {
+          bodies.current.delete(id);
+          clock.forget(bodyKey(id));
+        } else {
+          body.phase = null;
         }
-        // Before the move, so the first frame of a leg already faces the right way.
-        // Nothing is written where the delta is zero: that hold IS criterion 1.
-        if (faceAlongPath(body)) turned = true;
-        const dx = next.x - body.pos.x;
-        const dy = next.y - body.pos.y;
-        const distance = Math.hypot(dx, dy);
-        if (distance < 0.05) {
-          body.pos = { ...next };
-          body.index += 1;
-          continue;
-        }
-        const travelled = Math.min(distance, body.speed * seconds);
-        body.pos = {
-          x: body.pos.x + (dx / distance) * travelled,
-          y: body.pos.y + (dy / distance) * travelled,
-        };
+        changed = true;
+        continue;
       }
-      // Both change which animation and direction the bundle resolves, so the draws
-      // are stale until this runs; the frame itself comes from paint() below.
-      if (changed || turned) syncDraws();
-      paint();
-      if (changed) {
-        publishPhases();
-        publishDeparting();
-      }
-      if (turned) publishFacing();
-    },
-    [paint, publishDeparting, publishFacing, publishPhases, syncDraws],
-  );
+      // Nothing is written where the leg's delta is zero: that hold IS criterion 1.
+      if (faceAlongLeg(body, leg)) turned = true;
+    }
+    // Both change which animation and direction the bundle resolves, so the draws
+    // are stale until this runs; the frame itself comes from paint() below.
+    if (changed || turned) syncDraws();
+    paint();
+    if (changed) {
+      publishPhases();
+      publishDeparting();
+    }
+    if (turned) publishFacing();
+  }, [clock, paint, publishDeparting, publishFacing, publishPhases, syncDraws]);
 
   const publishReadings = useCallback(() => {
     const sorted = [...samples.current].sort((a, b) => a - b);
@@ -533,6 +650,31 @@ export function useFloorMotion({
       if (interactionFrames.current > 0) interactionFrames.current -= 1;
 
       if (rate === 0) {
+        // One last repaint before parking. `anyMoving` is derived from the POSE
+        // (`lg-hive-office-3540`), so a walk that ended between two frames reads as
+        // not moving while its body still carries a phase and, for a departing body,
+        // still exists — and the branch below would park without ever running the
+        // step that clears the phase, removes the body and forgets its ledger entry.
+        // Freezing a body one stride short of the door is what this costs; one
+        // settling repaint is what it costs to avoid.
+        if ([...bodies.current.values()].some((body) => body.phase !== null)) {
+          step();
+          // The rate above was computed BEFORE that step, and the step invalidated it:
+          // `step()` calls `syncDraws()`, which rewrites the very `draws` that
+          // `anyStepping()` reads. A body that walked in on a single-frame walk and
+          // settled into a multi-frame desk pose is stepping now though it was not a
+          // moment ago, so parking on the earlier answer freezes its pose for ever.
+          // Re-ask instead (criterion 12). The sweep inside `syncDraws` is what keeps
+          // this from becoming the opposite bug: a departed body's draw is gone by the
+          // time the question is asked again, so an empty floor still parks.
+          if (anyMoving() || anyStepping()) {
+            lastStepScene.current = clock.sceneNow();
+            sinceStep.current = 0;
+            if (debug) publishReadingsRef.current();
+            frame.current = requestAnimationFrame(loop);
+            return;
+          }
+        }
         // Parked, not idling: nothing to recompute until input or data wakes it.
         stop();
         if (debug) publishReadingsRef.current();
@@ -543,14 +685,23 @@ export function useFloorMotion({
       const elapsed = previous === null ? 1000 / rate : now - previous;
       sinceStep.current += elapsed;
       const interval = 1000 / rate;
-      if (sinceStep.current >= interval) {
-        step(Math.min(sinceStep.current / 1000, MAX_STEP_SECONDS));
+      // Two ways to owe a repaint, because frame time and scene time are no longer the
+      // same question. The tier still bounds how often the floor is redrawn in wall
+      // time; the second clause is what makes "advance the clock, pump one frame"
+      // deterministic (criterion 4) instead of depending on where the tier's
+      // accumulator happened to be. A frozen clock satisfies neither clause by itself,
+      // and when the first fires it rewrites the identical values.
+      const sceneAt = clock.sceneNow();
+      const scenePast = lastStepScene.current;
+      if (sinceStep.current >= interval || scenePast === null || Math.abs(sceneAt - scenePast) >= interval) {
+        lastStepScene.current = sceneAt;
+        step();
         sinceStep.current = 0;
       }
       if (debug) publishReadingsRef.current();
       frame.current = requestAnimationFrame(loop);
     },
-    [anyMoving, anyStepping, debug, reducedMotion, step, stop],
+    [anyMoving, anyStepping, clock, debug, reducedMotion, step, stop],
   );
 
   const wake = useCallback(() => {
@@ -612,41 +763,45 @@ export function useFloorMotion({
     const live = new Map(agents.map((agent) => [agent.id, agent]));
     const first = !seen.current;
     seen.current = true;
+    const at = clock.sceneNow();
+    const grid = layout.walkGrid;
 
     for (const agent of agents) {
       const existing = bodies.current.get(agent.id);
       if (!existing) {
         const walksIn = !first && !reducedMotion;
         const start = walksIn ? door : agent.desk;
-        bodies.current.set(agent.id, {
+        // `recall`, not a fresh object: a floor remounted mid-walk gets back the walk
+        // it was already walking, which is criterion 2. `first` is true again on a
+        // remount, so the init below would otherwise park every body at its desk.
+        const body = clock.recall<BodyMotion>(bodyKey(agent.id), () => ({
           agent,
-          pos: { ...start },
-          path: walksIn ? findPathTiles(start, agent.desk, layout.walkGrid) : [],
-          index: 1,
+          segment: retarget(null, agent.desk, at, grid, agent.desk, start),
           phase: walksIn ? "in" : null,
-          speed: HIVE_WALK_TILES_PER_S,
           // The bundle's own fallback direction, so a body that has never walked
           // asks for a pose the bundle draws rather than one it substitutes.
           facing: HIVE_INITIAL_FACING,
-        });
+        }));
+        body.agent = agent;
+        bodies.current.set(agent.id, body);
         continue;
       }
       existing.agent = agent;
-      if (existing.phase === "out") {
-        // The run came back before its character reached the door.
-        existing.phase = null;
-        existing.path = [];
-        existing.speed = HIVE_WALK_TILES_PER_S;
-      }
+      // Read BEFORE the phase changes: `elapsedFor` scales a walk-out's elapsed, so a
+      // body asked where it stands after its phase has been cleared answers wrongly.
+      const standing = poseFor(existing, at, grid).tile;
+      // The run came back before its character reached the door.
+      if (existing.phase === "out") existing.phase = null;
       const atDesk =
-        Math.abs(existing.pos.x - agent.desk.x) < 0.05 &&
-        Math.abs(existing.pos.y - agent.desk.y) < 0.05;
+        Math.abs(standing.x - agent.desk.x) < AT_DESK_TILES &&
+        Math.abs(standing.y - agent.desk.y) < AT_DESK_TILES;
       if (existing.phase === null && !atDesk) {
         if (reducedMotion) {
-          existing.pos = { ...agent.desk };
+          existing.segment = retarget(null, agent.desk, at, grid, agent.desk, agent.desk);
         } else {
-          existing.path = findPathTiles(existing.pos, agent.desk, layout.walkGrid);
-          existing.index = 1;
+          // `from` is where the body STANDS, never the desk and never the door: a
+          // run that came back mid-walk-out carries on from there (spec R5 risk 8).
+          existing.segment = retarget(existing.segment, agent.desk, at, grid, agent.desk, standing);
           existing.phase = "in";
         }
       }
@@ -656,18 +811,26 @@ export function useFloorMotion({
       if (live.has(id) || body.phase === "out") continue;
       if (reducedMotion) {
         bodies.current.delete(id);
+        clock.forget(bodyKey(id));
         continue;
       }
+      const standing = poseFor(body, at, grid).tile;
       body.phase = "out";
-      body.speed = HIVE_WALK_OUT_TILES_PER_S;
-      body.path = findPathTiles(body.pos, door, layout.walkGrid);
-      body.index = 1;
+      body.segment = retarget(body.segment, door, at, grid, body.agent.desk, standing);
     }
 
-    // Every body whose path was just (re)assigned faces its first step before the
+    // A run that disappeared while the floor was UNMOUNTED left no body behind to
+    // forget its key, so the sweep is owed as well as the delete (spec D-4). One
+    // owner for `body:` keys, here: the flyer sweep in `HiveCssFloor` is untouched.
+    for (const key of clock.ledgerKeys()) {
+      if (!key.startsWith(BODY_KEY_PREFIX)) continue;
+      if (!bodies.current.has(key.slice(BODY_KEY_PREFIX.length))) clock.forget(key);
+    }
+
+    // Every body whose walk was just (re)assigned faces its first leg before the
     // paint below, so an arriving body is never drawn facing the fallback for a frame.
     for (const body of bodies.current.values()) {
-      if (body.phase !== null) faceAlongPath(body);
+      if (body.phase !== null) faceAlongLeg(body, legFor(body, at));
     }
     syncDraws();
     paint();
@@ -684,6 +847,7 @@ export function useFloorMotion({
     agents,
     anyMoving,
     anyStepping,
+    clock,
     debug,
     layout,
     paint,
@@ -695,11 +859,32 @@ export function useFloorMotion({
     wake,
   ]);
 
+  // Rendered, not published: the same `poseFor` the paint above writes, read at the
+  // instant React is rendering. `bodies.current` is empty on the render that first
+  // mounts a body — the layout effect has not diffed yet — and that effect's own
+  // publishes re-render the floor with the poses in hand (spec C-6, criterion 2).
+  const renderScene = clock.sceneNow();
+  let poses = NO_POSES;
+  if (bodies.current.size > 0) {
+    const next: Record<string, FloorBodyPose> = {};
+    for (const [id, body] of bodies.current) {
+      const pose = poseFor(body, renderScene, layout.walkGrid);
+      next[id] = {
+        ...tilePercent(pose.tile, map),
+        // Negative, so the bob RESUMES mid-cycle instead of starting over; `null`
+        // where the body stands still and the bob is not running (design D3/D4).
+        bobDelayMs: pose.walking ? -(pose.walkElapsedMs % BOB_CYCLE_MS) : null,
+      };
+    }
+    poses = next;
+  }
+
   return {
     departing,
     phases,
     facing,
     drawnAnimations,
+    poses,
     registerBody,
     registerCell,
     registerScene,
