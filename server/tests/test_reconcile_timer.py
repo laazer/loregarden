@@ -30,6 +30,7 @@ from loregarden.models.domain import (
     WorkItemType,
 )
 from loregarden.services import reconciliation
+from loregarden.services.boot_timing import BootTimer
 from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import PERIODIC_STEPS, SweepStep, reconcile_once
 from loregarden.services.tickets.ticket_service import TicketService
@@ -166,6 +167,59 @@ def test_the_pass_never_raises(db_session):
         assert reconcile_once(db_session) == ["explodes"]
 
 
+# ---- what boot waits for -------------------------------------------------
+
+
+def test_a_step_runs_at_boot_only_when_it_asks_to(db_session):
+    """Boot keeps the whole control plane waiting, so a new sweep must not join it
+    by default: opt-out grew the boot pass to 132 steps and most of a minute."""
+    ran: list[str] = []
+    steps = (
+        SweepStep("plain", lambda _: ran.append("plain")),
+        SweepStep("boot", lambda _: ran.append("boot"), at_startup=True),
+    )
+    with patch.object(reconciliation, "PERIODIC_STEPS", steps):
+        reconcile_once(db_session, at_startup=True)
+        assert ran == ["boot"]
+        reconcile_once(db_session)
+    assert ran == ["boot", "plain", "boot"]
+
+
+def test_boot_settles_what_the_resume_reads():
+    """`resume_interrupted_orchestrations` runs straight after this pass. It needs
+    dead runs, leases and lanes settled, and no checkout left at a stale index: a
+    stage resumed on one would commit the branch's last move backwards."""
+    at_boot = [step.name for step in PERIODIC_STEPS if step.at_startup]
+    needed = [
+        "settle_expired_agent_runs",
+        "settle_expired_orchestration_leases",
+        "settle_stranded_stages",
+        "reconcile_lanes",
+        "reap_docker_leases",
+        "reconcile_all_parents",
+        "active_worktree_rows_have_their_checkout",
+        "checkouts_follow_their_branch",
+        "run_parents_end_with_their_run",
+    ]
+    assert [name for name in at_boot if name in needed] == needed
+
+
+def test_a_boot_pass_times_each_sweep_by_name(db_session):
+    """ "reconcile_once 55s" did not say which of its sweeps took the time."""
+
+    def _boom(session):
+        raise RuntimeError("sweep exploded")
+
+    steps = (
+        SweepStep("explodes", _boom, at_startup=True),
+        SweepStep("after", lambda _: None, at_startup=True),
+    )
+    timer = BootTimer()
+    with patch.object(reconciliation, "PERIODIC_STEPS", steps):
+        reconcile_once(db_session, at_startup=True, timer=timer)
+    assert [name for name, _ in timer.steps] == ["explodes", "after"]
+
+
 # ---- the clock ---------------------------------------------------------
 
 #: Deadlock guard, not a timing budget. `_sweeps_until` resumes on the sweep
@@ -251,7 +305,7 @@ def test_the_loop_survives_a_failing_sweep(db_session):
 
 
 def test_a_non_positive_interval_disables_the_timer():
-    """The off switch, for a test process or an operator who wants boot-only."""
+    """The off switch, for a test process."""
 
     async def _drive():
         return start_reconcile_loop(0)
