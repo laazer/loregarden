@@ -76,7 +76,7 @@ from tests.asserted_not_proven_helpers import (
     ticket_fixture,  # noqa: F401
     workspace_fixture,  # noqa: F401
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 RECORD_TOOL = "loregarden_record_asserted_not_proven"
 
@@ -698,7 +698,7 @@ def test_no_client_surface_is_added_by_this_change():
     `run_id is None` and `format == "markdown"`, so these rows never reach a
     ticket's Documents list. A later stage proposing a page comes back through
     ui-design first."""
-    root = REPO_ROOT
+    root = OWN_CHECKOUT_ROOT
     offenders = paths_this_change_adds(root, ("client/src/pages/", "client/src/components/"))
     if offenders is None:
         pytest.skip("no comparable origin/main in this checkout")
