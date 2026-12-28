@@ -1,4 +1,6 @@
 import asyncio
+import itertools
+import logging
 import os
 from unittest import mock
 from unittest.mock import patch
@@ -95,23 +97,55 @@ def test_agents_are_refused_until_the_endpoint_is_proven(sandbox_settings):
         resolve_mcp_url()
 
 
-def test_another_server_on_the_url_is_refused(sandbox_settings):
-    assert not _verify("http://127.0.0.1:8123", _answering_as("someone-else"))
+def _sandbox_records(caplog, level: int) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == sandbox_endpoint.__name__ and r.levelno == level]
+
+
+def test_another_server_on_the_url_is_refused(sandbox_settings, caplog):
+    with caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__):
+        assert _verify("http://127.0.0.1:8123", _answering_as("someone-else")) is False
     with pytest.raises(SandboxMcpUrlError, match="different server"):
         resolve_mcp_url()
+    assert len(_sandbox_records(caplog, logging.ERROR)) == 1, "a refused sandbox says so"
 
 
-def test_a_url_that_never_answers_is_refused(sandbox_settings):
+def test_a_url_that_never_answers_is_refused(sandbox_settings, caplog):
+    attempts = itertools.count()
+
     def refuse(request: httpx.Request) -> httpx.Response:
+        next(attempts)
         raise httpx.ConnectError("refused", request=request)
 
     with (
+        caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__),
         patch.object(sandbox_endpoint, "VERIFY_TIMEOUT_SECONDS", 0.05),
         patch.object(sandbox_endpoint, "_RETRY_SECONDS", 0.01),
     ):
-        assert not _verify("http://127.0.0.1:8123", httpx.MockTransport(refuse))
+        assert _verify("http://127.0.0.1:8123", httpx.MockTransport(refuse)) is False
     with pytest.raises(SandboxMcpUrlError, match="did not answer"):
         resolve_mcp_url()
+    assert len(_sandbox_records(caplog, logging.ERROR)) == 1, "a refused sandbox says so"
+    # Each retry waits its interval: a 0.05s budget at 0.01s apart is a handful of
+    # tries, where a retry that did not wait would spin thousands.
+    assert next(attempts) <= 10
+
+
+def test_a_server_still_binding_is_retried_until_it_answers_as_itself(sandbox_settings, caplog):
+    answers = iter([None, None, INSTANCE_ID])
+
+    def binding_then_up(request: httpx.Request) -> httpx.Response:
+        answer = next(answers)
+        if answer is None:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={"instance_id": answer})
+
+    with (
+        caplog.at_level(logging.WARNING, logger=sandbox_endpoint.__name__),
+        patch.object(sandbox_endpoint, "_RETRY_SECONDS", 0.01),
+    ):
+        assert _verify("http://127.0.0.1:8123", httpx.MockTransport(binding_then_up)) is True
+    assert resolve_mcp_url() == "http://127.0.0.1:8123/mcp"
+    assert len(_sandbox_records(caplog, logging.WARNING)) == 1, "the proven endpoint is logged"
 
 
 def test_an_inherited_url_must_be_the_verified_one(sandbox_settings, monkeypatch):
@@ -152,7 +186,11 @@ def test_build_mcp_run_context_includes_ids():
     )
     workspace = Workspace(id="ws-1", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "loregarden_get_ticket" in text
     assert "native MCP tools" in text
@@ -189,6 +227,7 @@ def _handoff_run(stage_type: str) -> str:
         workspace=workspace,
         stage_def=stage_def,
         transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
 
 
@@ -212,7 +251,11 @@ def test_handoff_instruction_defaults_to_linear_when_stage_unknown():
     run = AgentRun(run_code="run_h", ticket_id="t", workspace_id="ws", agent_id="static_qa")
     workspace = Workspace(id="ws", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "**Finishing agents:**" in text
 
@@ -264,7 +307,7 @@ def test_cli_prompt_includes_mcp_module():
         assert "Memory protocol module" in prompt
         assert "loregarden_get_ticket" in prompt
         assert load_loregarden_mcp_doc(transport=ControlPlaneTransport.MCP)[:200] in prompt
-        assert load_memory_protocol_doc(resolve_agent_context_dir(workspace))[:200] in prompt
+        assert load_memory_protocol_doc()[:200] in prompt
 
 
 def test_cli_prompt_includes_stage_report_contract():
@@ -308,6 +351,52 @@ def test_cli_prompt_includes_stage_report_contract():
         assert "## Stage report contract" in prompt
         assert "<<<LOREGARDEN_STAGE_REPORT>>>" in prompt
         assert "<<<END_STAGE_REPORT>>>" in prompt
+
+
+@pytest.mark.parametrize(
+    ("adapter", "call"),
+    [
+        ("claude", "mcp__loregarden__loregarden_record_friction"),
+        ("local", "loregarden_record_friction"),
+    ],
+)
+def test_a_stage_prompt_tells_the_agent_when_to_file_friction(adapter, call):
+    """No role or skill told agents to file friction, so only runs whose ticket asked
+    for it ever did. The stage prompt is the one text every stage run reads."""
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_database(session)
+        ticket = session.exec(
+            select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
+        ).one()
+        workspace = session.get(Workspace, ticket.workspace_id)
+        run = AgentRun(
+            run_code="run_friction",
+            ticket_id=ticket.id,
+            workspace_id=ticket.workspace_id,
+            agent_id="static_qa",
+            skill_name="",
+            stage_key="testing",
+        )
+        executor = CliAgentExecutor(session)
+        stage_def = executor._resolve_stage_def(ticket, run)
+        assert stage_def is not None
+        with mock.patch.dict(os.environ, {"LOREGARDEN_CLI_ADAPTER": adapter}):
+            prompt = executor._build_prompt(
+                ticket,
+                run,
+                {"role_file": "agents/9_static_qa/static_qa_v1.md", "adapter": adapter},
+                resolve_agent_context_dir(workspace),
+                workspace,
+                stage_def,
+                assembly_source=MemoryBriefingAssembly.DISPATCH,
+            )
+    section = prompt.split("## Friction", 1)[1].split("\n## ", 1)[0]
+    assert "keeps forcing a person to step in" in section
+    assert call in section
 
 
 def test_stage_report_contract_doc_excludes_v1_sections():

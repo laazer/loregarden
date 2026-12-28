@@ -64,6 +64,10 @@ for. Answering for them is your job. For **each** criterion, by its exact text:
   named unmet move to their own ticket and this one goes on without them, so
   name every one that is unmet and nothing that is not.
 
+If your prompt has a "the scope was amended" section, settle only the criteria
+it lists. The others are still settled, and the check before the gate reruns
+their tests.
+
 If your prompt opens with a list of criteria "not answered for", the check
 before the gate sent the ticket back to you: settle those, or refute naming
 them. Delegating a criterion to another ticket is the spec stage's call, not

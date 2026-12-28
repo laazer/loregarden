@@ -44,7 +44,7 @@ function entry(overrides: Partial<BranchTriageEntry> = {}): BranchTriageEntry {
     dirty: false,
     upstream: "origin/feature/x",
     diff_options: [],
-    worktrees: [{ path: "/repo", label: "repo", dirty: false, is_primary: true }],
+    worktrees: [{ path: "/repo", label: "repo", dirty: false, is_primary: true, unresolved_reason: "", parked_at: "" }],
     linked_tickets: [],
     last_commit: { date: "", message: "" },
     issues: [],

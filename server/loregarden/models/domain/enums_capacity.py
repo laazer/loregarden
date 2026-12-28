@@ -16,7 +16,7 @@ class DockerFootprint(StrEnum):
     """What a docker claim costs, as a named size rather than a bare number.
 
     A closed vocabulary the control plane owns, so it is an enum: a caller says
-    ``stack`` and the pricing table in ``services.docker_capacity`` turns that
+    ``stack`` and the pricing table in ``services.capacity.docker_capacity`` turns that
     into cpus and memory. ``CUSTOM`` is the escape hatch for a caller that knows
     its own numbers; ``NONE`` is what a workflow stage carries when it never
     touches docker, and is spelled as a member rather than as ``None`` so the
@@ -121,6 +121,11 @@ class DockerLeaseEndReason(StrEnum):
     CONTAINERS_GONE = "containers_gone"
     #: A waiter that stopped polling and was dropped from the line.
     ABANDONED = "abandoned"
+    #: A waiter whose launching command is gone while it kept polling: a
+    #: pre-push hook orphaned by a killed `git push`. Distinct from ABANDONED,
+    #: which is a waiter that went quiet, and from PID_GONE, which is the asker
+    #: itself. This one asked faithfully for a grant nothing would consume.
+    LAUNCHER_GONE = "launcher_gone"
     #: Taken back by an operator through the force-release tool.
     FORCE_RELEASED = "force_released"
     #: Its parent lease ended, and a child cannot outlive the grant it draws on.
@@ -128,6 +133,17 @@ class DockerLeaseEndReason(StrEnum):
     #: The shell could not find or execute the held command (exit 126/127), so
     #: its hold time measures nothing and must not teach the wait estimator.
     COMMAND_NOT_RUN = "command_not_run"
+    #: The held command was killed by the host (a SIGKILL or SIGTERM nobody in
+    #: this process relayed), or failed while the host was out of memory or
+    #: every cpu was busy. Its status says nothing about the code it ran, and
+    #: its hold time measures nothing either; the lease records the exit status
+    #: and the host reading that put it here.
+    CAPACITY_KILLED = "capacity_killed"
+    #: Work running INSIDE the serving process stopped renewing its lease. Its
+    #: `holder_pid` is the server's own, so PID_GONE can never be reached for
+    #: it: the only liveness signal is the renew the work itself performs
+    #: (`services/capacity/capacity_heartbeat.py`).
+    HEARTBEAT_STALE = "heartbeat_stale"
 
 
 class DockerProbeOutcome(StrEnum):

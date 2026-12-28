@@ -1,5 +1,4 @@
 import type { TicketDetail } from "../api/client";
-import { TicketHistory } from "./TicketHistory";
 import { TicketAttention } from "./TicketAttention";
 import { Button } from "./ui/Button";
 import { hasParts } from "../lib/ticketParts";
@@ -16,8 +15,8 @@ interface WorkflowPaneTicketMetaProps {
 
 /**
  * One row under the ticket's title: where it sits and how it is labelled
- * (workspace, type, workflow, tags), then its two quiet controls, adding a
- * sub-item and its history. The parent is the breadcrumb's and the Linked
+ * (workspace, type, workflow, tags), then adding a sub-item. Its history is
+ * on the Timeline tab, beside the stage visits it explains. The parent is the breadcrumb's and the Linked
  * tickets card's, so it is not a third control here. What needs attention
  * follows on its own line.
  */
@@ -64,7 +63,6 @@ export function WorkflowPaneTicketMeta({
               + Sub-item
             </Button>
           ) : null}
-          <TicketHistory ticketId={ticket.id} />
         </span>
       </div>
       <TicketAttention ticket={ticket} hasRunErrors={hasRunErrors} failureShown={failureShown} />

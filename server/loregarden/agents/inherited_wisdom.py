@@ -18,6 +18,7 @@ before anything is persisted, and its telemetry row is written by
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -27,13 +28,16 @@ from typing import Any
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
 from loregarden.models.domain.memory_enums import MemoryRelationType, RelationDirection
+from loregarden.models.domain.symbol_map_claims import ClaimGrounding
+from loregarden.models.domain.symbol_map_enums import GroundingVerdict
 from loregarden.services import term_overlap
 from loregarden.services.checkpoint_logs import ticket_checkpoint_logs
 from loregarden.services.learning_confidence import UNOBSERVED, LearningConfidence, describe
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryStoreReadError,
-)
+from loregarden.services.memory_agent_search import search_scope
+from loregarden.services.memory_claim_scope import foreign_claim_grounding
+from loregarden.services.memory_errors import MemoryStoreReadError
+from loregarden.services.memory_scope import scope_readiness
+from loregarden.services.memory_service import AgentMemoryService
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +85,20 @@ _READY_STORES = (MemoryStoreKind.CHECKPOINTS, MemoryStoreKind.VAULT, MemoryStore
 #: Confidence for a set of graph node ids (178). Supplied by the caller, which
 #: owns the database session this module deliberately never imports.
 ConfidenceLookup = Callable[[Sequence[str]], Mapping[str, LearningConfidence]]
+#: Grounding verdicts for `(claim_id, anchors_json)` pairs (368). Supplied by
+#: the caller for the same reason confidence is: the verdict needs the control
+#: plane's session and this module never opens one.
+GroundingLookup = Callable[[Sequence[tuple[str, str]]], Mapping[str, "ClaimGrounding"]]
+
+#: The verdicts that demote a claim: the code it describes has moved on, so it
+#: sorts after a superseded one. MOVED does not reorder — the claim is still
+#: true of the same code, which merely lives somewhere else now.
+_DEMOTING = frozenset({GroundingVerdict.CHANGED, GroundingVerdict.MISSING})
+#: The verdicts that render NOTHING. With 0 anchored claims live, an
+#: unconditional label would add the same string to all five lines of every
+#: prompt in the system and train every reader to skip the suffix that already
+#: carries supersession.
+_SILENT = frozenset({GroundingVerdict.GROUNDED, GroundingVerdict.UNVERIFIABLE})
 
 #: Durable recall consults GRAPH only (Cutover R5/R8). Checkpoints still read
 #: the vault separately; VAULT is not a durable-memory recall store.
@@ -121,6 +139,10 @@ class InheritedWisdom:
     #: True when a confidence lookup was supplied and failed, so the learnings
     #: went out unranked and unannotated rather than silently looking unrated.
     confidence_unavailable: bool = False
+    #: True when a grounding lookup was supplied and failed (368). The briefing
+    #: then reads exactly as it does today — never shorter, never with a
+    #: guessed verdict — and says here that no verdict was available.
+    grounding_unavailable: bool = False
 
     @classmethod
     def not_attempted(cls) -> InheritedWisdom:
@@ -142,14 +164,21 @@ class _Lookup:
 
 
 def _checkpoint_entries(
-    memory: AgentMemoryService, ticket: Ticket, workspace_slug: str
+    memory: AgentMemoryService, ticket: Ticket, workspace_slugs: list[str]
 ) -> list[str]:
-    """Most recent checkpoint entries for this ticket, newest run first."""
+    """Most recent checkpoint entries for this ticket, newest run first.
+
+    Single-workspace by `memory_authority`, which is why this takes the scope
+    and reads only its first slug: checkpoints are a VAULT kind, and a sibling
+    workspace's per-run assumption log is not the durable shared knowledge the
+    graph fan-out carries. Widening it would also scan every sibling's notes
+    off synced storage on every prompt build.
+    """
     store = memory.obsidian
     if not store:
         return []
     entries: list[str] = []
-    for log in ticket_checkpoint_logs(store, ticket, workspace_slug):
+    for log in ticket_checkpoint_logs(store, ticket, workspace_slugs[0]):
         entries.extend(log.entries)
         if len(entries) >= _MAX_CHECKPOINTS:
             break
@@ -167,32 +196,73 @@ def _recall_query(ticket: Ticket) -> str:
 
 
 def _memory_hits(
-    memory: AgentMemoryService, ticket: Ticket, workspace_slug: str
+    memory: AgentMemoryService, ticket: Ticket, workspace_slugs: list[str]
 ) -> list[dict[str, Any]]:
-    """Graph learnings and memory notes whose text overlaps this ticket, best first."""
+    """Graph learnings and memory notes whose text overlaps this ticket, best first.
+
+    `_MAX_MEMORY_HITS` is the budget for the WHOLE scope, not per slug: the
+    cap applies to the merged, ranked set inside `recall_related`, so the
+    order of the slug list never decides which lessons an agent reads.
+    """
     query = _recall_query(ticket)
     if not query:
         return []
-    found = memory.recall_related(query, workspace_slug=workspace_slug, limit=_MAX_MEMORY_HITS)
+    found = memory.recall_related(query, workspace_slugs=workspace_slugs, limit=_MAX_MEMORY_HITS)
     return [row for row in found if str(row.get("title") or "").strip()][:_MAX_MEMORY_HITS]
 
 
 def rank_learnings(
-    rows: list[dict[str, Any]], confidence: Mapping[str, LearningConfidence]
+    rows: list[dict[str, Any]],
+    confidence: Mapping[str, LearningConfidence],
+    grounding: Mapping[str, ClaimGrounding] | None = None,
 ) -> list[dict[str, Any]]:
     """Order recalled learnings by the lower bound of their confidence (178).
 
-    Superseded learnings go last. Stable, so learnings with equal bounds — every unobserved one — keep their
+    Demoted learnings go last, then superseded ones. Demotion is CHANGED or
+    MISSING (368): `superseded` is a human-visible history, while a CHANGED
+    verdict is the machine saying the code moved on, which is the weaker claim
+    of the two. Demotion is a sort key and never a filter — a claim the code
+    has moved on from is still history the agent should see, which is the
+    soft-invalidation contract of ticket 182.
+
+    Stable, so learnings with equal bounds — every unobserved one — keep their
     relevance order. The lower bound rather than the mean is what makes this
     sample-size aware: one lucky clean pass does not outrank a long record.
     """
+    verdicts = grounding or {}
     return sorted(
         rows,
         key=lambda row: (
+            _verdict_of(verdicts.get(row["id"])) in _DEMOTING,
             bool(row.get("superseded_by")),
             -confidence.get(row["id"], UNOBSERVED).lower_bound,
         ),
     )
+
+
+def _verdict_of(claim: ClaimGrounding | None) -> GroundingVerdict | None:
+    return claim.verdict if claim is not None else None
+
+
+def _grounding_note(claim: ClaimGrounding | None) -> str:
+    """The one phrase a demoted or moved claim adds to the line's note suffix.
+
+    GROUNDED and UNVERIFIABLE render nothing at all. The others name the
+    ANCHOR that was demoted, not a healthy sibling of it: a verdict word
+    pointing at the wrong symbol is worse than none, and UX S1's floor is that
+    the next step is a file to open rather than a search.
+    """
+    verdict = _verdict_of(claim)
+    if verdict is None or verdict in _SILENT:
+        return ""
+    # `checks` is empty only for a caller this module does not produce; a
+    # renderer reaching for `checks[0]` would turn that into an IndexError
+    # inside every prompt this system assembles.
+    named = next((check for check in claim.checks if check.verdict is verdict), None)
+    if named is None:
+        return ""
+    label = f"{verdict.value.upper()} {named.qualified_name}"
+    return f"{label} -> {named.location}" if named.location else label
 
 
 def rank_related(
@@ -216,16 +286,44 @@ def rank_related(
     )
 
 
-def _learning_line(row: dict[str, Any], confidence: LearningConfidence | None) -> str:
+def _learning_line(
+    row: dict[str, Any],
+    confidence: LearningConfidence | None,
+    grounding: ClaimGrounding | None = None,
+    own_workspace_slug: str = "",
+) -> str:
+    """One recalled claim, and the notes that qualify it.
+
+    The note suffix reads the workspace label, then supersession, then
+    grounding, then confidence — same slot, same grammar, stable order, which
+    is what keeps a reader able to skim it.
+
+    The label comes FIRST because it scopes everything after it: the title,
+    the summary and the successor's title are all claims about another
+    repository, and a reader who meets the scope after the claim has already
+    read the claim as their own. It is added UNCONDITIONALLY rather than only
+    when other notes exist: on the common foreign row confidence is absent and
+    the UNVERIFIABLE grounding verdict renders nothing (`_SILENT`), so a label
+    appended to a non-empty list vanishes on exactly the row that needs it.
+    A row from the reader's own workspace carries no label — six identical
+    words on every line of every single-workspace prompt would train the
+    reader to skip the slot.
+    """
     title = str(row.get("title") or "").strip()
     summary = " ".join(str(row.get("body") or "").split())[:240]
     line = f"- **{title}** — {summary}" if summary else f"- **{title}**"
     notes = [describe(confidence)] if confidence is not None else []
+    verdict = _grounding_note(grounding)
+    if verdict:
+        notes.insert(0, verdict)
     successors = row.get("superseded_by") or []
     if successors:
         # History, not an error: the agent should know it is no longer current
         # and what replaced it, rather than acting on it as settled.
         notes.insert(0, "superseded by " + "; ".join(s["title"] for s in successors))
+    home = str(row.get("workspace_slug") or "")
+    if home and home != own_workspace_slug:
+        notes.insert(0, f"from workspace {home}")
     return f"{line} _({'; '.join(notes)})_" if notes else line
 
 
@@ -260,11 +358,36 @@ def _related_lines(
     return lines
 
 
+def _related_digest(
+    memory: AgentMemoryService, hits: list[dict[str, Any]], _scope: list[str]
+) -> list[dict[str, Any]]:
+    """The 1-hop digest rows for these hits, read in each hit's OWN graph.
+
+    `related_digest_rows` keeps its single-slug signature and the caller loops
+    it, because cross-workspace `memory_relations` edges do not exist: an edge
+    lives in the same graph file as the node it hangs off. One call with
+    merged ids against one graph therefore renders no digest at all under a
+    foreign learning, which reads exactly like "this lesson stands alone".
+
+    Only graphs the hits already came out of are opened, so this creates no
+    file either. The digest lines carry no workspace label of their own — the
+    parent learning's covers them, and repeating it per line would spend
+    `MAX_RELATED_CHARS` on repetition.
+    """
+    rows: list[dict[str, Any]] = []
+    by_slug: dict[str, list[str]] = {}
+    for hit in hits:
+        by_slug.setdefault(str(hit.get("workspace_slug") or ""), []).append(hit["id"])
+    for slug, node_ids in by_slug.items():
+        rows += memory.related_digest_rows(node_ids, workspace_slug=slug)
+    return rows
+
+
 def _safely(
     fetch,
     store: AgentMemoryService,
     ticket: Ticket,
-    workspace_slug: str,
+    workspace_slugs: list[str],
     *,
     label: str,
     default_store: MemoryStoreKind,
@@ -278,7 +401,7 @@ def _safely(
     was reading.
     """
     try:
-        return _Lookup(entries=fetch(store, ticket, workspace_slug))
+        return _Lookup(entries=fetch(store, ticket, workspace_slugs))
     except MemoryStoreReadError as exc:
         logger.warning(
             "Inherited wisdom: %s unavailable for ticket %s", label, ticket.id, exc_info=True
@@ -297,20 +420,38 @@ def _elapsed_ms(started: float) -> int:
 
 def build_inherited_wisdom(
     ticket: Ticket,
-    workspace_slug: str,
+    workspace_slugs: list[str],
     *,
     memory: AgentMemoryService | None = None,
     max_chars: int = MAX_WISDOM_CHARS,
     confidence_lookup: ConfidenceLookup | None = None,
+    grounding_lookup: GroundingLookup | None = None,
 ) -> InheritedWisdom:
     """Checkpoints and learnings this ticket already carries, plus how it went.
 
-    Never raises. The vault is optional and lives on synced network storage, so
-    an unconfigured, stalled, or unreadable store must degrade to a prompt
-    without this section rather than failing the run — but the returned record
-    says which of those three happened.
+    `workspace_slugs` is the SCOPE the GRAPH leg reads, the CHECKOUT's own
+    workspace first (lg-carry-product-3288). The caller derives it from the
+    run's ticket; a stage agent reading its own prompt never calls a tool, so
+    this is the only way an initiative's shared lessons reach it. The vault
+    leg and `ticket_checkpoint_logs` stay single-workspace: `memory_authority`
+    settles that the vault carries only `blog_post | checkpoint`, which is not
+    the durable shared knowledge the fan-out is about, and widening it would
+    scan every sibling's notes off synced storage on every prompt build.
+
+    Never raises ON A STORE FAILURE. The vault is optional and lives on synced
+    network storage, so an unconfigured, stalled, or unreadable store must
+    degrade to a prompt without this section rather than failing the run — but
+    the returned record says which of those three happened. An EMPTY scope is
+    not a store failure, it is a caller bug, and degrading quietly there reads
+    the shared multi-tenant base graph file — every tenant's rows at once, in
+    one agent's prompt. It is refused, at the boundary, before any store is
+    touched.
     """
     started = perf_counter()
+    # Before the service is even built: a scope this wrong cannot be degraded
+    # into, and the refusal must not depend on whether memory is configured.
+    scope = search_scope(workspace_slugs)
+    own = scope[0]
     try:
         store = memory or AgentMemoryService.from_settings()
     except Exception as exc:  # noqa: BLE001 - optional infrastructure, never fatal
@@ -326,8 +467,13 @@ def build_inherited_wisdom(
         )
 
     # Sampled BEFORE the lookups: `_memory_hits` constructs the graph store,
-    # which creates the very file readiness is asking about.
-    states = dict(store.store_readiness(workspace_slug=workspace_slug))
+    # which creates the very file readiness is asking about. Per slug, because
+    # a single sample reused across the scope both mis-reports a sibling and
+    # lets the fan-out mkdir a `memory.db` in every workspace that has none;
+    # `recall_related` samples again for the slug it is about to open, which is
+    # the sample that gates it. The vault legs do not vary by slug, so the
+    # union reports them as the caller's own workspace alone does.
+    states = scope_readiness(store.store_readiness(workspace_slug=slug) for slug in scope)
     query_had_terms = bool(term_overlap.terms(_recall_query(ticket)))
     if not query_had_terms:
         # `recall_related` returns before touching either store, so a store that
@@ -343,7 +489,7 @@ def build_inherited_wisdom(
         _checkpoint_entries,
         store,
         ticket,
-        workspace_slug,
+        scope,
         label="checkpoints",
         default_store=MemoryStoreKind.CHECKPOINTS,
     )
@@ -351,7 +497,7 @@ def build_inherited_wisdom(
         _memory_hits,
         store,
         ticket,
-        workspace_slug,
+        scope,
         label="learnings",
         default_store=MemoryStoreKind.GRAPH,
     )
@@ -359,10 +505,10 @@ def build_inherited_wisdom(
     anchors = [row["id"] for row in hits.entries]
     related = (
         _safely(
-            lambda m, _t, slug: m.related_digest_rows(anchors, workspace_slug=slug),
+            lambda m, _t, scope_: _related_digest(m, hits.entries, scope_),
             store,
             ticket,
-            workspace_slug,
+            scope,
             label="related learnings",
             default_store=MemoryStoreKind.GRAPH,
         )
@@ -380,11 +526,17 @@ def build_inherited_wisdom(
     confidence, confidence_unavailable = _confidences(
         confidence_lookup, [*anchors, *(row["node_id"] for row in related.entries)], ticket
     )
-    ranked = rank_learnings(hits.entries, confidence)
+    grounding, grounding_unavailable = _groundings(grounding_lookup, hits.entries, ticket, own)
+    ranked = rank_learnings(hits.entries, confidence, grounding)
     digest = _related_lines([row["id"] for row in ranked], related.entries, confidence)
     annotate = confidence_lookup is not None and not confidence_unavailable
     learning_lines = [
-        _learning_line(row, confidence.get(row["id"], UNOBSERVED) if annotate else None)
+        _learning_line(
+            row,
+            confidence.get(row["id"], UNOBSERVED) if annotate else None,
+            grounding.get(row["id"]),
+            own,
+        )
         for row in ranked
     ]
     learning_blocks = [
@@ -413,6 +565,7 @@ def build_inherited_wisdom(
         learning_node_ids=tuple(surfaced),
         related_injected=sum(len(digest.get(node_id, [])) for node_id in surfaced),
         confidence_unavailable=confidence_unavailable,
+        grounding_unavailable=grounding_unavailable,
     )
 
 
@@ -434,6 +587,85 @@ def _confidences(
             "Inherited wisdom: confidence unavailable for ticket %s", ticket.id, exc_info=True
         )
         return {}, True
+
+
+def _groundings(
+    lookup: GroundingLookup | None,
+    hits: list[dict[str, Any]],
+    ticket: Ticket,
+    own_workspace_slug: str,
+) -> tuple[Mapping[str, ClaimGrounding], bool]:
+    """Verdicts for these recalled claims, and whether the lookup failed.
+
+    A never-raising guard mirroring `_confidences`: one warning, a flag on the
+    result, and every line exactly as it reads today. It never shortens the
+    briefing, never drops a claim and never substitutes a guessed verdict.
+
+    The failure it guards is not only a raise. A callable injected across a
+    seam returns nonsense at least as often — a partial refactor, a stub, an
+    adapter that forgot to return — and the first of those would otherwise
+    assemble no prompt at all on the path that assembles every non-verify
+    prompt in the system.
+
+    `grounding_lookup=None` is NOT a failure: it is every caller not yet
+    wired, and a flag that is never False carries no information.
+
+    **Hits are partitioned by the workspace they came out of, against the
+    workspace of this CHECKOUT.** The lookup bound at `executors/cli.py`
+    resolves every anchor against one checkout's symbol-map partition and
+    receives `(claim_id, anchors_json)` with no provenance at all, so the
+    partition cannot live inside it and cannot live in the `partial` either —
+    it goes here, the only place that knows where a hit came from. Handed a
+    foreign anchor, that lookup answers `MISSING`: the worst-severity verdict
+    there is, asserting a deletion nobody observed about code that simply
+    lives in another repository, and one that demotes the row as well. So a
+    hit from outside this checkout's workspace is UNVERIFIABLE with a reason
+    naming the workspace the claim belongs to, in the one spelling
+    `memory_claim_scope` holds for both recall paths, and a hit from this
+    checkout's own workspace is graded exactly as it was.
+
+    An UNANCHORED claim still gets NO ENTRY, foreign or not: "no entry" is
+    reserved for a claim that was never anchored, and a blanket UNVERIFIABLE
+    for every foreign row erases that distinction.
+    """
+    if lookup is None or not hits:
+        return {}, False
+    # Only an ANCHORED foreign row is partitioned out. An unanchored one is
+    # handed over exactly as it was and gets no entry from the lookup, which
+    # is the distinction the briefing must not lose.
+    foreign = {
+        row["id"]: str(row.get("workspace_slug") or "")
+        for row in hits
+        if _anchors_json(row) and str(row.get("workspace_slug") or "") != own_workspace_slug
+    }
+    unverifiable = {node_id: foreign_claim_grounding(slug) for node_id, slug in foreign.items()}
+    gradable = [(row["id"], _anchors_json(row)) for row in hits if row["id"] not in foreign]
+    if not gradable:
+        return unverifiable, False
+    try:
+        verdicts = dict(lookup(gradable).items())
+        # Read the two attributes the renderer needs while still INSIDE the
+        # guard. A Mapping of the wrong values would otherwise sail through
+        # here and raise in `_learning_line`, where nothing catches it.
+        for claim in verdicts.values():
+            _ = (claim.verdict, claim.checks)
+        return {**unverifiable, **verdicts}, False
+    except Exception:  # noqa: BLE001 - optional signal; reported on the result and logged
+        logger.warning(
+            "Inherited wisdom: grounding unavailable for ticket %s", ticket.id, exc_info=True
+        )
+        return {}, True
+
+
+def _anchors_json(row: dict[str, Any]) -> str:
+    """The claim's stored anchors, as the column spells them.
+
+    Re-encoded rather than carried through as objects: the lookup's contract
+    is `(claim_id, anchors_json)`, which is what the write path stored and what
+    `claim_verdicts` decodes. An unanchored claim sends "", and gets no entry.
+    """
+    anchors = row.get("anchors")
+    return json.dumps(anchors) if anchors else ""
 
 
 def _bullet(entry: str) -> str:

@@ -97,9 +97,20 @@ def test_a_slow_refusal_is_reported_as_the_refusal_it_was(
 
 
 def test_a_quiet_save_stays_out_of_the_log(client: TestClient, caplog: pytest.LogCaptureFixture):
+    """Under the threshold is silent — the threshold, not this machine's clock.
+
+    Left to the real 1.0s, this asserted that a save on the runner was fast:
+    under a contended `-n auto` shard the same PATCH took 2.68s waiting on
+    SQLite's write lock and logged, failing CI on work that had nothing to do
+    with view saves. The threshold is raised instead, the mirror of the slow
+    tests above patching it to zero.
+    """
     view_id = _canvas(client)
 
-    with caplog.at_level(logging.DEBUG):
+    with (
+        mock.patch.object(view_save_timing, "SLOW_SAVE_SECONDS", 3600.0),
+        caplog.at_level(logging.DEBUG),
+    ):
         res = client.patch(f"{VIEWS}/{view_id}", json={"title": "Renamed"})
 
     assert res.status_code == 200, res.text

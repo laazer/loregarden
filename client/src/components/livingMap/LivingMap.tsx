@@ -3,22 +3,25 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent }
 
 import { livingMapApi, type MapItem, type MapScope } from "../../api/livingMapApi";
 import {
-  LENSES,
   MAP_ROW_PX,
+  cardMark,
   chipTopicId,
   foldRuns,
   inLens,
   itemMark,
   lensCounts,
+  lensesFor,
   tendrilPath,
   type MapLens,
 } from "../../lib/livingMap";
 import { formatRelativeAge } from "../../lib/timestamps";
+import { primitiveKindLabel } from "../chat/primitiveHistory";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { VineNode } from "../vine/VineNode";
+import { CardMarkIcon } from "./CardMarkIcon";
 
 import "./LivingMap.css";
 
@@ -28,7 +31,7 @@ const FILTER_THRESHOLD = 50;
 const GUTTER_PX = 14;
 
 const EMPTY_TEXT: Record<MapScope, string> = {
-  chat: "Nothing on this map yet. Plans, questions and the tickets this chat talks about appear here as they happen.",
+  chat: "Nothing on this map yet. Plans, questions and topics, and the tickets, boards and diffs Baxter sends, appear here as they happen. Open the gallery to see every kind of card.",
   ticket:
     "Nothing on this map yet. Questions, sign-offs, agent runs and the assumptions they record appear here as the ticket runs.",
 };
@@ -40,6 +43,7 @@ const KIND_LABEL: Record<MapItem["kind"], string> = {
   wait: "Waiting on you",
   assumption: "Assumption",
   change: "Run",
+  card: "Card",
 };
 
 const STATE_LABEL: Record<MapItem["state"], string> = {
@@ -60,7 +64,16 @@ const STATE_LABEL: Record<MapItem["state"], string> = {
  * hides what does not answer its question; focusing a topic dims the rest and
  * draws its tendril, and moves nothing.
  */
-export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: string }) {
+export function LivingMap({
+  scope,
+  scopeRef,
+  onShowInThread,
+}: {
+  scope: MapScope;
+  scopeRef: string;
+  /** Scrolls the thread to the message an item came from; only a chat's map has one. */
+  onShowInThread?: (messageId: string) => void;
+}) {
   const map = useQuery({
     queryKey: ["living-map", scope, scopeRef],
     queryFn: () => livingMapApi.refresh(scope, scopeRef),
@@ -76,18 +89,26 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
 
   const items = useMemo(() => map.data?.items ?? [], [map.data]);
   const counts = useMemo(() => lensCounts(items), [items]);
+  const lenses = lensesFor(scope);
   const topics = useMemo(() => new Map(items.filter((i) => i.kind === "topic").map((i) => [i.id, i])), [items]);
   const needle = filter.trim().toLowerCase();
   const shown = items.filter((item) => inLens(item, lens) && (!needle || item.title.toLowerCase().includes(needle)));
   const rows = foldRuns(shown);
   const selectedIndex = rows.findIndex((row) => row.item.id === selectedId);
   const selected = selectedIndex >= 0 ? rows[selectedIndex] : null;
+  const threadMessageId = selected?.item.message_id ?? null;
   const rowButtons = useRef(new Map<string, HTMLButtonElement>());
   // The details sit over the rows below their row; near the tip they would hang
   // past the vine, so the vine grows to hold them.
   const [detailHeight, setDetailHeight] = useState(0);
   const detailRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => setDetailHeight(detailRef.current?.offsetHeight ?? 0), [selectedId, map.data]);
+  // In a capped map the details can open below the fold; bring them into view.
+  // A block body: Chrome's scrollIntoView returns a promise, which React would
+  // take for this effect's cleanup and throw on at unmount.
+  useLayoutEffect(() => {
+    detailRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedId]);
   const vineHeight = Math.max(
     rows.length * MAP_ROW_PX,
     selected ? (selectedIndex + 1) * MAP_ROW_PX + detailHeight : 0,
@@ -98,8 +119,8 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
     return (
       <div className="living-map-failed" role="alert">
         <p>{describeError(map.error, "Couldn't load this map")}</p>
-        <Button variant="secondary" compact onClick={() => void map.refetch()}>
-          Try again
+        <Button variant="secondary" compact disabled={map.isFetching} onClick={() => void map.refetch()}>
+          {map.isFetching ? "Trying…" : "Try again"}
         </Button>
       </div>
     );
@@ -130,8 +151,8 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
               <span id={lensGroupId} className="living-map-sr">
                 Show
               </span>
-              {/* ux-ok: LENSES is a fixed list of five, never fetched. */}
-              {LENSES.map((option) => (
+              {/* ux-ok: the lenses are a fixed list of at most six, never fetched. */}
+              {lenses.map((option) => (
                 <Button
                   key={option.key}
                   variant="plain"
@@ -158,7 +179,7 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
 
           {rows.length === 0 ? (
             <p className="living-map-empty">
-              {needle ? `Nothing here matches “${filter}”.` : `Nothing here: ${LENSES.find((l) => l.key === lens)?.question.toLowerCase()}.`}
+              {needle ? `Nothing here matches “${filter}”.` : `Nothing here: ${lenses.find((l) => l.key === lens)?.question.toLowerCase()}.`}
             </p>
           ) : (
             <div className="living-map-vine" style={{ height: vineHeight }}>
@@ -171,6 +192,8 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
                   const topic = chip ? topics.get(chip) : undefined;
                   const dim = topicId !== null && item.id !== topicId && item.topic_id !== topicId;
                   const open = item.id === selectedId;
+                  const card = cardMark(item);
+                  const sent = item.card_keys.length;
                   return (
                     <li
                       key={item.id}
@@ -194,27 +217,30 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
                         }}
                       >
                         <span className="living-map-sr">
-                          {`${KIND_LABEL[item.kind]}, ${STATE_LABEL[item.state]}${members.length > 1 ? `, ${members.length} times` : ""}: `}
+                          {`${KIND_LABEL[item.kind]}, ${STATE_LABEL[item.state]}${members.length > 1 ? `, ${members.length} times` : ""}${card ? `, sent as ${cardLabel(item, sent)}` : ""}: `}
                         </span>
+                        {card ? <CardMarkIcon mark={card} /> : null}
                         {item.title}
                       </Button>
-                      {members.length > 1 ? (
-                        <span className="living-map-times" aria-hidden>
-                          ×{members.length}
-                        </span>
-                      ) : null}
-                      {topic ? (
-                        <Button
-                          variant="plain"
-                          className={`living-map-topic${topic.id === topicId ? " is-on" : ""}`}
-                          aria-pressed={topic.id === topicId}
-                          title={`Show what hangs off ${topic.title}`}
-                          onClick={() => setTopicId(topic.id === topicId ? null : topic.id)}
-                        >
-                          {topic.title}
-                        </Button>
-                      ) : null}
-                      <span className="living-map-age">{formatRelativeAge(members.at(-1)?.happened_at ?? item.happened_at)}</span>
+                      <div className="living-map-meta">
+                        {members.length > 1 ? (
+                          <span className="living-map-times" aria-hidden>
+                            ×{members.length}
+                          </span>
+                        ) : null}
+                        {topic ? (
+                          <Button
+                            variant="plain"
+                            className={`living-map-topic${topic.id === topicId ? " is-on" : ""}`}
+                            aria-pressed={topic.id === topicId}
+                            title={`Show what hangs off ${topic.title}`}
+                            onClick={() => setTopicId(topic.id === topicId ? null : topic.id)}
+                          >
+                            {topic.title}
+                          </Button>
+                        ) : null}
+                        <span className="living-map-age">{formatRelativeAge(members.at(-1)?.happened_at ?? item.happened_at)}</span>
+                      </div>
                     </li>
                   );
                 })}
@@ -241,11 +267,13 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
                   aria-label={`Details: ${selected.item.title}`}
                   style={{ top: (selectedIndex + 1) * MAP_ROW_PX }}
                 >
+                  <p className="living-map-detail-title">{selected.item.title}</p>
                   <dl>
                     <dt>What</dt>
                     <dd>
                       {KIND_LABEL[selected.item.kind]} · {STATE_LABEL[selected.item.state]}
                       {selected.members.length > 1 ? ` · ${selected.members.length} times` : ""}
+                      {cardMark(selected.item) ? ` · sent as ${cardLabel(selected.item, selected.item.card_keys.length)}` : ""}
                     </dd>
                     <dt>When</dt>
                     <dd>
@@ -270,16 +298,23 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
                       {selected.item.detail}
                     </div>
                   ) : null}
-                  <Button
-                    variant="plain"
-                    className="living-map-detail-close"
-                    onClick={() => {
-                      rowButtons.current.get(selected.item.id)?.focus();
-                      setSelectedId(null);
-                    }}
-                  >
-                    Close
-                  </Button>
+                  <div className="living-map-detail-actions">
+                    {onShowInThread && threadMessageId ? (
+                      <Button variant="secondary" compact onClick={() => onShowInThread(threadMessageId)}>
+                        {selected.item.state === "waiting" ? "Answer in thread" : "Show in thread"}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="plain"
+                      className="living-map-detail-close"
+                      onClick={() => {
+                        rowButtons.current.get(selected.item.id)?.focus();
+                        setSelectedId(null);
+                      }}
+                    >
+                      Close
+                    </Button>
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -297,4 +332,10 @@ export function LivingMap({ scope, scopeRef }: { scope: MapScope; scopeRef: stri
       ) : null}
     </section>
   );
+}
+
+/** "a Board", or "a Ticket, 3 times": the card a row carries, as a reader hears it. */
+function cardLabel(item: MapItem, sent: number): string {
+  const kind = primitiveKindLabel(item.card_kind ?? "card");
+  return sent > 1 ? `${kind}, ${sent} times` : kind;
 }

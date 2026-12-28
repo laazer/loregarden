@@ -37,17 +37,22 @@ from loregarden.models.domain import (
     Ticket,
     TicketDependency,
 )
+from loregarden.models.domain.wait_tables import TicketWait
 from loregarden.services.dependency_readiness import (
     UnmetPrerequisite,
     UnmetReason,
     unmet_prerequisites_for_start,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.pull_request_ref import names_pull_request
+from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
     TicketDependencyService,
     resolve_prerequisites,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_state_service import start_work
+from loregarden.services.tickets.ticket_waits import awaited_pull_request
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -68,11 +73,38 @@ class DependencyHold(ValueError):
         self.unmet = list(unmet)
 
 
+class PullRequestHold(DependencyHold):
+    """A dispatch refused because the ticket is parked on a pull request elsewhere.
+
+    A `DependencyHold`, so every dispatch path that already waits for one waits
+    for this too: a drive whose stage just parked the ticket stops at the next
+    boundary rather than running the stage straight back into the same wait.
+    Not recorded per refusal: the park is on the history, and the wait is on the
+    Waiting page.
+    """
+
+    def __init__(self, ticket: Ticket, wait: TicketWait) -> None:
+        ValueError.__init__(
+            self,
+            f"Held {ticket.external_id}: it waits for {wait.waits_for_pr} to merge. It starts "
+            "when that does; wake it from the Schedule page to go on without it.",
+        )
+        self.ticket = ticket
+        self.unmet = []
+
+
 def describe_unmet(entry: UnmetPrerequisite) -> str:
     """ "lg-x-12 (in progress)" or "lg-x-12 (done, not landed on integration/lg-x-3)"."""
     if entry.reason is UnmetReason.NOT_LANDED:
         where = f" on {entry.target}" if entry.target else ""
         return f"{entry.ticket.external_id} (done, not landed{where})"
+    if entry.reason is UnmetReason.NOT_ON_BASE:
+        # Its own clause, not the "(done)" fallthrough: "held because it is
+        # done" is wrong on the history rail and in the `override_prerequisites`
+        # decision record. Landed is not published, and the two holds have
+        # different remedies, so this does not share the branch above.
+        where = f" to {entry.target}" if entry.target else ""
+        return f"{entry.ticket.external_id} (landed, not published{where})"
     return f"{entry.ticket.external_id} ({entry.ticket.state.value.replace('_', ' ')})"
 
 
@@ -198,10 +230,17 @@ def link_reported_prerequisites(session: Session, ticket: Ticket, refs: Sequence
     could not be linked, one line each; empty when every ref was linked."""
     problems: list[str] = []
     dependencies = TicketDependencyService(session)
+    # One graph for the call, folded per accepted edge, so two refs that close a
+    # loop only between them are still refused (lg-carry-product-3348 C11).
+    waits = LazyWaitGraph(session)
     for ref in refs:
+        if names_pull_request(ref):
+            continue  # not a ticket to link: `pull_request_park` parks on it
         try:
             (prerequisite,) = resolve_prerequisites(session, [ref])
-            dependencies.add_dependency(ticket.id, prerequisite.id, created_by="agent")
+            dependencies.add_dependency(
+                ticket.id, prerequisite.id, created_by="agent", graph=waits.graph()
+            )
         except ValueError as exc:
             problems.append(f"{ref}: {exc}")
     return problems
@@ -213,6 +252,13 @@ def refuse_held_dispatch(session: Session, ticket: Ticket, *, stage_key: str) ->
     The hold is recorded before the raise and committed, so the rollback a
     caller does on the way out cannot take the record with it.
     """
+    wait = awaited_pull_request(session, ticket)
+    if wait is not None:
+        raise PullRequestHold(ticket, wait)
+    _refuse_unmet(session, ticket, stage_key=stage_key)
+
+
+def _refuse_unmet(session: Session, ticket: Ticket, *, stage_key: str) -> None:
     unmet = holding_prerequisites(session, ticket)
     if not unmet:
         return
@@ -251,13 +297,24 @@ def admit_named_start(
     stage_key: str,
     ignore_prerequisites: bool,
     actor: str,
+    by_person: bool = False,
 ) -> None:
     """A start someone asked for by name: held like any other, unless they said
-    to start it anyway, which is recorded."""
+    to start it anyway, which is recorded.
+
+    ``by_person`` says a person pressed it. That answers what a parked ticket
+    waited for, whatever the wait (`ticket_state_service.STARTABLE_STATES`), so
+    a pull request does not hold it; its prerequisites still do.
+    """
     if ignore_prerequisites:
         override_prerequisites(session, ticket, stage_key=stage_key, actor=actor)
+    elif by_person:
+        _refuse_unmet(session, ticket, stage_key=stage_key)
+    else:
+        refuse_held_dispatch(session, ticket, stage_key=stage_key)
         return
-    refuse_held_dispatch(session, ticket, stage_key=stage_key)
+    if awaited_pull_request(session, ticket) is not None:
+        start_work(session, ticket, actor=actor)
 
 
 def latest_hold_at(session: Session, ticket_id: str) -> datetime | None:

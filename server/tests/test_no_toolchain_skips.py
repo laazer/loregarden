@@ -3,6 +3,12 @@
 A fresh worktree without `client/node_modules` reported "201 passed, 54
 skipped", and a skip nobody reads is a pass. `tests/toolchain.py` fails with the
 command that fixes it; this keeps new skips on the same things from coming back.
+
+This is **not** the suite's total skip count, and must not be read as one: it
+flags only a skip naming the REQUIRED list below, and leaves every
+optional-host-tool skip (tmux, bash, ssh-keygen) alone by design. The total,
+with the could-not-run subset split out, is reported by
+`.github/scripts/suite_timing.py skips`, which CI's Suite time job runs.
 """
 
 from __future__ import annotations
@@ -24,7 +30,14 @@ _SKIPS = {"skip", "skipif", "importorskip"}
 
 
 def toolchain_skips(source: str) -> list[int]:
-    """Lines where a pytest skip mentions a required tool."""
+    """Lines where a pytest skip mentions a required tool.
+
+    A flagged call's text is part of the file's, so a file naming no skip or no
+    required tool is not parsed: parsing every test module was most of a 10s
+    test on CI.
+    """
+    if "skip" not in source or not any(word in source for word in REQUIRED):
+        return []
     tree = parse_source(source)
     lines = []
     for node in ast.walk(tree):

@@ -3,6 +3,7 @@ from pathlib import Path
 from loregarden.config import settings
 from loregarden.db import session as db_session
 from loregarden.services.skill_service import SkillService, seed_builtin_skills
+from loregarden.services.thresholds.interpolate import UnresolvedThreshold, resolve_into
 
 #: How much of a skill reaches an agent. Storage and lookup return full bodies;
 #: prompt rendering is the only place this cap may be applied.
@@ -68,15 +69,24 @@ def list_skills() -> list[str]:
         return SkillService(session).list_skill_slugs()
 
 
-def skill_prompt_block(skill_name: str, body: str) -> list[str]:
+def skill_prompt_block(
+    skill_name: str, body: str, *, unresolved: list[UnresolvedThreshold] | None = None
+) -> list[str]:
     """Render a skill body as prompt lines, capped at ``SKILL_PROMPT_CAP``.
 
     Shared by every caller that puts a skill in front of an agent — stage runs
     and the chat composer's `/` menu alike — so a skill reads the same either
     way, truncation notice included.
+
+    Threshold placeholders resolve BEFORE the cap, and the notice counts the
+    resolved length, because the notice is a measurement of what the agent
+    received. ``SKILL_PROMPT_CAP`` is itself a registered row applied at this
+    site, and resolution does not recurse, so the cap's own value cannot be
+    re-expanded out of the body it is capping.
     """
     if not body:
         return []
+    body = resolve_into(body, unresolved)
     rendered = body[:SKILL_PROMPT_CAP]
     if len(rendered) == len(body):
         return ["", "## Skill", body]

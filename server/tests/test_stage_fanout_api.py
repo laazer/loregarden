@@ -204,3 +204,27 @@ def test_a_group_belonging_to_another_ticket_is_not_found(client, fanout_ticket,
     response = client.get(f"/api/tickets/{other.id}/fanout/{group['id']}")
 
     assert response.status_code == 404
+
+
+def _execute_still_running(self, run, ticket, *, advance_workflow=True, skip_git_branch=False):
+    """An attempt whose agent is still working when the verdict arrives."""
+    return run
+
+
+def test_a_verdict_on_attempts_still_running_is_a_409(client, fanout_ticket):
+    """Launch returns with the attempts in flight, so the review surface can be
+    asked for a verdict before they finish; the server refuses it, not just the
+    disabled buttons."""
+    with patch.object(CliAgentExecutor, "execute", _execute_still_running):
+        group = client.post(
+            f"/api/tickets/{fanout_ticket.id}/fanout",
+            json={"stage_key": "implement", "attempt_count": 2},
+        ).json()
+    base = f"/api/tickets/{fanout_ticket.id}/fanout/{group['id']}"
+
+    promote = client.post(f"{base}/promote/{group['attempts'][0]['id']}")
+    decline = client.post(f"{base}/decline", json={})
+
+    assert promote.status_code == 409
+    assert decline.status_code == 409
+    assert client.get(base).json()["outcome"] == "pending"

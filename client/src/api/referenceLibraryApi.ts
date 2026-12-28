@@ -24,6 +24,18 @@ export interface LibraryRow {
   last_read_at: string | null;
   tickets: number;
   unresolved_refs: number;
+  /** Findings recorded against it, in total. */
+  findings: number;
+  /**
+   * Unknowns raised against it, in total — every status, unlike `open_unknowns`.
+   *
+   * Both are carried: the list column wants the open ones, and the delete
+   * warning wants what the delete destroys. Rendering `open_unknowns` as
+   * "unknowns destroyed" silently undercounts.
+   */
+  unknowns: number;
+  /** Coverage entries recorded against it, in total. */
+  coverage_entries: number;
   open_unknowns: number;
   approval_id: string | null;
   priority: number;
@@ -48,6 +60,16 @@ export interface LibraryRow {
   discovered_by: string | null;
   /** Project areas it serves, as `<workspace>/<slug>` labels. */
   areas: string[];
+  /** Initiatives following it, so its row can unlink one without opening it. */
+  initiatives: LinkedInitiative[];
+}
+
+/** What a completed delete destroyed, for the toast that names it. */
+export interface DeleteSourceResult {
+  passes: number;
+  findings: number;
+  unknowns: number;
+  coverage_entries: number;
 }
 
 export type SurveyTopic =
@@ -278,6 +300,16 @@ export interface UnlinkResult {
   kept: string[];
 }
 
+export interface UnserveResult {
+  source_id: string;
+  /** Workspaces it no longer serves. */
+  detached: string[];
+  /** Its home afterwards: the oldest remaining workspace when the home was unlinked. */
+  home: string;
+  /** Queued passes withdrawn because they read only for an unlinked workspace. */
+  refused_passes: number[];
+}
+
 export interface LibraryDetail {
   source: LibraryRow;
   /** Initiatives following this source: its open tickets are their members. */
@@ -320,6 +352,10 @@ export interface AutoRereviewSettings {
   max_commits_ceiling: number;
   /** Reviewed repositories that are due now; queued one at a time while it is on. */
   due: number;
+  /** At most this many re-reviews start in any 24 hours, most-moved first. */
+  max_per_day: number;
+  /** Re-reviews started in the last 24 hours. */
+  started_last_day: number;
   /** The re-review queued or running now. */
   in_flight: { source_id: string; name: string; ordinal: number; status: string } | null;
   /** Sources a person took out. */
@@ -384,9 +420,24 @@ export const referenceLibraryApi = {
       method: "POST",
       body: "{}",
     }),
+  /** Remove the source and everything the survey recorded against it.
+   *
+   * The tickets its passes wrote, their learnings and the discovery run that
+   * found it are all kept; see `services/reference_survey/delete.py`.
+   */
+  deleteLibrarySource: (sourceId: string) =>
+    request<DeleteSourceResult>(`/api/reference-library/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    }),
   unlinkSourceInitiative: (sourceId: string, initiativeId: string) =>
     request<UnlinkResult>(
       `/api/reference-library/${encodeURIComponent(sourceId)}/initiatives/${encodeURIComponent(initiativeId)}`,
+      { method: "DELETE" },
+    ),
+  /** Stop the source serving a workspace; what it already gave that workspace stays. */
+  unserveSourceWorkspace: (sourceId: string, workspaceSlug: string) =>
+    request<UnserveResult>(
+      `/api/reference-library/${encodeURIComponent(sourceId)}/workspaces/${encodeURIComponent(workspaceSlug)}`,
       { method: "DELETE" },
     ),
 };

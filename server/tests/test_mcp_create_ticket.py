@@ -31,8 +31,8 @@ from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments, tool_names
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.acceptance_criteria import load_criteria
-from loregarden.services.ticket_ids import resolve
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_ids import resolve
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 

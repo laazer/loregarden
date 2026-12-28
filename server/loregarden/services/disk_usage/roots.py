@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import DiskRootOrigin, DiskScanRoot, Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, select
 

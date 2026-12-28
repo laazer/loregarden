@@ -37,8 +37,8 @@ from loregarden.models.domain import (
     ReworkStopReason,
     Ticket,
 )
-from loregarden.services.git_commit_push_service import head_commit_sha
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.git.git_commit_push_service import head_commit_sha
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
 from sqlmodel import Session, select
 
@@ -64,6 +64,10 @@ REWORK_BUDGET_RESET_KIND = ReworkArtifactKind.BUDGET_RESET
 # gate autofix budget (``GatesConfig.autofix_max_agent_attempts``) but for the
 # review/verify rework loop, which previously had no cap at all.
 MAX_REWORK_REROUTES = 3
+
+
+#: `given_by` on a round a person wrote while resolving a gate.
+GIVEN_BY_PERSON = "person"
 
 
 def rework_feedback_artifact_title(target_stage: str) -> str:
@@ -115,8 +119,13 @@ def record_rework_feedback(
     context: str,
     run_id: str | None = None,
     handoff_to: str = "",
+    given_by: str = "",
 ) -> None:
     """Append one round of rework feedback for ``target_stage``.
+
+    ``given_by`` is `GIVEN_BY_PERSON` for a note typed at a gate. The re-run
+    agent reads it like any other round; the budget does not charge it, because
+    the cap bounds agents bouncing work between themselves.
 
     ``handoff_to`` marks the round as a hand-off to a sibling agent of the same
     stage rather than a rejection; `rework_reroute_count` does not charge it to
@@ -143,23 +152,38 @@ def record_rework_feedback(
             content_json=json.dumps(
                 {"from_stage": from_stage, "target_stage": target_stage, "context": context}
                 | ({"handoff_to": handoff_to} if handoff_to else {})
+                | ({"given_by": given_by} if given_by else {})
             ),
         )
     )
     session.commit()
 
 
-def _handoff_to(artifact: Artifact) -> str:
+def _field(artifact: Artifact, key: str) -> str:
+    """``key`` of a rework artifact's content, stripped; "" when absent or unreadable.
+
+    "" also means "nothing recorded", so a corrupt artifact reads as a fresh
+    one (loop detection stops matching it); the warning is what says so.
+    """
     try:
         payload = json.loads(artifact.content_json or "{}")
     except json.JSONDecodeError:
         logger.warning("rework artifact %s has unparseable content", artifact.id, exc_info=True)
         return ""
-    return (payload.get("handoff_to") or "").strip()
+    return (payload.get(key) or "").strip()
+
+
+def _handoff_to(artifact: Artifact) -> str:
+    return _field(artifact, "handoff_to")
+
+
+def given_by_person(artifact: Artifact) -> bool:
+    """Whether a rework round is a person's own note, which no budget charges."""
+    return artifact.kind == REWORK_FEEDBACK_KIND and _field(artifact, "given_by") == GIVEN_BY_PERSON
 
 
 def _charged(entries: list[Artifact]) -> list[Artifact]:
-    """The rounds that count against the budget: all but the free hand-offs.
+    """The rounds that count against the budget: all but a person's and the free hand-offs.
 
     A hand-off is free when it is the first since the budget began, or the tree
     moved since the hand-off before it. A full-stack ticket goes frontend →
@@ -172,6 +196,8 @@ def _charged(entries: list[Artifact]) -> list[Artifact]:
     charged: list[Artifact] = []
     last_handoff_sha: str | None = None
     for entry in entries:
+        if given_by_person(entry):
+            continue
         if _handoff_to(entry):
             free = last_handoff_sha is None or (
                 bool(entry.commit_sha) and entry.commit_sha != last_handoff_sha
@@ -298,14 +324,7 @@ def rework_is_stuck(session: Session, ticket: Ticket, target_stage: str) -> bool
 
 
 def _context_of(artifact: Artifact) -> str:
-    try:
-        payload = json.loads(artifact.content_json or "{}")
-    except json.JSONDecodeError:
-        # "" also means "no context recorded", so a corrupt artifact silently
-        # reads as a fresh one and the loop-detection below stops matching.
-        logger.warning("rework artifact %s has unparseable content", artifact.id, exc_info=True)
-        return ""
-    return (payload.get("context") or "").strip()
+    return _field(artifact, "context")
 
 
 def record_reroute_exhausts_budget(

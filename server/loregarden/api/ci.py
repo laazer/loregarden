@@ -85,14 +85,17 @@ async def receive_ci_webhook(
 
 @router.get("/status/{ticket_id}")
 def get_ci_status(ticket_id: str, session: Session = Depends(get_session)):
-    """The ticket's latest CI result and every auto-fix attempt on it, oldest first."""
+    """The ticket's latest CI result, every auto-fix attempt on it oldest first, and why
+    the loop is not attempting a failing result (`CIService.withheld`)."""
     service = CIService(session)
     result = service.latest_result(ticket_id)
+    ticket = session.get(Ticket, ticket_id)
     return {
         "ci_status": result.model_dump(mode="json") if result else None,
         "auto_fix_history": [
             attempt.model_dump(mode="json") for attempt in service.attempts(ticket_id)
         ],
+        "auto_fix_withheld": service.withheld(ticket) if ticket else None,
     }
 
 

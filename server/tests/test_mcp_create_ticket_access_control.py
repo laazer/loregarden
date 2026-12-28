@@ -19,7 +19,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, TicketRelation
 from loregarden.services.agent_ticket_filing import MAX_TICKETS_PER_RUN, filed_by
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 
@@ -51,6 +51,7 @@ def _file(title: str, *, depends_on: list[str] | None = None) -> dict:
             "title": title,
             "work_item_type": "milestone",
             "depends_on": depends_on or [],
+            "observation": "seen live in the fixture's run",
         },
     )
 
@@ -83,7 +84,7 @@ def test_a_run_files_at_most_its_budget(db_session, run):
         execute_tool(
             db_session,
             "loregarden_create_ticket",
-            _file(f"Finding {index}"),
+            _file(f"Finding in module{index}"),
             orchestrated=True,
             run_id=run.id,
         )

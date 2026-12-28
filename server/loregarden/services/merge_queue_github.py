@@ -31,21 +31,31 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
-from loregarden.models.domain import PullRequestCheckOutcome, PullRequestState
+from loregarden.models.domain import (
+    MergeQueueEntry,
+    PullRequestCheckOutcome,
+    PullRequestState,
+)
 from loregarden.services.ci_checks import (
     GH_TIMEOUT_SECONDS,
     actions_job_id,
     check_name,
     failure_logs,
 )
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
-from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
+from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun, JobReader
 from loregarden.services.pull_request_merge import squash_merge
-from loregarden.services.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import (
+    ROLLUP_CHECK_FIELDS,
+    CurrentChecks,
+    GhCheck,
+    check_outcome,
+)
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-_PR_QUERY = """
+_PR_QUERY = (
+    """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -53,27 +63,32 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergeCommit { oid tree { oid } }
       commits(last: 1) { nodes { commit { oid tree { oid }
         statusCheckRollup { contexts(first: 100) { nodes {
-          ... on CheckRun { name status conclusion detailsUrl }
-          ... on StatusContext { context state targetUrl }
+"""
+    + ROLLUP_CHECK_FIELDS
+    + """
         } } }
       } } }
     }
   }
 }
 """
+)
 
-_COMMIT_CHECKS_QUERY = """
+_COMMIT_CHECKS_QUERY = (
+    """
 query($owner: String!, $name: String!, $oid: GitObjectID!) {
   repository(owner: $owner, name: $name) {
     object(oid: $oid) { ... on Commit {
       statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name status conclusion detailsUrl }
-        ... on StatusContext { context state targetUrl }
+"""
+    + ROLLUP_CHECK_FIELDS
+    + """
       } } }
     } }
   }
 }
 """
+)
 
 #: How GitHub refuses a rules or branch-protection read on a plan that has
 #: neither (a private repository on the free plan). Its wording, not ours.
@@ -101,7 +116,7 @@ class _Commit(BaseModel):
 
 
 class _Contexts(BaseModel):
-    nodes: list[GhCheck]
+    nodes: CurrentChecks
 
 
 class _Rollup(BaseModel):
@@ -216,7 +231,9 @@ class StagedPullRequest(BaseModel):
     body: str = ""
 
 
-class QueueGitHub(Protocol):
+class QueueGitHub(JobReader, Protocol):
+    """What the queue asks GitHub; the failed-job half is `JobReader`'s."""
+
     def required_contexts(self, base_branch: str) -> list[str]: ...
 
     def commit_checks(self, sha: str) -> list[GhCheck]: ...
@@ -224,12 +241,6 @@ class QueueGitHub(Protocol):
     def read_pull_request(self, number: int) -> StagedPullRequest: ...
 
     def failure_log(self, checks: list[GhCheck]) -> str: ...
-
-    def failed_job(self, url: str) -> ActionsJob | None: ...
-
-    def actions_run(self, run_id: int) -> ActionsRun: ...
-
-    def rerun_failed_jobs(self, run_id: int) -> str: ...
 
     def merge(self, number: int, head_sha: str) -> str: ...
 
@@ -476,6 +487,20 @@ def gating_checks(github: QueueGitHub, base_branch: str, pr_head_sha: str) -> Ga
             fallback=f"{exc}; gating on the checks the PR's head {pr_head_sha[:12]} "
             f"reported instead: {stand_in}",
         )
+
+
+def gating_head(entry: MergeQueueEntry, pr: StagedPullRequest) -> str:
+    """The commit a required-checks stand-in is read off: one the remote has.
+
+    ``entry.head_sha`` is the work being merged, and for a tree that is the
+    local integration tip the remote has never seen: asking GitHub for its
+    checks answered "No commit found for SHA" and held every private-repo
+    tree PR on `github_unreachable` until its checks timed out
+    (lg-carry-product-3277, loremaker#63). The admitted head is the PR's own,
+    read before any staging, which is what the stand-in means. An entry
+    admitted before that was recorded falls back to the PR's head now.
+    """
+    return entry.admitted_head_sha or pr.head_sha
 
 
 def gating_basis(gating: GatingChecks) -> str:

@@ -436,6 +436,37 @@ it("stops a wait on empty Enter the way StudioChat stops an in-flight turn", () 
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
+it("sends into a wait at once instead of holding the message until it ends", () => {
+  const bound = waitingSession({ kind: "ticket-triage" });
+  mockResolver.mockReturnValue(bind({ session: bound, label: "Ticket triage" }));
+
+  renderBar();
+  fireEvent.change(screen.getByLabelText("Message this conversation"), {
+    target: { value: "is this stuck?" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  expect(bound.send).toHaveBeenCalledWith("is this stuck?", { autoApprove: false, skill: "" });
+  expect(bound.stop).not.toHaveBeenCalled();
+});
+
+it("hands a plain message typed mid-turn to the server, which starts it when the turn ends", () => {
+  const bound = session({ isBusy: true, runStatus: "running", queuesWhileBusy: true });
+  mockResolver.mockReturnValue(bind({ session: bound, label: "Ticket triage" }));
+
+  renderBar();
+  fireEvent.change(screen.getByLabelText("Message this conversation"), {
+    target: { value: "then look at the queue" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  expect(bound.send).toHaveBeenCalledWith("then look at the queue", {
+    autoApprove: false,
+    skill: "",
+    queueIfBusy: true,
+  });
+});
+
 it("does not cancel a wait on Escape", () => {
   const stop = jest.fn().mockResolvedValue({});
   mockResolver.mockReturnValue(
@@ -468,7 +499,7 @@ it("shows Stopping… and refuses a second click", () => {
   expect(stopBtn).toBeDisabled();
 });
 
-it("keeps the composer typeable so /stop, /queue, and /note still work", () => {
+it("keeps the composer typeable so /stop and /queue still work", () => {
   mockResolver.mockReturnValue(
     bind({
       session: waitingSession({ kind: "baxter-home" }),
@@ -484,7 +515,7 @@ it("keeps the composer typeable so /stop, /queue, and /note still work", () => {
   expect(input).toHaveValue("/stop");
 });
 
-it("disables suggested prompts while waiting", () => {
+it("offers suggested prompts while waiting, since a pick starts its turn at once", () => {
   mockResolver.mockReturnValue(
     bind({
       session: waitingSession({ kind: "ticket-triage" }),
@@ -494,7 +525,7 @@ it("disables suggested prompts while waiting", () => {
 
   renderBar();
   openSheet();
-  expect(screen.getByRole("button", { name: "What is blocking this ticket?" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "What is blocking this ticket?" })).toBeEnabled();
 });
 
 it("shows a send failure without claiming the chat is gone", () => {

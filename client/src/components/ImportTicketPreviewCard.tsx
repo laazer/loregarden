@@ -14,7 +14,15 @@ import {
   priorityLabel,
   type ImportMilestoneOption,
 } from "../lib/importTicketPreview";
+import { importSourceDisplayPath } from "../lib/importPreviewStack";
 import { workItemTypeLabel } from "../lib/workItemHierarchy";
+import {
+  CapabilityQuickCreate,
+  FeatureQuickCreate,
+  optionSourceLabel,
+} from "./ImportParentQuickCreates";
+import { ImportPreviewCardHeader } from "./ImportPreviewCardHeader";
+import { ImportPreviewDependencyRows } from "./ImportPreviewDependencyRows";
 import { ImportQuickCreate } from "./ImportQuickCreate";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
@@ -32,6 +40,14 @@ interface ImportTicketPreviewCardProps {
   onQuickCreateCapability: (title: string, featureKey: string, ticketIndex: number) => void;
   onQuickCreateFeature: (title: string, milestoneKey: string, ticketIndex: number) => void;
   disabled?: boolean;
+  /** 1-based position in the rendered stack; defaults to `index + 1`. */
+  position?: number;
+  /** Past the collapse threshold the header becomes a disclosure control. */
+  collapsible?: boolean;
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
+  /** The workspace's tickets are still loading, so no parent can be chosen yet. */
+  optionsLoading?: boolean;
 }
 
 function PreviewField({
@@ -39,17 +55,21 @@ function PreviewField({
   value,
   mono = false,
   empty = "—",
+  title,
 }: {
   label: string;
   value: string;
   mono?: boolean;
   empty?: string;
+  /** Hover detail, e.g. the absolute path behind a relative one. */
+  title?: string;
 }) {
   const display = value.trim() || empty;
   return (
     <div >
       <div className="import-preview-field-label">{label}</div>
       <div
+        title={title}
         className={`import-preview-field-value${mono ? " import-preview-field-mono" : ""}${
           !value.trim() ? " import-preview-field-empty" : ""
         }`.trim()}
@@ -58,12 +78,6 @@ function PreviewField({
       </div>
     </div>
   );
-}
-
-function optionSourceLabel(source: ImportMilestoneOption["source"]): string {
-  if (source === "quick") return " (new)";
-  if (source === "import") return " (import)";
-  return "";
 }
 
 function selectedMilestoneId(
@@ -104,6 +118,11 @@ export function ImportTicketPreviewCard({
   onQuickCreateCapability,
   onQuickCreateFeature,
   disabled = false,
+  position,
+  collapsible = false,
+  expanded = true,
+  onToggleExpanded,
+  optionsLoading = false,
 }: ImportTicketPreviewCardProps) {
   const fieldId = useId();
   const parentOptions = buildImportParentOptions(ticket, existingTickets, batchTickets);
@@ -116,6 +135,7 @@ export function ImportTicketPreviewCard({
   const milestoneValue = selectedMilestoneId(ticket, milestoneOptions);
   const parentValue = selectedParentKey(ticket);
   const missingTitle = !ticket.title.trim();
+  const isOpen = !collapsible || expanded;
   const [acceptanceCriteriaText, setAcceptanceCriteriaText] = useState(() =>
     formatAcceptanceCriteriaText(ticket.acceptance_criteria),
   );
@@ -150,15 +170,17 @@ export function ImportTicketPreviewCard({
     <article
       className={`import-preview-card${missingParent || missingTitle ? " import-preview-card-warning" : ""}`.trim()}
     >
-      {total > 1 && (
-        <div className="import-preview-card-header">
-          <span className="import-preview-card-index">
-            {index + 1} / {total}
-          </span>
-          <span className="import-preview-card-source">{ticket.source_label || ticket.title}</span>
-        </div>
-      )}
+      <ImportPreviewCardHeader
+        ticket={ticket}
+        position={position ?? index + 1}
+        total={total}
+        collapsible={collapsible}
+        expanded={isOpen}
+        disabled={disabled}
+        onToggle={() => onToggleExpanded?.()}
+      />
 
+      {isOpen && (
       <div className="import-preview-grid">
         <div className="import-preview-field-span">
           <label htmlFor={`${fieldId}-title`} className="import-preview-field-label">Title</label>
@@ -186,7 +208,12 @@ export function ImportTicketPreviewCard({
           empty="Auto-generated on import"
         />
         <PreviewField label="Priority" value={priorityLabel(ticket.priority)} />
-        <PreviewField label="Source file" value={ticket.source_label || ""} mono />
+        <PreviewField
+          label="Source file"
+          value={importSourceDisplayPath(ticket)}
+          title={ticket.source_path || undefined}
+          mono
+        />
         <PreviewField label="Format" value={ticket.source_format || ""} mono />
 
         <div className="import-preview-field-span">
@@ -197,10 +224,10 @@ export function ImportTicketPreviewCard({
               className="btn-secondary filter-select"
               style={{ flex: 1, fontSize: "var(--fs-small)" }}
               value={milestoneValue}
-              disabled={disabled}
+              disabled={disabled || optionsLoading}
               onChange={(event) => handleMilestoneChange(event.target.value)}
             >
-              <option value="">No milestone assigned</option>
+              <option value="">{optionsLoading ? "Loading milestones…" : "No milestone assigned"}</option>
               {milestoneOptions.map((option) => (
                 <option key={`${option.source}-${option.external_id}`} value={option.external_id}>
                   {option.external_id} · {option.title}
@@ -231,7 +258,7 @@ export function ImportTicketPreviewCard({
                 className="btn-secondary filter-select"
                 style={{ flex: 1, fontSize: "var(--fs-small)" }}
                 value={parentValue}
-                disabled={disabled}
+                disabled={disabled || optionsLoading}
                 onChange={(event) => handleParentChange(event.target.value)}
               >
                 <option value="">
@@ -305,110 +332,10 @@ export function ImportTicketPreviewCard({
             </p>
           </div>
         )}
+
+        <ImportPreviewDependencyRows dependencies={ticket.depends_on ?? []} />
       </div>
+      )}
     </article>
-  );
-}
-
-function CapabilityQuickCreate({
-  disabled,
-  featureOptions,
-  onSubmit,
-}: {
-  disabled?: boolean;
-  featureOptions: ReturnType<typeof buildImportFeatureOptions>;
-  onSubmit: (title: string, featureKey: string) => void;
-}) {
-  const [featureKey, setFeatureKey] = useState("");
-  const featureFieldId = useId();
-
-  return (
-    <ImportQuickCreate
-      label="+ Capability"
-      placeholder="New capability title"
-      actionLabel="Add"
-      disabled={disabled}
-      extraRequired={!featureKey}
-      onSubmit={(title) => onSubmit(title, featureKey)}
-      extra={
-        <div style={{ marginTop: 6 }}>
-          <label htmlFor={featureFieldId} className="import-preview-field-label">Under feature</label>
-          <Select
-            id={featureFieldId}
-            className="btn-secondary filter-select"
-            style={{ width: "100%", fontSize: "var(--fs-small)" }}
-            value={featureKey}
-            disabled={disabled}
-            onChange={(event) => setFeatureKey(event.target.value)}
-          >
-            <option value="">
-              {featureOptions.length === 0
-                ? "No features available — create or import a feature first"
-                : "Select feature…"}
-            </option>
-            {featureOptions.map((option) => (
-              <option
-                key={`cap-feature-${option.id ?? option.external_id}`}
-                value={option.id ? `id:${option.id}` : `ext:${option.external_id}`}
-              >
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </div>
-      }
-    />
-  );
-}
-
-function FeatureQuickCreate({
-  disabled,
-  milestoneOptions,
-  onSubmit,
-}: {
-  disabled?: boolean;
-  milestoneOptions: ImportMilestoneOption[];
-  onSubmit: (title: string, milestoneKey: string) => void;
-}) {
-  const [milestoneKey, setMilestoneKey] = useState("");
-  const milestoneFieldId = useId();
-
-  return (
-    <ImportQuickCreate
-      label="+ Feature"
-      placeholder="New feature title"
-      actionLabel="Add"
-      disabled={disabled}
-      extraRequired={!milestoneKey}
-      onSubmit={(title) => onSubmit(title, milestoneKey)}
-      extra={
-        <div style={{ marginTop: 6 }}>
-          <label htmlFor={milestoneFieldId} className="import-preview-field-label">Under milestone</label>
-          <Select
-            id={milestoneFieldId}
-            className="btn-secondary filter-select"
-            style={{ width: "100%", fontSize: "var(--fs-small)" }}
-            value={milestoneKey}
-            disabled={disabled}
-            onChange={(event) => setMilestoneKey(event.target.value)}
-          >
-            <option value="">
-              {milestoneOptions.length === 0
-                ? "No milestones available — create or import a milestone first"
-                : "Select milestone…"}
-            </option>
-            {milestoneOptions.map((option) => (
-              <option
-                key={`feat-milestone-${option.source}-${option.external_id}`}
-                value={option.external_id}
-              >
-                {option.external_id} · {option.title}
-                {optionSourceLabel(option.source)}
-              </option>
-            ))}
-          </Select>
-        </div>
-      }
-    />
   );
 }

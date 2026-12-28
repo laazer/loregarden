@@ -16,6 +16,7 @@ import asyncio
 import logging
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.services.reconciliation import reconcile_once
 from sqlmodel import Session
@@ -23,30 +24,17 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 
-def _sweep() -> list[str]:
-    """One pass, in its own session, on a worker thread."""
-    with Session(engine) as session:
-        return reconcile_once(session)
+def _sweep() -> None:
+    """One pass, in its own session, on a worker thread.
 
-
-async def run_reconcile_loop(interval_seconds: float) -> None:
-    """Sweep every `interval_seconds` until cancelled.
-
-    Sleeps first: startup has just run the same pass, and repeating it
-    immediately would only cost a query per boot.
+    A pass that ran but had steps fail is logged here, at warning: the pass
+    itself never raises (`reconcile_once` records each step's failure and moves
+    on), so `run_every`'s exception guard would never see it.
     """
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            failed = await asyncio.to_thread(_sweep)
-            if failed:
-                logger.warning("Reconciliation pass completed with failures: %s", ", ".join(failed))
-        except asyncio.CancelledError:
-            # Shutdown. Re-raised so the task actually ends rather than being
-            # swallowed by the guard below and looping forever.
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad pass is the point
-            logger.exception("Reconciliation loop iteration failed; continuing")
+    with Session(engine) as session:
+        failed = reconcile_once(session)
+    if failed:
+        logger.warning("Reconciliation pass completed with failures: %s", ", ".join(failed))
 
 
 def start_reconcile_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
@@ -61,4 +49,6 @@ def start_reconcile_loop(interval_seconds: float | None = None) -> asyncio.Task 
         logger.info("Reconciliation timer disabled (interval=%s)", interval_seconds)
         return None
     logger.info("Reconciliation timer running every %.0fs", interval_seconds)
-    return asyncio.create_task(run_reconcile_loop(interval_seconds))
+    return asyncio.create_task(
+        run_every(interval_seconds, _sweep, logger=logger, what="Reconciliation loop iteration")
+    )

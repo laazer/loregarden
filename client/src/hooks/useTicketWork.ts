@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   api,
-  type StageStatus,
   type TicketDetail,
   type TicketTreeNode,
   type WorkflowReassignmentPreview,
@@ -12,15 +11,16 @@ import {
 import { ticketPullRequestKey } from "../api/ticketPullRequestApi";
 import { type AgentsAssembleOptions, orchestrateBody } from "../components/AgentsAssembleModal";
 import type { StateUpdateDraft } from "../components/UpdateStateModal";
+import { statePatch } from "../lib/stateUpdatePatch";
 import { runtimeFromWorkspace, runtimeSettingsEqual } from "../components/WorkspaceRuntimeFields";
 import { archivedWorkspaceSlugs } from "../lib/archivedWorkspaces";
-import { notifyIfQueued } from "../lib/notifyIfQueued";
 import { findTicketTreeNode } from "../lib/parentTicketTree";
 import { navigateToPage, navigateToTicketTab } from "../lib/useAppNavigation";
 import { toastWarning } from "../state/toastStore";
 import { useRuntimeOptionsQuery } from "./useRuntimeOptionsQuery";
 import { useTicketBranchSave } from "./useTicketBranchSave";
 import { useTicketCommitPush } from "./useTicketCommitPush";
+import { useTicketRunControls } from "./useTicketRunControls";
 
 export const DEFAULT_ORCHESTRATION_RUNTIME: WorkspaceRuntimeSettings = {
   cli_adapter: "default",
@@ -161,18 +161,6 @@ export function useTicketWork(ticketId: string | null) {
     qc.invalidateQueries({ queryKey: ["ticket-tree"] });
   };
 
-  const orchestrate = useMutation({
-    meta: { errorTitle: "Start orchestration" },
-    mutationFn: ({ ticketId: id, options }: { ticketId: string; options?: Parameters<typeof api.orchestrate>[1] }) =>
-      api.orchestrate(id, options),
-    onSuccess: (data, { ticketId: id }) => {
-      notifyIfQueued(data);
-      qc.invalidateQueries({ queryKey: ["ticket", id] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      setAssembleModalOpen(false);
-    },
-  });
-
   const openPr = useMutation({
     meta: { errorTitle: "Open pull request" },
     mutationFn: (id: string) => api.openPr(id),
@@ -186,36 +174,14 @@ export function useTicketWork(ticketId: string | null) {
 
   const commitPush = useTicketCommitPush();
 
-  const startRun = useMutation({
-    meta: { errorTitle: "Start run" },
-    mutationFn: (vars?: { stageKey?: string; autoApprove?: boolean; timeoutSeconds?: number; slotNumber?: number | null }) =>
-      api.startRun(ticketId!, {
-        stage_key: vars?.stageKey,
-        auto_approve: vars?.autoApprove,
-        timeout_seconds: vars?.timeoutSeconds,
-        slot_number: vars?.slotNumber ?? null,
-      }),
-    onSuccess: (data) => {
-      notifyIfQueued(data);
-      qc.invalidateQueries({ queryKey: ["ticket", ticketId] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      qc.invalidateQueries({ queryKey: ["runs", ticketId] });
-      navigateToTicketTab(ticketId!, "timeline");
+  // Start and stop are shared with the chat cards; the page adds only where it goes next.
+  const { startRun, orchestrate, stopTicket } = useTicketRunControls(ticketId, {
+    onStageStarted: () => {
+      if (ticketId) navigateToTicketTab(ticketId, "timeline");
       setRunConfirmStageKey(null);
     },
-    onError: () => {
-      setRunConfirmStageKey(null);
-    },
-  });
-
-  const stopTicket = useMutation({
-    meta: { errorTitle: "Stop ticket" },
-    mutationFn: () => api.stopTicket(ticketId!),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["ticket", ticketId] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      qc.invalidateQueries({ queryKey: ["runs", ticketId] });
-    },
+    onStageStartFailed: () => setRunConfirmStageKey(null),
+    onOrchestrated: () => setAssembleModalOpen(false),
   });
 
   const setCompatibilityPosture = useMutation({
@@ -254,24 +220,7 @@ export function useTicketWork(ticketId: string | null) {
     meta: { errorTitle: "Update ticket state" },
     mutationFn: async ({ draft, original }: { draft: StateUpdateDraft; original: StateUpdateDraft }) => {
       if (!ticketId) return;
-      const patch: Parameters<typeof api.updateTicket>[1] = {};
-      if (draft.state !== original.state) {
-        patch.state = draft.state;
-        patch.auto_state = false;
-      } else if (draft.stateLocked !== original.stateLocked) {
-        patch.auto_state = !draft.stateLocked;
-      }
-      if (draft.workflowStageKey !== original.workflowStageKey) {
-        patch.workflow_stage_key = draft.workflowStageKey;
-      }
-      if (draft.workflowStageStatus !== original.workflowStageStatus) {
-        patch.workflow_stage_status = draft.workflowStageStatus;
-      }
-      const stageUpdates: Record<string, StageStatus> = {};
-      for (const [key, status] of Object.entries(draft.stageStatuses)) {
-        if (original.stageStatuses[key] !== status) stageUpdates[key] = status;
-      }
-      if (Object.keys(stageUpdates).length > 0) patch.stage_updates = stageUpdates;
+      const patch = statePatch(draft, original);
       if (Object.keys(patch).length > 0) await api.updateTicket(ticketId, patch);
     },
     onSuccess: () => {

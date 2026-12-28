@@ -135,10 +135,10 @@
   background: var(--bg3);
 }
 
-/* Not selectable — it is not a registry row, it is always present. */
+/* Not selectable — it is not a registry row, it is always present. No
+   opacity: the row is read, and 0.75 put its text under 4.5:1. */
 .mcp-server-row.builtin {
   cursor: default;
-  opacity: 0.75;
 }
 
 .mcp-server-row-head {
@@ -850,8 +850,16 @@
   color: var(--ac);
 }
 
+/* The server answered, and the answer was wrong: its own fault, so red. */
 .mcp-health--bad {
   color: var(--rdl);
+}
+
+/* Nothing was observed about the server, so this is not a verdict about it —
+   amber, beside the red rather than inside it, because the remedy is the
+   environment Loregarden runs in and not the server's registration. */
+.mcp-health--no-verdict {
+  color: var(--aml);
 }
 
 .mcp-health-when {

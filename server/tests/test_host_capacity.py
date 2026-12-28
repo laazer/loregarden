@@ -1,4 +1,4 @@
-"""`services/host_capacity`: the host pool's ceiling, read without spawning a process.
+"""`services/capacity/host_capacity`: the host pool's ceiling, read without spawning a process.
 
 The probe used to fork `sysctl -n hw.memsize` with a 5s timeout, and under memory
 pressure the fork alone outran it — refusing host claims on a fresh pool at the
@@ -19,8 +19,8 @@ from unittest import mock
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
-from loregarden.services import host_capacity
-from loregarden.services.docker_capacity import Ceiling
+from loregarden.services.capacity import host_capacity
+from loregarden.services.capacity.docker_capacity import Ceiling
 
 
 @pytest.fixture(name="probed")
@@ -42,6 +42,9 @@ def test_physical_memory_is_read_without_spawning_a_process() -> None:
     assert probe.mem_total_bytes > 0
 
 
+# Outside LOREGARDEN_EXPECT_OPTIONAL_TOOLS deliberately: this gates on a
+# platform, not a tool, and a platform cannot be installed on a runner that
+# does not have it.
 @pytest.mark.skipif(sys.platform != "darwin", reason="hw.memsize is a macOS sysctl")
 def test_the_in_process_read_agrees_with_sysctl() -> None:
     reported = subprocess.run(

@@ -1,4 +1,7 @@
+import ast
+import importlib
 import json
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -10,90 +13,17 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.services import (
     transcript_token_index,
+    usage_breakdown,
     usage_rate_limit,
     usage_service,
     usage_snapshot_cache,
 )
-
-
-class _RefusingHttpx:
-    """`httpx` with a Client that cannot reach the network.
-
-    Delegates everything else, so `httpx.HTTPStatusError` and friends still refer
-    to the real classes the code catches.
-    """
-
-    def __init__(self, real, client):
-        self._real = real
-        self.Client = client
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-
-@pytest.fixture(autouse=True)
-def no_live_provider_calls(monkeypatch):
-    """No test in this module reaches a provider over the real network.
-
-    `get_usage_snapshot` fetches THREE providers and builds its own
-    `httpx.Client`. Five tests stubbed the two fetchers they cared about, and
-    `_fetch_codex_usage` connected out on every run — the same shape as the DNS
-    escape in lg-workflow-integrity-621, where the guard covered the mechanism
-    its author had in mind while the code reached out one layer over. A fourth
-    provider would have joined it silently.
-
-    Blocks the TRANSPORT rather than the fetchers, which is what
-    `reference_network_refused` does in conftest and why it survives: a test that
-    exercises a fetcher for real passes its own client (`_FakeHttpClient`) and is
-    untouched, so AC4's "tests that deliberately exercise connection failure keep
-    doing so" holds by construction rather than by an opt-out list.
-    """
-    real = usage_service.httpx
-
-    def refuse(request):
-        raise real.ConnectError(
-            "the usage tests refuse real network; pass your own client to exercise a fetch"
-        )
-
-    class _RefusingClient(real.Client):
-        def __init__(self, **kwargs):
-            if kwargs.get("transport") is None:
-                kwargs["transport"] = real.MockTransport(refuse)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr(usage_service, "httpx", _RefusingHttpx(real, _RefusingClient))
-
-
-@pytest.fixture(autouse=True)
-def clean_usage_caches(tmp_path, monkeypatch):
-    """Both usage caches are process-global, so a test must not inherit one.
-
-    `transcript_token_index` remembers how far into each transcript it counted and
-    `usage_snapshot_cache` holds the last snapshot; either one carried between
-    tests turns a real regression into a pass.
-
-    Also points the transcript walk and the on-disk provider cache at empty
-    paths. Two tests here reach `get_usage_snapshot` for real, and without the
-    first they scan the developer's own `~/.claude/projects` — 33s and 36s of
-    suite time reading files no assertion looks at. Without the second, a real
-    `data/usage-cache.json` makes `read_usage_snapshot` serve that stored reading
-    instead of the stub the test installed: the cache tests passed alone and
-    failed in the suite, which is the isolation bug and not a flake. Tests that
-    exercise either path point it somewhere of their own.
-    """
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-claude-home"))
-    monkeypatch.setattr(
-        usage_service, "_usage_cache_path", lambda: tmp_path / "empty-data" / "usage-cache.json"
-    )
-    transcript_token_index.reset_index()
-    usage_snapshot_cache.reset_cache()
-    yield
-    transcript_token_index.reset_index()
-    usage_snapshot_cache.reset_cache()
+from tests import source_ast
 
 
 class _FakeResponse:
     status_code = 500
+    headers = httpx.Headers()
 
     def json(self) -> dict:
         return {}
@@ -220,6 +150,52 @@ def test_claude_oauth_ignores_cached_file_holding_captured_terminal_output(tmp_p
     oauth = usage_service._claude_oauth()
 
     assert oauth is None
+
+
+def _token_file_warnings(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == usage_service.__name__ and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
+def test_a_token_file_with_nothing_saved_is_no_token_and_no_warning(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    assert _token_file_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("content", ["two words", "caf\u00e9"], ids=["whitespace", "non-ascii"])
+def test_a_token_file_holding_no_bare_token_warns_without_printing_it(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and content not in warning
+
+
+def test_a_token_file_that_cannot_be_read_is_no_token_and_says_why(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "token"
+    path.write_text("saved-token", encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        assert usage_service._read_claude_oauth_token_file() is None
+
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and "denied" in warning
 
 
 def test_claude_login_diagnosis_distinguishes_logged_out_from_unreadable():
@@ -647,6 +623,9 @@ def test_usage_rate_limit_backoff_skips_live_fetch(tmp_path, monkeypatch):
         raise AssertionError("should not call Claude usage API during backoff")
 
     monkeypatch.setattr(usage_service, "_claude_oauth", lambda: {"accessToken": "token"})
+    # The header probe is another endpoint the OAuth backoff does not cover; it
+    # is stubbed off so this stays about the OAuth route's own backoff.
+    monkeypatch.setattr(usage_service, "_claude_usage_from_headers", lambda client, result: None)
     # `fake_get` patches httpx wholesale, so it trips on *any* provider's live
     # call. The other providers are stubbed out for that reason — this test is
     # about Claude's own backoff, not about whether cursor or codex fetch.
@@ -1151,7 +1130,7 @@ def test_scan_claude_logs_skips_transcripts_older_than_the_window(tmp_path):
 def test_breakdown_survives_a_missing_credential(monkeypatch):
     """The breakdown is parsed from local transcripts, so a logged-out account
     still gets one — the no-credential branch used to drop it on the floor."""
-    item = usage_service.UsageBreakdownItem(
+    item = usage_breakdown.UsageBreakdownItem(
         name="claude-opus-5", amount=100.0, unit="tokens", share_percent=100.0
     )
     monkeypatch.setattr(usage_service, "_claude_oauth", lambda: None)
@@ -1341,6 +1320,426 @@ def test_scan_claude_logs_drops_rows_that_fall_out_of_the_window(tmp_path):
     assert [(item.name, item.amount) for item in aged_out] == [("claude-sonnet-5", 50.0)]
 
 
+# --- Per-request de-duplication (lg-cycles-one-3033) -------------------------
+#
+# Claude Code writes one `type: "assistant"` row per CONTENT BLOCK of a single
+# API response (a text block and each tool_use block are separate rows), and all
+# of them carry the same `requestId`. Summing rows therefore counts one request
+# once per block: measured over the live 7-day window, 101,691 usage rows
+# collapse to 49,630 requests and the reported figure was 2.138x too high.
+#
+# Two decisions, not one, and each fails while producing a plausible number:
+#   WHICH ROWS ARE ONE UNIT — all rows sharing a key (requestId, else
+#     message.id, else the row uuid), collapsed across the WHOLE tree, because a
+#     resumed or forked session replays the earlier transcript's rows verbatim
+#     into a new file (2,883 of 49,630 requestIds span two files).
+#   WHICH ROW OF THAT UNIT IS COMPLETE — the LAST. input_tokens,
+#     cache_read_input_tokens and cache_creation_input_tokens are fixed when the
+#     request is issued and repeat verbatim, but output_tokens is a running
+#     total that only completes on the key's final row, so a first-row
+#     (`dict.setdefault`) rule matches three columns exactly and undercounts the
+#     fourth.
+#
+# The numbers below are chosen so the three candidate answers are distinct:
+# every fan-out row carries 1,200 input + 50,000 cache_read + 300 cache_creation
+# (51,500 fixed) and the response's output_tokens grows 10 -> 40 -> 95.
+
+#: The three blocks of one API response, as token totals per row.
+_FANOUT_FIXED = 1200 + 50_000 + 300
+_FANOUT_OUTPUTS = (10, 40, 95)
+#: What the fix must report for that response: the last row of the key.
+_FANOUT_DEDUPED = float(_FANOUT_FIXED + _FANOUT_OUTPUTS[-1])
+#: The wrong answers, written down so a regression names itself.
+_FANOUT_NAIVE_ROW_SUM = float(len(_FANOUT_OUTPUTS) * _FANOUT_FIXED + sum(_FANOUT_OUTPUTS))
+_FANOUT_FIRST_ROW = float(_FANOUT_FIXED + _FANOUT_OUTPUTS[0])
+
+
+def _usage_row(
+    *,
+    timestamp: str,
+    model: str = "claude-opus-5",
+    request_id: str | None = None,
+    message_id: str | None = None,
+    row_uuid: str | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_read: int = 0,
+    cache_creation: int = 0,
+) -> str:
+    """One assistant row, with the identity fields Claude Code actually writes.
+
+    `_transcript_line` above predates per-request de-duplication and writes none
+    of the three identity fields, so every row it writes is keyless — which is
+    exactly the case acceptance criterion 3 protects, and why those tests must
+    keep reporting the sum of all their rows.
+    """
+    message: dict = {
+        "model": model,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_creation,
+        },
+    }
+    if message_id is not None:
+        message["id"] = message_id
+    row: dict = {"type": "assistant", "timestamp": timestamp, "message": message}
+    if request_id is not None:
+        row["requestId"] = request_id
+    if row_uuid is not None:
+        row["uuid"] = row_uuid
+    return json.dumps(row)
+
+
+def _fanout_rows(
+    *,
+    timestamp: str,
+    request_id: str = "req_fanout",
+    model: str = "claude-opus-5",
+    outputs: tuple[int, ...] = _FANOUT_OUTPUTS,
+) -> list[str]:
+    """One API response's rows: a text block and two tool_use blocks, one key.
+
+    The rows are deliberately NOT one usage block repeated verbatim —
+    output_tokens grows across them as it does in the real transcripts — so a
+    first-row implementation cannot pass by accident.
+    """
+    return [
+        _usage_row(
+            timestamp=timestamp,
+            model=model,
+            request_id=request_id,
+            message_id="msg_fanout",
+            row_uuid=f"row-{index}",
+            input_tokens=1200,
+            output_tokens=output,
+            cache_read=50_000,
+            cache_creation=300,
+        )
+        for index, output in enumerate(outputs)
+    ]
+
+
+def _write_named_transcript(claude_home, name: str, lines: list[str]) -> Path:
+    """A transcript at a path of its own, for the cross-file cases."""
+    project_dir = claude_home / "projects" / "-Users-someone-repo"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    path = project_dir / name
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _amounts(items) -> list[tuple[str, float]]:
+    return [(item.name, item.amount) for item in items]
+
+
+def test_scan_claude_logs_counts_one_api_response_once_across_its_blocks(tmp_path):
+    """AC4/AC5. One response fanned out into three assistant rows is one unit.
+
+    The three candidate answers are all plausible, positive and under the right
+    model, which is why each is written down here:
+      154,645 — the naive row-sum this ticket exists to correct;
+       51,510 — a `dict.setdefault`/first-row dedup, right on input, cache_read
+                and cache_creation and ~15% low on output_tokens;
+       51,595 — the last row of the key, the only complete one.
+    """
+    _write_transcript(tmp_path, _fanout_rows(timestamp=_recent(1)))
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", _FANOUT_DEDUPED)]
+    amount = items[0].amount
+    assert amount != _FANOUT_NAIVE_ROW_SUM, "every block of one response was counted again"
+    assert amount != _FANOUT_FIRST_ROW, (
+        "the first row of the key was kept; output_tokens only completes on the last"
+    )
+
+
+def test_scan_claude_logs_dedupes_a_request_replayed_into_a_forked_session_file(tmp_path):
+    """AC1. De-duplication is global, not per file.
+
+    A resumed or forked session copies the earlier transcript's rows verbatim
+    into its new `<uuid>.jsonl`, same requestId and all. Per-file-only
+    de-duplication still over-counted cache_read by 7.9% on the live tree, and
+    passes every single-file test above.
+    """
+    replayed = _fanout_rows(timestamp=_recent(1))
+    fresh = _usage_row(
+        timestamp=_recent(1),
+        request_id="req_after_the_fork",
+        input_tokens=7,
+        output_tokens=3,
+    )
+    _write_named_transcript(tmp_path, "original.jsonl", replayed)
+    _write_named_transcript(tmp_path, "resumed.jsonl", [*replayed, fresh])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", _FANOUT_DEDUPED + 10.0)]
+    assert items[0].amount != _FANOUT_DEDUPED * 2 + 10.0, (
+        "the replayed request was counted once per file it appears in"
+    )
+
+
+def test_transcript_row_key_prefers_request_id_then_message_id_then_uuid():
+    """AC1. The derivation order, pinned where the caller computes it.
+
+    message.id and uuid are a safety net, not a live path: 101,691 of 101,691
+    in-window rows on this machine carried a requestId, so no measurement over
+    the real tree can exercise the fallbacks.
+    """
+    stamp = _recent(1)
+
+    def key_of(**fields) -> str:
+        row = usage_service._transcript_row(_usage_row(timestamp=stamp, output_tokens=5, **fields))
+        assert row is not None
+        return row.key
+
+    assert key_of(request_id="req_1", message_id="msg_1", row_uuid="uuid_1") == "req_1"
+    assert key_of(message_id="msg_1", row_uuid="uuid_1") == "msg_1"
+    assert key_of(row_uuid="uuid_1") == "uuid_1"
+    # Keyless: the caller cannot name this row, and says so rather than guessing
+    # an identity that would collapse it with another keyless row.
+    assert key_of() == ""
+
+
+def test_scan_claude_logs_counts_every_keyless_usage_row(tmp_path):
+    """AC3. De-duplication never silently drops usage it cannot key.
+
+    Four byte-identical keyless rows — no requestId, no message.id, no uuid —
+    across two files. A shared "" bucket would report one of them and lose the
+    other three, and would also break the six fixtures above, which write no
+    identity field at all.
+    """
+    keyless = _usage_row(timestamp=_recent(1), input_tokens=10, output_tokens=90)
+    _write_named_transcript(tmp_path, "a.jsonl", [keyless, keyless, keyless])
+    _write_named_transcript(tmp_path, "b.jsonl", [keyless])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", 400.0)]
+    assert items[0].amount != 100.0, "keyless rows collapsed into one shared bucket"
+    assert items[0].amount != 300.0, "keyless rows in different files collided"
+
+
+def test_scan_claude_logs_counts_keyless_rows_appended_after_a_resume(tmp_path):
+    """AC2+AC3. A keyless row's synthetic identity must be unique across resumes.
+
+    Minting it from the row's position WITHIN THE APPENDED CHUNK (rather than
+    from its byte offset in the file) passes the cold-scan test above and then
+    silently overwrites the first chunk's rows on the next poll.
+    """
+    keyless = _usage_row(timestamp=_recent(1), input_tokens=10, output_tokens=90)
+    transcript = _write_named_transcript(tmp_path, "session.jsonl", [keyless, keyless])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        first = usage_service._scan_claude_logs()
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(keyless + "\n" + keyless + "\n")
+        grown = usage_service._scan_claude_logs()
+
+    assert _amounts(first) == [("claude-opus-5", 200.0)]
+    assert _amounts(grown) == [("claude-opus-5", 400.0)]
+
+
+def test_scan_claude_logs_resumed_in_two_chunks_equals_one_cold_scan(tmp_path):
+    """AC2. Incremental resume counts the same as a cold scan of the finished file.
+
+    The key's first two rows fall in the chunk the index already consumed and
+    its last row in the chunk appended after. The last row must REPLACE what the
+    earlier chunk stored — neither added to it (154,645) nor discarded (51,540).
+    """
+    stamp = _recent(1)
+    rows = _fanout_rows(timestamp=stamp)
+    tail = _usage_row(timestamp=stamp, request_id="req_second", input_tokens=7, output_tokens=3)
+
+    incremental_home = tmp_path / "incremental"
+    transcript = _write_named_transcript(incremental_home, "session.jsonl", rows[:2])
+    with patch.object(usage_service, "_claude_home", return_value=incremental_home):
+        usage_service._scan_claude_logs()
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(rows[2] + "\n" + tail + "\n")
+        resumed = usage_service._scan_claude_logs()
+
+    transcript_token_index.reset_index()
+    cold_home = tmp_path / "cold"
+    _write_named_transcript(cold_home, "session.jsonl", [*rows, tail])
+    with patch.object(usage_service, "_claude_home", return_value=cold_home):
+        cold = usage_service._scan_claude_logs()
+
+    assert _amounts(resumed) == _amounts(cold)
+    assert _amounts(resumed) == [("claude-opus-5", _FANOUT_DEDUPED + 10.0)]
+
+
+def test_scan_claude_logs_counts_a_key_once_when_its_rows_span_two_day_buckets(tmp_path):
+    """AC1/R7. The collapse runs across day buckets, and survives their pruning.
+
+    Totals are bucketed by UTC day so the rolling window can be re-applied
+    without re-reading. A key whose rows land in two buckets is still one
+    request: a per-bucket collapse reports it twice. The two rows here are 25
+    hours apart, so they are always different UTC days whatever time the suite
+    runs; narrowing the window to two days may or may not prune the older
+    bucket, and the answer is the same either way because the kept row is the
+    later, larger one.
+    """
+    rows = [
+        _usage_row(
+            timestamp=_recent(26),
+            request_id="req_straddling",
+            input_tokens=1200,
+            output_tokens=_FANOUT_OUTPUTS[0],
+            cache_read=50_000,
+            cache_creation=300,
+        ),
+        _usage_row(
+            timestamp=_recent(1),
+            request_id="req_straddling",
+            input_tokens=1200,
+            output_tokens=_FANOUT_OUTPUTS[-1],
+            cache_read=50_000,
+            cache_creation=300,
+        ),
+    ]
+    _write_transcript(tmp_path, rows)
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        week = usage_service._scan_claude_logs(days_back=7)
+        narrowed = usage_service._scan_claude_logs(days_back=2)
+
+    assert _amounts(week) == [("claude-opus-5", _FANOUT_DEDUPED)]
+    assert _amounts(narrowed) == [("claude-opus-5", _FANOUT_DEDUPED)]
+
+
+def test_scan_claude_logs_keeps_two_distinct_requests_that_spent_the_same(tmp_path):
+    """AC1, the other direction. De-duplication must not over-collapse.
+
+    Two separate requests can carry byte-identical usage under one model at one
+    timestamp. A key derived from the row's CONTENT rather than its identity —
+    or a key that collapses to a constant — reports half the truth, and because
+    `UsageModal.tsx:114` hides an empty breakdown, the extreme of that bug shows
+    on screen as nothing at all rather than as a wrong number.
+    """
+    stamp = _recent(1)
+    rows = [
+        _usage_row(timestamp=stamp, request_id="req_a", input_tokens=10, output_tokens=90),
+        _usage_row(timestamp=stamp, request_id="req_b", input_tokens=10, output_tokens=90),
+    ]
+    _write_transcript(tmp_path, rows)
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", 200.0)]
+    assert items[0].amount != 100.0, "two distinct requests collapsed into one key"
+
+
+def test_usage_snapshot_claude_breakdown_counts_one_response_once(tmp_path, monkeypatch):
+    """AC1 end to end: the corrected figure reaches the shape the modal renders.
+
+    Nothing below `_scan_claude_logs` is stubbed — the provider fetch runs for
+    real against no credential, which is the branch that still carries the
+    transcript breakdown.
+    """
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _write_transcript(tmp_path, _fanout_rows(timestamp=_recent(1)))
+
+    claude = usage_service._fetch_claude_usage(_FakeHttpClient()).as_dict()
+
+    assert claude["breakdown"], "an over-collapsing key empties the breakdown block entirely"
+    assert [(item["name"], item["amount"]) for item in claude["breakdown"]] == [
+        ("claude-opus-5", _FANOUT_DEDUPED)
+    ]
+
+
+# --- The class: every caller of the transcript scanner ----------------------
+
+#: The scanner every transcript token census goes through.
+_SCAN_FUNCTION = "scan_tokens_by_model"
+
+
+def _read_row_argument(call: ast.Call) -> str | None:
+    """The dotted name passed as ``read_row``, or ``None`` if it is not a name."""
+    for keyword in call.keywords:
+        if keyword.arg != "read_row":
+            continue
+        value = keyword.value
+        if isinstance(value, ast.Name):
+            return value.id
+        if isinstance(value, ast.Attribute):
+            return value.attr
+    return None
+
+
+@pytest.fixture(name="transcript_scan_callers", scope="module")
+def _transcript_scan_callers() -> list[tuple[Path, str | None]]:
+    """Every call to `scan_tokens_by_model` in the package, with its row reader.
+
+    The tree is read once as text and only the files that mention the scanner
+    are parsed, so a census of ~1,100 modules costs a read rather than a parse.
+    """
+    callers: list[tuple[Path, str | None]] = []
+    for path in sorted(source_ast.PACKAGE.rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if _SCAN_FUNCTION not in text:
+            continue
+        for node in ast.walk(source_ast.parse_source(text, str(path))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name == _SCAN_FUNCTION:
+                callers.append((path, _read_row_argument(node)))
+    return callers
+
+
+def _import_package_module(path: Path):
+    relative = path.relative_to(source_ast.PACKAGE.parent).with_suffix("")
+    return importlib.import_module(".".join(relative.parts))
+
+
+def test_every_transcript_scan_caller_keys_rows_per_request(transcript_scan_callers):
+    """AC1, proven for the class rather than for the one call site that has it.
+
+    A count of today's callers is evidence about today; an enumeration is
+    evidence about the next one. A new caller that hands the index rows with no
+    per-request identity fails here instead of quietly becoming a second
+    instance of this defect.
+    """
+    assert transcript_scan_callers, (
+        f"no caller of {_SCAN_FUNCTION} was found; the census matched nothing, "
+        "which is not the same as every caller passing"
+    )
+
+    stamp = _recent(1)
+    block_one, block_two = _fanout_rows(timestamp=stamp)[:2]
+    other = _usage_row(timestamp=stamp, request_id="req_other", output_tokens=5)
+
+    for path, read_row_name in transcript_scan_callers:
+        where = f"{path}:{_SCAN_FUNCTION}"
+        assert read_row_name, f"{where} passes no named read_row, so its rows cannot be checked"
+        read_row = getattr(_import_package_module(path), read_row_name, None)
+        assert callable(read_row), f"{where} names a read_row this census cannot resolve"
+
+        rows = [read_row(block_one), read_row(block_two), read_row(other)]
+        assert all(row is not None for row in rows), (
+            f"{where}'s read_row does not account a Claude assistant usage row; "
+            "if it reads another writer's format, give this census a sample of it"
+        )
+        first, second, unrelated = rows
+        assert first.key and first.key == second.key, (
+            f"{where}'s read_row gives two blocks of ONE API response different "
+            "identities, so that response is counted once per block"
+        )
+        assert unrelated.key != first.key, (
+            f"{where}'s read_row gives two DIFFERENT requests the same identity, "
+            "so one of them is dropped from the breakdown"
+        )
+
+
 # --- Snapshot cache ----------------------------------------------------------
 
 
@@ -1477,6 +1876,45 @@ def test_stored_snapshot_reports_the_reading_age_not_now(tmp_path, monkeypatch):
     assert snapshot["providers"][0]["from_cache"] is True
 
 
+def _codex_reading(**fields) -> usage_service.ProviderUsage:
+    return usage_service.ProviderUsage(provider="codex", logged_in=True, **fields)
+
+
+def _meter() -> usage_service.UsageMeter:
+    return usage_service.UsageMeter(
+        key="primary", label="Weekly", used=10.0, limit=100.0, unit="percent"
+    )
+
+
+def test_a_local_reading_keeps_its_own_age_through_the_cache(tmp_path, monkeypatch):
+    """A Codex transcript from days ago was cached just now. Served back after a
+    restart, or when the live route fails, it must not read as just fetched."""
+    recorded = "2026-07-02T08:00:00+00:00"
+    _, entry = usage_service._resolve_provider_with_cache(
+        _codex_reading(observed_at=recorded, meters=[_meter()]), {}
+    )
+    cache_path = tmp_path / usage_service.USAGE_CACHE_FILENAME
+    cache_path.write_text(json.dumps({"codex": entry}), encoding="utf-8")
+    monkeypatch.setattr(usage_service, "_usage_cache_path", lambda: cache_path)
+
+    snapshot = usage_service.snapshot_from_stored_cache()
+    failed, _ = usage_service._resolve_provider_with_cache(
+        _codex_reading(error="offline"), {"codex": entry}
+    )
+
+    assert snapshot["providers"][0]["cached_at"] == recorded
+    assert snapshot["fetched_at"] == recorded
+    assert (failed.from_cache, failed.cached_at) == (True, recorded)
+
+
+def test_a_cached_entry_without_meters_is_not_served(monkeypatch):
+    """There is nothing in it to show, so the live failure stands on its own."""
+    live = _codex_reading(error="offline")
+    empty = {"provider": "codex", "logged_in": True, "meters": [], "cached_at": "2026-07-05"}
+
+    assert usage_service._resolve_provider_with_cache(live, {"codex": empty}) == (live, None)
+
+
 def test_stored_snapshot_is_none_when_nothing_has_been_read(tmp_path, monkeypatch):
     monkeypatch.setattr(usage_service, "_usage_cache_path", lambda: tmp_path / "absent.json")
 
@@ -1496,3 +1934,180 @@ def test_stored_snapshot_is_none_when_nothing_has_been_read(tmp_path, monkeypatc
 )
 def test_the_claude_plan_label_reads_the_subscription_and_its_tier(oauth, label):
     assert usage_service._claude_plan_label(oauth) == label
+
+
+# --- Model-scoped weekly limit -------------------------------------------------
+
+
+def _scoped(model: str, percent, kind: str = "weekly_scoped", resets_at=None) -> dict:
+    entry = {"kind": kind, "scope": {"model": {"display_name": model}}}
+    if percent is not None:
+        entry["percent"] = percent
+    if resets_at is not None:
+        entry["resets_at"] = resets_at
+    return entry
+
+
+def test_fable_weekly_meter_comes_from_the_first_matching_scoped_limit():
+    """Only a weekly_scoped entry for Fable that carries a percent becomes the meter,
+    and only the first such entry: a later duplicate must not add a second meter."""
+    body = {
+        "limits": [
+            "not-an-entry",
+            _scoped("Sonnet", 7),
+            _scoped("Fable", 5, kind="weekly"),
+            _scoped("Fable", None),
+            _scoped("Fable", 61, resets_at="2026-08-09T12:00:00Z"),
+            _scoped("Fable", 99),
+        ]
+    }
+
+    meters = usage_service._claude_meters_from_body(body)
+
+    assert [(m.key, m.label, m.used, m.percent_used) for m in meters] == [
+        ("scoped_fable", "Fable weekly", 61.0, 61.0)
+    ]
+    assert meters[0].resets_at == "2026-08-09T12:00:00+00:00"
+    assert meters[0].limit == 100.0
+
+
+@pytest.mark.parametrize("limits", [None, {"kind": "weekly_scoped"}, []])
+def test_no_scoped_meter_without_a_list_of_limits(limits):
+    meters = usage_service._claude_meters_from_body(
+        {"five_hour": {"utilization": 10.0}, "limits": limits}
+    )
+
+    assert [m.key for m in meters] == ["five_hour"]
+
+
+# --------------------------------------------------------------------------
+# lg-code-knowledge-1335, AC2: `share_percent` is not-applicable over a zero
+# grand total, and the nullable is never coerced back to a number at a
+# boundary.
+#
+# NOTE for the implementer and for review: the zero-denominator arm at
+# `usage_service.py:584` is not reachable through `_scan_claude_logs`' own
+# inputs. `_transcript_row` returns None for any row whose tokens are `<= 0`,
+# so a non-empty `totals` always sums above zero; `_scan_cursor_activity`'s
+# arm at `:960` is likewise unreachable, because `COUNT(*)` per GROUP BY is
+# never 0. The guard is therefore exercised at the seam below the function
+# (`scan_tokens_by_model`, the filesystem scanner) rather than through a
+# transcript fixture that cannot produce it. The reachable half of this
+# criterion is the cache boundary.
+# --------------------------------------------------------------------------
+
+
+def test_a_zero_grand_total_leaves_the_share_not_applicable():
+    """AC2. `share_percent is None`, never 0.
+
+    A zero share says "this model is 0% of the activity"; the honest answer
+    when nothing was counted is that there is no share to report. The scanner
+    is patched rather than fed a transcript because no transcript can produce
+    a zero total (see the note above).
+    """
+    with patch.object(usage_service, "scan_tokens_by_model", return_value={"claude-opus-5": 0.0}):
+        items = usage_service._scan_claude_logs()
+
+    assert [item.name for item in items] == ["claude-opus-5"]
+    assert items[0].share_percent is None
+
+
+def test_a_measured_zero_share_is_still_a_zero():
+    """Kills the mutant that returns None whenever the share rounds to nothing.
+
+    One model with a single token beside one with a million has a real share
+    of ~0.0001%, which is a measurement and not an absence. A helper that
+    collapsed a falsy result to None would pass the test above and erase it.
+    """
+    with patch.object(
+        usage_service,
+        "scan_tokens_by_model",
+        return_value={"big": 1_000_000.0, "tiny": 1.0},
+    ):
+        items = usage_service._scan_claude_logs()
+
+    shares = {item.name: item.share_percent for item in items}
+    assert shares["big"] is not None and shares["big"] > 99
+    assert shares["tiny"] is not None
+    assert shares["tiny"] < 1
+
+
+def test_the_breakdown_item_serialises_a_missing_share_as_null():
+    """AC2. The nullable reaches the wire.
+
+    `as_dict` rounds `share_percent` to one place, which raises `TypeError` on
+    None today. The payload must carry `null` rather than 0 — the client keys
+    its muted em-dash off exactly this.
+    """
+    item = usage_breakdown.UsageBreakdownItem(
+        name="claude-opus-5", amount=0.0, unit="tokens", share_percent=None
+    )
+
+    assert item.as_dict()["share_percent"] is None
+
+
+def test_a_cached_null_share_is_not_rehydrated_as_zero():
+    """AC2. `None` means not-applicable and is never coerced at the boundary.
+
+    `_breakdown_from_cache` reads `float(row.get("share_percent") or 0)`, so a
+    `null` written by the branch above comes back as `0.0` — the defect
+    reintroduced one layer down, after the fix. Named because it is invisible
+    from the producer's own tests: every test above passes with this coercion
+    in place.
+    """
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 0.0, "unit": "tokens", "share_percent": None}]
+    )
+
+    assert [item.name for item in rehydrated] == ["claude-opus-5"]
+    assert rehydrated[0].share_percent is None
+
+
+def test_a_cached_real_share_still_rehydrates_as_a_number():
+    """The control for the test above: removing the `or 0` must not turn every
+    cached share into None."""
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 10.0, "unit": "tokens", "share_percent": 79.2}]
+    )
+
+    assert rehydrated[0].share_percent == 79.2
+
+
+def test_a_cached_share_that_is_absent_entirely_is_also_not_applicable():
+    """A row written before this change carries no `share_percent` key at all.
+
+    Reading it as 0 would claim a measured zero share for every cached entry
+    from before the migration; the honest answer is the same not-applicable
+    the null arm gets.
+    """
+    rehydrated = usage_service._breakdown_from_cache(
+        [{"name": "claude-opus-5", "amount": 10.0, "unit": "tokens"}]
+    )
+
+    assert rehydrated[0].share_percent is None
+
+
+def test_the_provider_payload_carries_a_null_share_through_to_the_client():
+    """The whole serialisation path, not the one dataclass.
+
+    `GET /api/usage` returns the dict `ProviderUsage.as_dict()` builds, with
+    no Pydantic response model between it and the client, so this is the last
+    place a `None` can be coerced before `UsageModal.tsx:122` meets it. Every
+    test above can pass while `ProviderUsage.as_dict` still rounds the share
+    on its way out.
+    """
+    provider = usage_service.ProviderUsage(
+        provider="claude",
+        logged_in=True,
+        breakdown=[
+            usage_breakdown.UsageBreakdownItem(
+                name="claude-opus-5", amount=0.0, unit="tokens", share_percent=None
+            ),
+            usage_breakdown.UsageBreakdownItem(
+                name="claude-sonnet-5", amount=10.0, unit="tokens", share_percent=79.24
+            ),
+        ],
+    )
+
+    shares = [item["share_percent"] for item in provider.as_dict()["breakdown"]]
+    assert shares == [None, 79.2]

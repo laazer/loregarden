@@ -41,6 +41,20 @@ def reset_cache() -> None:
         _taken_at = 0.0
 
 
+def join_refresh(timeout: float) -> bool:
+    """Wait at most ``timeout`` for a background refresh; True once none is running.
+
+    For tests: a refresh still in flight when a test ends calls the providers and
+    writes the on-disk cache under whatever the next test has patched in.
+    """
+    with _lock:
+        thread = _refresh_thread
+    if thread is None:
+        return True
+    thread.join(timeout)
+    return not thread.is_alive()
+
+
 def read_usage_snapshot(*, force: bool = False) -> dict[str, Any]:
     """The current usage snapshot. ``force`` waits for live provider numbers."""
     if force:

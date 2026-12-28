@@ -1,10 +1,7 @@
 """The `/api/workspaces/runtime-options` payload.
 
-It lives here rather than in ``cli_settings`` because the three discovery
-modules import ``ADAPTER_BINARIES`` from ``cli_settings``, so a payload built
-there could only reach them through function-local imports. Moving the one
-function that needs them puts those imports at module level and removes the
-cycle instead of dodging it.
+It lives here rather than in ``cli_settings`` so the payload that reads the
+three probes stays apart from the static catalogs.
 
 ``cli_settings`` keeps the static catalogs and ``resolve_runtime_effective``;
 nothing in here reads the database.
@@ -24,7 +21,7 @@ from loregarden.services.cli_settings import (
     cli_adapter_options,
     resolve_runtime_effective,
 )
-from loregarden.services.codex_discovery import codex_model_options
+from loregarden.services.codex_discovery import codex_model_options, codex_unlisted_model_options
 from loregarden.services.lmstudio_discovery import lmstudio_model_options
 from loregarden.services.opencode_discovery import opencode_model_options
 
@@ -52,6 +49,7 @@ def runtime_options_payload(
         "claude_models": CLAUDE_MODEL_OPTIONS,
         "cursor_models": CURSOR_MODEL_OPTIONS,
         "codex_models": codex_models,
+        "codex_unlisted_models": codex_unlisted_model_options(),
         "lmstudio_models": lmstudio_models,
         "opencode_models": opencode_models,
         "claude_efforts": CLAUDE_EFFORT_OPTIONS,

@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     ExitActionResolution,
     OperatorJudgmentRequirement,
     OrchestrationRun,
+    OrchestrationRunStatus,
     QueuedRun,
     StageReportStatus,
     Ticket,
@@ -39,10 +40,10 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.services.tickets.ticket_service import TicketService
 
 # Where a workspace points when the test never said. Absolute and deliberately
 # nonexistent, because `resolve_workspace_root` resolves a *relative* path
@@ -76,6 +77,43 @@ def make_workspace(
     return workspace
 
 
+def make_workspace_with_workflow(
+    session: Session,
+    *,
+    slug: str,
+    like: str = "loregarden",
+    repo_path: str = NO_REPO,
+) -> Workspace:
+    """A workspace that can hold executable work items, not merely exist.
+
+    `make_workspace` leaves `workflow_template_id` unset, and `create_ticket`
+    refuses an executable work item in a workspace with no template ("Workspace
+    has no workflow template for executable work items") — so every suite that
+    puts tickets in a SECOND workspace has had to wire one by hand, which half a
+    dozen of them do inline. A real workspace is bootstrapped with a template;
+    this is the factory for one, borrowing the template the seeded workspace
+    already uses rather than inventing a second.
+
+    Left as a separate factory rather than folded into `make_workspace`, because
+    a workspace with no template is a real state some suites need to exercise.
+    """
+    workspace = make_workspace(session, slug=slug, repo_path=repo_path)
+    if workspace.workflow_template_id:
+        return workspace
+    home = session.exec(select(Workspace).where(Workspace.slug == like)).first()
+    if home and home.workflow_template_id:
+        workspace.workflow_template_id = home.workflow_template_id
+        session.add(workspace)
+        session.commit()
+        session.refresh(workspace)
+    return workspace
+
+
+#: What a ticket built here says done means, so it is runnable (AC1). One
+#: criterion, because the count is never the point — only whether there are any.
+DEFAULT_CRITERIA: list[str] = ["It does what the ticket says"]
+
+
 def make_ticket(
     session: Session,
     *,
@@ -101,6 +139,11 @@ def make_ticket(
     #: each call site: the census in `test_ticket_size_guard.py` counts every
     #: module that writes that column, and one named exception is cheaper to
     #: keep honest than one per caller (lg-milestone-that-2250).
+    #: Tickets here are RUNNABLE by default. A leaf with no acceptance criteria is
+    #: held at every work driver (lg-work-model-2853 AC1), so a criteria-less
+    #: default would make every suite that starts work assert the hold rather than
+    #: the behaviour it is about. `None` means "the default criterion"; pass `[]`
+    #: to build the criteria-less leaf the hold exists for, and say so at the call.
     acceptance_criteria: list[str] | None = None,
 ) -> Ticket:
     if ticket_id:
@@ -114,18 +157,38 @@ def make_ticket(
         work_item_type=work_item_type,
         parent_ticket_id=parent_ticket_id,
         description=description,
-        acceptance_criteria_json=serialize_criteria(acceptance_criteria),
+        acceptance_criteria_json=serialize_criteria(
+            DEFAULT_CRITERIA if acceptance_criteria is None else acceptance_criteria
+        ),
     )
     if ticket_id:
         ticket.id = ticket_id
     if state is not None:
         ticket.state = state
-        if state in RESOLVED_STATES:
+        if state in CLOSED_TICKET_STATES:
             ticket.resolved_at = resolved_at or utcnow()
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
     return ticket
+
+
+def make_runnable(session: Session, *tickets: Ticket) -> None:
+    """Give already-created tickets the criterion that makes them runnable.
+
+    For a fixture that builds its ticket through `TicketService.create_ticket` or
+    `Ticket(...)` rather than `make_ticket`: a leaf with no acceptance criteria is
+    held at every work driver (lg-work-model-2853 AC1), so a suite about
+    scheduling, queueing or retrying has to say that its tickets are runnable
+    work. One place for the wording, so it cannot drift from `make_ticket`'s own
+    default.
+    """
+    for ticket in tickets:
+        ticket.acceptance_criteria_json = serialize_criteria(DEFAULT_CRITERIA)
+        session.add(ticket)
+    session.commit()
+    for ticket in tickets:
+        session.refresh(ticket)
 
 
 def make_workspace_ticket(
@@ -134,6 +197,9 @@ def make_workspace_ticket(
     *,
     slug: str = "loregarden",
     state: TicketState = TicketState.IN_PROGRESS,
+    #: Passed through to `make_ticket`, so `None` is its runnable-by-default
+    #: criterion and `[]` is the criteria-less leaf the start hold exists for.
+    acceptance_criteria: list[str] | None = None,
 ) -> Ticket:
     """A ticket in an already-seeded workspace, looked up by slug.
 
@@ -150,6 +216,7 @@ def make_workspace_ticket(
         external_id=external_id,
         title=external_id,
         state=state,
+        acceptance_criteria=acceptance_criteria,
     )
 
 
@@ -241,12 +308,24 @@ def make_orchestration_run(
     ticket_id: str,
     orchestration_run_id: str | None = None,
     run_code: str = "ORCH-1",
+    status: OrchestrationRunStatus = OrchestrationRunStatus.QUEUED,
 ) -> OrchestrationRun:
+    """An orchestration run on an existing ticket.
+
+    `status` is a constructor argument rather than something the caller assigns
+    afterwards, because `tests/test_orchestration_start_keys.py` holds a
+    repo-wide invariant that exactly one module assigns an
+    `OrchestrationRunStatus` to a `.status` attribute — the single writer that
+    releases the lane. A scenario that wants a run already RUNNING says so
+    here; it must not become a second apparent writer of that status.
+    """
     if orchestration_run_id:
         existing = session.get(OrchestrationRun, orchestration_run_id)
         if existing:
             return existing
-    run = OrchestrationRun(workspace_id=workspace_id, ticket_id=ticket_id, run_code=run_code)
+    run = OrchestrationRun(
+        workspace_id=workspace_id, ticket_id=ticket_id, run_code=run_code, status=status
+    )
     if orchestration_run_id:
         run.id = orchestration_run_id
     session.add(run)

@@ -50,7 +50,8 @@ def read_cursor_ide_access_token() -> str | None:
         if not row or not row[0]:
             return None
         raw = row[0]
-        if isinstance(raw, bytes):
+        # isinstance: sqlite3 returns the value as bytes or str
+        if isinstance(raw, bytes):  # py-org: allow-isinstance
             token = raw.decode("utf-8")
         else:
             token = str(raw)

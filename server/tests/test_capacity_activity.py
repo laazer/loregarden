@@ -28,25 +28,25 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.capacity_activity import (
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.capacity_activity import (
     HUNG_AFTER_SECONDS,
     SAMPLE_INTERVAL_SECONDS,
     CpuSync,
     lease_activity,
     parse_cpu_time,
     parse_process_table,
-    read_tree_cpu,
-    tree_cpu_seconds,
+    read_tree_usage,
+    tree_usage,
 )
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity.capacity_run import (
     CapacityQueueStalled,
     CapacityRequest,
     acquire,
     run_holding,
 )
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_ledger import load_pool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
@@ -112,10 +112,12 @@ def test_cpu_time_is_read_as_ps_prints_it_on_either_platform(printed, seconds) -
 
 
 def test_the_tree_is_every_descendant_and_not_the_root_or_its_siblings() -> None:
+    """`rss` is the fourth column now, in kilobytes; the tree walk is unchanged."""
     table = parse_process_table(
-        "  10     1   5:00.00\n  20    10   0:01.00\n  30    20   0:02.50\n  40     1   9:00.00\n\n"
+        "  10     1   5:00.00  1024\n  20    10   0:01.00  2048\n"
+        "  30    20   0:02.50  512\n  40     1   9:00.00  4096\n\n"
     )
-    assert tree_cpu_seconds(table, 10) == {20: 1.0, 30: 2.5}
+    assert tree_usage(table, 10) == {20: (1.0, 2.0), 30: (2.5, 0.5)}
 
 
 def test_a_busy_grandchild_is_seen_by_the_real_ps() -> None:
@@ -125,11 +127,11 @@ def test_a_busy_grandchild_is_seen_by_the_real_ps() -> None:
         deadline = time.monotonic() + 25
         used = 0.0
         while used < 0.2 and time.monotonic() < deadline:
-            used = sum(read_tree_cpu(parent.pid).values())
+            used = sum(cpu for cpu, _rss in read_tree_usage(parent.pid).values())
         assert used >= 0.2
-        assert parent.pid in read_tree_cpu(os.getpid())
+        assert parent.pid in read_tree_usage(os.getpid())
     finally:
-        for pid in read_tree_cpu(parent.pid):
+        for pid in read_tree_usage(parent.pid):
             os.kill(pid, 9)
         parent.kill()
         parent.wait()
@@ -137,7 +139,7 @@ def test_a_busy_grandchild_is_seen_by_the_real_ps() -> None:
 
 def test_the_ps_that_reads_the_tree_is_not_part_of_it() -> None:
     """It is started from inside the tree, so it would read as the command working."""
-    assert read_tree_cpu(os.getpid()) == {}
+    assert read_tree_usage(os.getpid()) == {}
 
 
 class _Samples:
@@ -145,7 +147,10 @@ class _Samples:
 
     def __init__(self, engine, lease_id: str) -> None:
         self.now = 1000.0
-        self.cpu: dict[int, float] = {}
+        self.cpu: dict[int, tuple[float, float]] = {}
+        #: These cases are about CPU, so every process is given the same
+        #: resident figure and the memory half of the sample holds still.
+        self.resident_mb = 100.0
         self.error: Exception | None = None
         self.lines: list[str] = []
         self.sync = CpuSync(
@@ -157,14 +162,14 @@ class _Samples:
             clock=lambda: self.now,
         )
 
-    def _read(self, _root: int) -> dict[int, float]:
+    def _read(self, _root: int) -> dict[int, tuple[float, float]]:
         if self.error is not None:
             raise self.error
         return dict(self.cpu)
 
     def take(self, cpu: dict[int, float], *, after: float = SAMPLE_INTERVAL_SECONDS) -> None:
         self.now += after
-        self.cpu = cpu
+        self.cpu = {pid: (spent, self.resident_mb) for pid, spent in cpu.items()}
         self.sync.sample()
 
 
@@ -219,7 +224,9 @@ def test_a_locked_database_is_said_and_does_not_stop_the_sampling(
     lease_id = _hold(session).id
     samples = _Samples(isolated_db, lease_id)
     locked = OperationalError("UPDATE", {}, Exception("database is locked"))
-    with mock.patch("loregarden.services.capacity_activity.record_cpu_sample", side_effect=locked):
+    with mock.patch(
+        "loregarden.services.capacity.capacity_activity.record_cpu_sample", side_effect=locked
+    ):
         samples.take({7: 1.0})
     assert len(samples.lines) == 1
     assert _stamps(session, lease_id, samples, {7: 30.0}) == (True, True)
@@ -328,18 +335,18 @@ def test_a_held_command_is_sampled_and_a_sleeping_one_goes_idle(
     os.mkfifo(release)
     seen = 0
 
-    def only_the_command(root: int) -> dict[int, float]:
+    def only_the_command(root: int) -> dict[int, tuple[float, float]]:
         nonlocal seen
-        tree = read_tree_cpu(root)
+        tree = read_tree_usage(root)
         held = int(pid_file.read_text()) if pid_file.exists() else None
-        found = {pid: spent for pid, spent in tree.items() if pid == held}
+        found = {pid: usage for pid, usage in tree.items() if pid == held}
         seen += bool(found)
         if seen >= 3:
             _release(release)
         return found
 
     ticks = itertools.count(step=0.5)
-    with mock.patch("loregarden.services.capacity_run.CpuSync") as sync:
+    with mock.patch("loregarden.services.capacity.capacity_run.CpuSync") as sync:
         sync.side_effect = lambda factory, lease_id, report: CpuSync(
             factory,
             lease_id,

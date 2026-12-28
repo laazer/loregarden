@@ -37,6 +37,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.artifact_records import (
     RUN_CONTEXT_ARTIFACT_TITLE,
     run_log_artifact_title,
@@ -50,10 +51,19 @@ from loregarden.testing.factories import (
     make_ticket,
     make_workspace,
 )
-from loregarden.testing.prod_shape_activity import add_activity
+from loregarden.testing.prod_shape_activity import (
+    AgentRunShape,
+    add_activity,
+    add_agent_outcomes,
+)
+from loregarden.testing.prod_shape_canaries import MEASURED_NIGHTS, add_canary_shape
+from loregarden.testing.prod_shape_cycles import CycleSummary, add_cycle_history
+from loregarden.testing.prod_shape_fallback import add_fallback_shape
 from loregarden.testing.prod_shape_findings import add_invariant_findings
+from loregarden.testing.prod_shape_friction import FrictionSummary, add_friction_shape
 from loregarden.testing.prod_shape_handoffs import handoff_doc
 from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
+from loregarden.testing.prod_shape_lanes import add_lane_shape
 from loregarden.testing.prod_shape_merge_queue import (
     MERGE_QUEUE_WORKSPACE,
     add_merge_queue_shape,
@@ -248,11 +258,23 @@ class ProdShapeSummary(BaseModel):
     landings: int
     ci_attempts: int
     activity_events: int
+    #: Agent Studio's index: the agents, and the observed run history it ranks
+    #: them by (`prod_shape_activity.add_agent_outcomes`).
+    agent_outcomes: AgentRunShape
     tree: TreeSummary
     #: The reference library's sources (`prod_shape_survey`).
     survey_sources: int
     #: Merge queue entries on loregarden (`prod_shape_merge_queue`).
     merge_queue_entries: int
+    #: Slots held right now, out of the configured lanes (`prod_shape_lanes`).
+    occupied_lanes: int
+    #: Nightly canary rows across the workspaces (`prod_shape_canaries`).
+    canary_nights: int
+    #: Attempt history for the finished pieces, which is what makes the cycle
+    #: unit measurable over the scenario (`prod_shape_cycles`).
+    cycles: CycleSummary
+    #: The Friction tab's loops, groups and evidence (`prod_shape_friction`).
+    friction: FrictionSummary
 
 
 #: The workspace the surfaces under test are read over: loregarden carries the
@@ -374,10 +396,15 @@ def _memory(
     # The graph stamps records from the clock at one-second resolution and lists
     # them newest first with no tie-break, so a seed that crossed a second
     # boundary at a different record came out in a different order (seen as a
-    # 1-in-5 flake of the recorded fixture). Spread them over fixed times.
+    # 1-in-5 flake of the recorded fixture). Spread them an hour apart, ending
+    # at the build. Not at `_EPOCH`: memory curation calls a record untouched
+    # for 90 days "cold", so fixed stamps aged into a wall of cold proposals
+    # production does not have (2026-11-30, failing Visual QA on /memory/health).
+    # The recorded fixtures pin `updated_at`, so only the order reaches them.
+    newest = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     with graph.connection() as conn:
         for n in range(count):
-            stamp = (_EPOCH + timedelta(hours=n)).isoformat()
+            stamp = (newest - timedelta(hours=count - 1 - n)).isoformat()
             conn.execute(
                 "UPDATE memory_nodes SET created_at = ?, updated_at = ? WHERE id = ?",
                 (stamp, stamp, prod_shape_id(f"memory-{slug}", n)),
@@ -489,9 +516,15 @@ def build_prod_shape(
     worked_runs, worked_artifacts = _add_worked_history(
         session, all_tickets, random.Random(_RNG_SEED + 1)
     )
+    add_fallback_shape(
+        session,
+        make_workspace(session, slug=PRIMARY_WORKSPACE).id,
+        lambda n: prod_shape_id("worked-run", n),
+    )
     landings = _add_landings(session, all_tickets)
     ci_attempts = _add_ci_history(session, all_tickets)
     activity_events = add_activity(session, random.Random(_RNG_SEED + 2), prod_shape_id)
+    agent_outcomes = add_agent_outcomes(session, prod_shape_id)
     tree = add_tree_shape(
         session,
         all_tickets,
@@ -499,6 +532,15 @@ def build_prod_shape(
         prod_shape_id,
         scale=(len(all_tickets) + milestones) / TREE_CALIBRATION.tickets,
     )
+    # Its own stream too, and after the worked history so it does not reshuffle
+    # it: attempt history for every finished piece, which is what makes the
+    # cycle unit measurable over the scenario at all (`prod_shape_cycles`).
+    # After the nesting as well, and not only for the stream: pinning the
+    # instances starts every finished piece's stages, and
+    # `started_brick_children_guard` refuses a child hung under a started
+    # brick, so the scenario nests first and starts second, as the real thing
+    # does. Nothing between the two reads a run or an instance.
+    cycles = add_cycle_history(session, all_tickets, random.Random(_RNG_SEED + 4), prod_shape_id)
     memory = {}
     if graph_path is not None:
         for slug, count in CALIBRATION.memory.items():
@@ -522,6 +564,19 @@ def build_prod_shape(
         queue_roots,
         prod_shape_id,
     )
+    kept = next((id_, ext) for s, id_, ext, _st, _p in all_tickets if s == PRIMARY_WORKSPACE)
+    canary_nights = add_canary_shape(
+        session,
+        {slug: make_workspace(session, slug=slug).id for slug in MEASURED_NIGHTS},
+        kept,
+        prod_shape_id,
+    )
+    # After the initiatives, which is what decides which tickets are in a plan
+    # graph at all: the roll-up counts a loop only through filings on them.
+    friction = add_friction_shape(session, all_tickets, prod_shape_id)
+    # Two lanes held, so the queue's own surfaces (the Lanes board, the Machine
+    # Floor) have someone working in them rather than an empty pool.
+    occupied_lanes = add_lane_shape(session, all_tickets, prod_shape_id)
     # Last: other shapes look for a ticket that holds nothing yet.
     findings += add_invariant_findings(session, all_tickets, prod_shape_id)
     return ProdShapeSummary(
@@ -537,9 +592,14 @@ def build_prod_shape(
         landings=landings,
         ci_attempts=ci_attempts,
         activity_events=activity_events,
+        agent_outcomes=agent_outcomes,
         tree=tree,
         survey_sources=survey_sources,
         merge_queue_entries=merge_queue_entries,
+        occupied_lanes=occupied_lanes,
+        canary_nights=canary_nights,
+        cycles=cycles,
+        friction=friction,
     )
 
 
@@ -577,7 +637,7 @@ def _add_landings(session: Session, tickets: list) -> int:
 
 
 def _add_findings(session: Session, tickets: list, rng: random.Random) -> int:
-    finished = [t for t in tickets if t[3] in (TicketState.DONE, TicketState.WONT_DO)]
+    finished = [t for t in tickets if t[3] in CLOSED_TICKET_STATES]
     live = [t for t in tickets if t[3] in (TicketState.IN_PROGRESS, TicketState.BLOCKED)]
     # Several findings per ticket, one per (condition, stage) — the upsert key.
     targets = [finished[i % 34] for i in range(CALIBRATION.findings_on_finished)] + [
@@ -648,7 +708,7 @@ _WORKED_PIPELINE: list[tuple[str, list[tuple[str, str]], list[RunStatus]]] = [
         [("planner", f"plan-{lens}") for lens in ("simplest", "risk", "seams", "user", "ops")],
         [RunStatus.SUCCEEDED] * 5,
     ),
-    ("ui-design", [("ui_design_decision", "")], [RunStatus.SUCCEEDED]),
+    ("ui-design", [("ui-design-decision", "")], [RunStatus.SUCCEEDED]),
     ("plan-synthesis", [("planner", "plan-synthesis")], [RunStatus.SUCCEEDED]),
     ("spec", [("spec", "")], [RunStatus.FAILED, RunStatus.SUCCEEDED]),
     ("test-design", [("test_designer", "")], [RunStatus.SUCCEEDED]),

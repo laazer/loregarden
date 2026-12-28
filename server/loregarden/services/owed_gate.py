@@ -34,14 +34,14 @@ from loregarden.models.domain import (
     Ticket,
     WorkflowStageDef,
 )
-from loregarden.services.gate_runner import GateRunResult
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.gates.gate_runner import GateRunResult
+from loregarden.services.stages.stage_retry_budget import (
     foreign_gate_failure_artifact_title,
     gate_failure_artifact_title,
 )
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
@@ -114,11 +114,18 @@ def gate_settled(session: Session, run: AgentRun) -> bool:
     artifact as it reroutes or blocks, or lets the ticket past somebody else's
     violation. A failing one with no such artifact was cut off part-way (a
     driver killed while the mechanical fixers ran), so the gate is still owed.
+
+    One that reached no verdict (UNAVAILABLE, TIMEOUT) never concludes: the gate
+    did not run, so it is still owed whatever was filed after it. That is what
+    lets `unrun_gate_resume` re-run it, including on a ticket whose block predates
+    the parking (filed then under the gate-failure title, lg-tickets-reach-2977).
     """
     latest = _latest_evaluation(session, run)
     if latest is None:
         return False
     event, payload = latest
+    if payload.outcome.reached_no_verdict:
+        return False
     if payload.outcome in _LET_THROUGH:
         return True
     acted = session.exec(

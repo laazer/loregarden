@@ -13,6 +13,29 @@
   gap: 8px;
 }
 
+/* The header's gap is the only spacing between its rows: the attention card and
+   the merge-queue line each carry a margin for where they stand alone, which
+   here stacked to 28px between two cards that belong together. */
+.ticket-page-header > .attn,
+.ticket-page-header > .mq-strip {
+  margin: 0;
+}
+
+/* Stacked, the two cards read as one list: the attention rows take the strip's
+   inset (12px, and 8px tall, so the cards are one height), and both labels take
+   one width, centred, so the words after them start in one column. 112px fits
+   "Landed on main" and "Landing on main"; a longer label ("Left the merge
+   queue") grows past it rather than wrapping. */
+.ticket-page-header > .attn .attn-row {
+  padding: 8px 12px;
+}
+
+.ticket-page-header > .attn .attn-label,
+.ticket-page-header > .mq-strip .mq-strip-lead {
+  min-width: 112px;
+  text-align: center;
+}
+
 /* The header and the main column's tabs sit on the app's night sky, as the
    chat thread does; their borders keep them apart from what is below. */
 .ticket-page .tab-bar {
@@ -149,8 +172,7 @@
   display: contents;
 }
 
-.ticket-page-meta-btn,
-.ticket-page-meta .ticket-history-toggle {
+.ticket-page-meta-btn {
   padding: 2px 6px;
   border-radius: 6px;
   font-size: var(--fs-small);
@@ -162,21 +184,9 @@
 }
 
 .ticket-page-meta-btn:hover,
-.ticket-page-meta-btn:focus-visible,
-.ticket-page-meta .ticket-history-toggle:hover,
-.ticket-page-meta .ticket-history-toggle:focus-visible,
-.ticket-page-meta .ticket-history-toggle[aria-expanded="true"] {
+.ticket-page-meta-btn:focus-visible {
   background: var(--bg2);
   color: var(--tx);
-}
-
-.ticket-page-meta .ticket-history {
-  display: contents;
-}
-
-.ticket-page-meta .ticket-history-list {
-  flex-basis: 100%;
-  margin: 4px 0 0;
 }
 
 .ticket-page-body {
@@ -534,4 +544,12 @@
   .ticket-split-bar {
     width: 100%;
   }
+}
+
+/* The Chat view gives the thread the height: a one-line title (whole on hover). */
+.ticket-page--chat .ticket-page-title {
+  font-size: var(--fs-lead);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

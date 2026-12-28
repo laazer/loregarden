@@ -24,13 +24,15 @@ from __future__ import annotations
 
 import os
 import subprocess
-import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, AgentTransport, RunStatus
-from loregarden.services.run_output_files import (
+from loregarden.services.runs import run_output_files
+from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     RunOutputTail,
     attach_command,
@@ -57,11 +59,11 @@ def run_log_dir_fixture(tmp_path, monkeypatch) -> Path:
 # --- S1: the stem, the paths, the session name, the attach command ----------
 
 
-def test_the_run_log_dir_setting_resolves_against_the_repo_root():
+def test_the_run_log_dir_setting_resolves_against_the_repo_root(resolved_run_log_dir):
     """AC21. Beside the other data dirs, not relative to whatever cwd a run had."""
-    assert Path(settings.run_log_dir).is_absolute()
-    assert Path(settings.run_log_dir).name == "run-logs"
-    assert Path(settings.run_log_dir).parent == Path(settings.repo_root) / "data"
+    assert Path(resolved_run_log_dir).is_absolute()
+    assert Path(resolved_run_log_dir).name == "run-logs"
+    assert Path(resolved_run_log_dir).parent == Path(settings.repo_root) / "data"
 
 
 def test_the_file_stem_carries_a_run_id_suffix():
@@ -476,10 +478,14 @@ def test_the_tail_sleeps_its_timeout_at_eof_rather_than_spinning(run_log_dir):
     path = run_log_dir / "idle.out"
     path.write_text("")
     tail = RunOutputTail(path)
+    beat = 0.2
+    slept: list[float] = []
 
-    started = time.monotonic()
-    assert tail.readline(timeout=0.2) is None
-    assert time.monotonic() - started >= 0.15
+    # The module's own sleep, recorded: the beat it takes is the assertion, and
+    # nothing here has to wait it out.
+    with mock.patch.object(run_output_files, "time", SimpleNamespace(sleep=slept.append)):
+        assert tail.readline(timeout=beat) is None
+    assert slept == [beat]
 
 
 def test_utf8_split_across_two_writes_is_not_mangled(run_log_dir):

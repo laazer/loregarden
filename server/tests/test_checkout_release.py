@@ -381,6 +381,11 @@ def _active_row_without_a_landing(
     session.refresh(run)
     tree.parent.mkdir(parents=True, exist_ok=True)
     git(repo, "worktree", "add", "-q", "-b", branch, str(tree))
+    # Work its base does not hold: a branch with nothing on it would read as
+    # having nothing to lose, and refuse as NOTHING_COMMITTED instead.
+    (tree / "unlanded.txt").write_text("work base has not seen\n")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "unlanded work")
     row = Worktree(
         workspace_id=workspace.id,
         agent_run_id=run.id,

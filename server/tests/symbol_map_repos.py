@@ -9,13 +9,24 @@ failure.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from loregarden.models.domain import SymbolKind, Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.models.domain import (
+    ExtractorTier,
+    ParseStatus,
+    SourceLanguage,
+    SymbolKind,
+    SymbolMapContent,
+    SymbolMapFile,
+    SymbolMapSymbol,
+    Workspace,
+)
+from loregarden.services.git.git_subprocess import run_git
 from sqlalchemy import event, text
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 from tests.repo_templates import from_template
 
 # --------------------------------------------------------------------------
@@ -296,16 +307,100 @@ def other_workspace_fixture(session: Session) -> Workspace:
     return ws
 
 
+#: Every symbol map table the models declare, children first.
+SYMBOL_MAP_TABLES = (
+    "symbol_map_content_symbols",
+    "symbol_map_checkout_files",
+    "symbol_map_contents",
+    "symbol_map_partitions",
+)
+
+
 @pytest.fixture(name="migrated_engine")
 def migrated_engine_fixture(tmp_path: Path):
-    """A database with every table except the three this ticket adds."""
+    """A database with every table except the symbol map's, as before 281."""
     engine = create_engine(f"sqlite:///{tmp_path / 'migrate.db'}")
     SQLModel.metadata.create_all(engine)
     with engine.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_symbols"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_files"))
-        conn.execute(text("DROP TABLE IF EXISTS symbol_map_partitions"))
+        for table in SYMBOL_MAP_TABLES:
+            conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
     return engine
+
+
+# --------------------------------------------------------------------------
+# One checkout's rows as they read: a file row with its content's fields, and
+# each symbol under the file row that names its content.
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileRow:
+    id: str
+    path: str
+    content_id: str
+    language: SourceLanguage
+    extractor_tier: ExtractorTier
+    parse_status: ParseStatus
+    parse_error: str
+    indexed_sha: str
+    index_built_at: datetime
+
+
+@dataclass(frozen=True)
+class SymbolRow:
+    id: str
+    file_id: str
+    content_id: str
+    name: str
+    qualified_name: str
+    kind: SymbolKind
+    line: int
+    parent: str
+    fingerprint: str
+
+
+def file_rows(session: Session, partition_id: str) -> dict[str, FileRow]:
+    rows = session.exec(
+        select(SymbolMapFile, SymbolMapContent)
+        .join(SymbolMapContent, SymbolMapContent.id == SymbolMapFile.content_id)
+        .where(SymbolMapFile.partition_id == partition_id)
+    ).all()
+    return {
+        file.path: FileRow(
+            id=file.id,
+            path=file.path,
+            content_id=file.content_id,
+            language=content.language,
+            extractor_tier=content.extractor_tier,
+            parse_status=content.parse_status,
+            parse_error=content.parse_error,
+            indexed_sha=file.indexed_sha,
+            index_built_at=file.index_built_at,
+        )
+        for file, content in rows
+    }
+
+
+def symbol_rows(session: Session, partition_id: str) -> list[SymbolRow]:
+    rows = session.exec(
+        select(SymbolMapSymbol, SymbolMapFile.id)
+        .join(SymbolMapFile, SymbolMapFile.content_id == SymbolMapSymbol.content_id)
+        .where(SymbolMapFile.partition_id == partition_id)
+    ).all()
+    return [
+        SymbolRow(
+            id=symbol.id,
+            file_id=file_id,
+            content_id=symbol.content_id,
+            name=symbol.name,
+            qualified_name=symbol.qualified_name,
+            kind=symbol.kind,
+            line=symbol.line,
+            parent=symbol.parent,
+            fingerprint=symbol.fingerprint,
+        )
+        for symbol, file_id in rows
+    ]
 
 
 @pytest.fixture(name="recorded_sql")
@@ -530,3 +625,352 @@ def empty_tree_repo_fixture(tmp_path: Path) -> Path:
 def _build_empty_tree_empty_tree_repo(root: Path) -> None:
     root = _init(root)
     _git(root, "commit", "-q", "--allow-empty", "-m", "chore: nothing yet")
+
+
+# --------------------------------------------------------------------------
+# Fingerprints and grounding (lg-code-knowledge-368).
+#
+# Scaffolding only. Nothing here imports the ticket's own modules, so a
+# collection error in `test_symbol_fingerprints.py` cannot take the 281 suite
+# down with it.
+# --------------------------------------------------------------------------
+
+#: The module whose every fingerprint is hardcoded in `GOLDEN_FINGERPRINTS`.
+#: Eight symbols, one of each shape `python_ast` records plus a decorated
+#: function and an async one, because an interpreter upgrade that changed
+#: `ast.unparse` for any one of those shapes would silently re-fingerprint a
+#: stored corpus (risk 2 / criterion 1).
+GOLDEN_MODULE = '''\
+"""A module whose every fingerprint is pinned by a golden test."""
+
+import os
+
+SCHEME_NAME = "sym1"
+RETRIES: int = 3
+
+
+class Ledger:
+    """A class whose fingerprint covers its whole body."""
+
+    def record(self, amount):
+        return amount + 1
+
+    async def flush(self):
+        return None
+
+
+def apply_stage_route(ticket, stage):
+    """The function the ticket's own opening paragraph names."""
+    return (ticket, stage)
+
+
+async def drain(queue):
+    while queue:
+        queue.pop()
+
+
+@staticmethod
+def decorated():
+    return os.sep
+'''
+
+#: qualified_name -> the fingerprint `fingerprint_for(ast.unparse(node))` must
+#: produce for that node of `GOLDEN_MODULE`, written at `pkg/golden.py`.
+#:
+#: Computed by execution on CPython 3.11.15 on 2026-11-18, which is the
+#: interpreter `server/pyproject.toml` pins the floor of. These are not a
+#: derivation anybody repeats at test time: the whole point is that an
+#: interpreter whose `ast.unparse` renders differently reds CI here rather
+#: than re-fingerprinting a stored corpus in silence.
+GOLDEN_FINGERPRINTS = {
+    "pkg.golden.SCHEME_NAME": "sym1:4749999d68f4058965e3db7b3237b399",
+    "pkg.golden.RETRIES": "sym1:0d1ef6fade671cafe52c988f990bbdaa",
+    "pkg.golden.Ledger": "sym1:1182bf44fbff1e964b930fc402925f04",
+    "pkg.golden.Ledger.record": "sym1:dcbd3346e34300fb69e72b85bd10778d",
+    "pkg.golden.Ledger.flush": "sym1:17cd1d9a2d16c9c4b4c290ef1425c51b",
+    "pkg.golden.apply_stage_route": "sym1:9405c71f785f3af8270b458e9e778ddb",
+    "pkg.golden.drain": "sym1:6754142da07de9ce3c7c3661fe4dfa49",
+    "pkg.golden.decorated": "sym1:cac5f843429edaad38bb85fa0106bedd",
+}
+
+#: Four functions, one per verdict the drift produces. Line numbers are
+#: asserted against `GROUNDING_BASE_LINES`; keep the two in step.
+GROUNDING_ALPHA = """\
+def steady(ticket):
+    return ticket.id
+
+
+def edited(ticket):
+    return ticket.id + 1
+
+
+def renamed_away(ticket):
+    return ticket.stage
+
+
+def moving_house(ticket):
+    return ticket.workspace_id
+"""
+
+#: `pkg/alpha.py` after the code moved on: one comment line at the top shifts
+#: every symbol below it, `edited`'s one statement changes, `renamed_away`
+#: becomes `gone_forever`, and `moving_house` leaves for `pkg/gamma.py`
+#: byte-identical.
+GROUNDING_ALPHA_DRIFTED = """\
+# One comment line, so every symbol below it moves.
+def steady(ticket):
+    return ticket.id
+
+
+def edited(ticket):
+    return ticket.id + 2
+
+
+def gone_forever(ticket):
+    return ticket.stage
+"""
+
+GROUNDING_GAMMA = """\
+def moving_house(ticket):
+    return ticket.workspace_id
+"""
+
+GROUNDING_TS = """\
+export function tsThing(): number {
+  return 1;
+}
+"""
+
+#: qualified_name -> (path, line) in the base tree.
+GROUNDING_BASE_LINES = {
+    "pkg.alpha.steady": ("pkg/alpha.py", 1),
+    "pkg.alpha.edited": ("pkg/alpha.py", 5),
+    "pkg.alpha.renamed_away": ("pkg/alpha.py", 9),
+    "pkg.alpha.moving_house": ("pkg/alpha.py", 13),
+}
+
+#: Where each anchored symbol ends up after the drift, for the two verdicts
+#: that carry a location.
+GROUNDING_DRIFTED_LOCATIONS = {
+    "pkg.alpha.steady": "pkg/alpha.py:2",
+    "pkg.alpha.moving_house": "pkg/gamma.py:1",
+}
+
+#: The TypeScript symbol's qualified name, in the regex tier's own spelling.
+TS_ANCHOR_NAME = "web/thing.ts#tsThing"
+
+
+@pytest.fixture(name="golden_repo")
+def golden_repo_fixture(tmp_path: Path) -> Path:
+    """`GOLDEN_MODULE` alone, so the golden hexes can be read off a real build."""
+    root = _init(tmp_path / "golden")
+    _write(root, "pkg/__init__.py", "")
+    _write(root, "pkg/golden.py", GOLDEN_MODULE)
+    _commit(root, "feat: the golden module")
+    return root
+
+
+@pytest.fixture(name="grounding_repo")
+def grounding_repo_fixture(tmp_path: Path) -> Path:
+    """The tree every verdict is measured against, BEFORE it drifts."""
+    root = _init(tmp_path / "grounding")
+    _write(root, "pkg/__init__.py", "")
+    _write(root, "pkg/alpha.py", GROUNDING_ALPHA)
+    _write(root, "web/thing.ts", GROUNDING_TS)
+    _commit(root, "feat: four anchorable functions")
+    return root
+
+
+def drift_grounding_repo(root: Path) -> str:
+    """Move the code on, and return the new HEAD sha.
+
+    A helper rather than a fixture because the order matters: anchors are
+    resolved against the tree as it was, and only then does it drift. Every
+    caller is itself a fixture, so a failure here is still an ERROR rather
+    than a plausible-looking red.
+    """
+    _write(root, "pkg/alpha.py", GROUNDING_ALPHA_DRIFTED)
+    _write(root, "pkg/gamma.py", GROUNDING_GAMMA)
+    return _commit(root, "refactor: edit one, rename one, move one")
+
+
+def commit_unindexed_change(root: Path) -> str:
+    """One commit nothing rebuilds the map for, so freshness reads SHA_MISMATCH."""
+    _write(root, "pkg/alpha.py", GROUNDING_ALPHA + "\n\ndef added_later(ticket):\n    return 0\n")
+    return _commit(root, "feat: a commit the map has not seen")
+
+
+# --------------------------------------------------------------------------
+# Adversarial edges of the 7-step rule (lg-code-knowledge-368, test-break).
+#
+# The ticket's own scenario gives each verdict one clean cause. These shapes
+# give two causes at once, which is where an ordered rule either holds its
+# order or quietly reports the wrong fact:
+#
+#   `duplicated`  one fingerprint in two files   -> step 6 with a tie to break
+#   `doubled`     one qualified name twice, the  -> step 4 must match ANY row,
+#                 NON-matching copy written first    not the first one it reads
+#   `forked`      edited in place AND copied     -> step 5 outranks step 6
+#                 away byte-identical
+# --------------------------------------------------------------------------
+
+#: Three functions whose drift collides, one per corner above.
+GROUNDING_BETA = """\
+def duplicated(x):
+    return x
+
+
+def forked(ticket):
+    return ticket.id
+
+
+def doubled(x):
+    return x + 1
+"""
+
+#: `pkg/beta.py` after the drift. `duplicated` has left for two files at once;
+#: `forked` keeps its name and loses its body; `doubled` is defined twice, the
+#: EDITED copy first, so an implementation that compares the first row it finds
+#: reports CHANGED for a symbol whose original body is still in the file.
+GROUNDING_BETA_DRIFTED = """\
+def forked(ticket):
+    return ticket.id + 1
+
+
+def doubled(x):
+    return x + 2
+
+
+def doubled(x):
+    return x + 1
+"""
+
+#: The byte-identical copy of the ORIGINAL `forked`, in a file of its own. Its
+#: fingerprint matches the anchor, and it must not rescue a symbol that is
+#: still present under its own name with a different body.
+GROUNDING_DELTA = """\
+def forked(ticket):
+    return ticket.id
+"""
+
+#: Two byte-identical landing sites for `duplicated`, so the MOVED lookup has
+#: a genuine collision to order. `aaa` sorts before `zzz`, which is the whole
+#: content of the "(path, line)" promise the grounding docstring makes.
+GROUNDING_DUPLICATE_COPY = """\
+def duplicated(x):
+    return x
+"""
+
+#: The three anchors the edges scenario stamps, and what each must decide.
+EDGE_ANCHORS = ("pkg.beta.duplicated", "pkg.beta.forked", "pkg.beta.doubled")
+
+#: Where `duplicated` must be reported after the drift: the first of its two
+#: landing sites ordered by (path, line), never the last and never a coin flip.
+EDGE_MOVED_LOCATION = "pkg/aaa.py:1"
+
+
+@pytest.fixture(name="edges_repo")
+def edges_repo_fixture(tmp_path: Path) -> Path:
+    """The tree the colliding anchors are stamped against, BEFORE it drifts."""
+    root = _init(tmp_path / "edges")
+    _write(root, "pkg/__init__.py", "")
+    _write(root, "pkg/beta.py", GROUNDING_BETA)
+    _commit(root, "feat: three anchorable functions that will collide")
+    return root
+
+
+def drift_edges_repo(root: Path) -> str:
+    """Move the code on so every corner of the rule fires at once.
+
+    A helper rather than a fixture for the reason `drift_grounding_repo` is:
+    the ORDER is the test. Every caller is itself a fixture, so a failure in
+    here is an ERROR rather than a plausible-looking red.
+    """
+    _write(root, "pkg/beta.py", GROUNDING_BETA_DRIFTED)
+    _write(root, "pkg/delta.py", GROUNDING_DELTA)
+    _write(root, "pkg/aaa.py", GROUNDING_DUPLICATE_COPY)
+    _write(root, "pkg/zzz.py", GROUNDING_DUPLICATE_COPY)
+    return _commit(root, "refactor: copy one twice, redefine one, fork one")
+
+
+# --------------------------------------------------------------------------
+# lg-code-knowledge-1335: trees whose parse coverage is a known, exact number.
+#
+# `broken_repo` above holds TWO parse failures (`bad.py` and
+# `undecodable.ts`), which is the wrong shape for AC5: the criterion asks for
+# a status that names "exactly one parse failure in scope", and a fixture
+# with two cannot tell "counted the failures" from "counted the files it
+# could not parse plus one". These two are built so every one of
+# `files_in_scope`, `parsed`, `unsupported` and `parse_failed` is a distinct
+# small number, so no two of them can be swapped without a test going red.
+# --------------------------------------------------------------------------
+
+#: The module whose only definition is unreachable: `ast.parse` refuses the
+#: whole file, so `only_in_the_broken_file` is in no row of the map. A lookup
+#: for it is the honest-NOT-FOUND-that-is-actually-a-parse-failure case.
+UNPARSEABLE_MODULE = "def only_in_the_broken_file(:\n    return 1\n"
+
+#: The neighbour that parsed. `also_here` is defined ONLY here, so a lookup
+#: for it returns a row while the same scope still holds a parse failure —
+#: which is the `ts_node_is_error` trap: the row you got back is fine, and the
+#: index behind it is not complete.
+PARSED_NEIGHBOUR = "def also_here():\n    return 2\n"
+
+
+@pytest.fixture(name="one_failure_repo")
+def one_failure_repo_fixture(tmp_path: Path) -> Path:
+    """Three tracked paths: one parsed, one unsupported, one parse failure.
+
+    files_in_scope=3, parsed=1, unsupported=1, parse_failed=1 — four numbers,
+    three of them distinct, and `files_in_scope` the only one that is their
+    sum. A coverage value that reported the same count in two fields cannot
+    pass over this tree.
+    """
+    root = _init(tmp_path / "one-failure")
+    _write(root, "neighbour.py", PARSED_NEIGHBOUR)
+    _write(root, "broken.py", UNPARSEABLE_MODULE)
+    _write(root, "README.md", "# one failure\n")
+    _commit(root, "feat: exactly one file that will not parse")
+    return root
+
+
+@pytest.fixture(name="clean_repo")
+def clean_repo_fixture(tmp_path: Path) -> Path:
+    """The control for `one_failure_repo`: the same shape, nothing broken.
+
+    Two tracked paths, both of them readable: files_in_scope=2, parsed=1,
+    unsupported=1, parse_failed=0. AC5's second test asserts that the same
+    empty lookup over this tree names ZERO failures, which is the assertion
+    that makes the first one mean something.
+    """
+    root = _init(tmp_path / "clean")
+    _write(root, "neighbour.py", PARSED_NEIGHBOUR)
+    _write(root, "README.md", "# clean\n")
+    _commit(root, "feat: nothing to fail on")
+    return root
+
+
+#: A SECOND project's tree, for lg-carry-product-829's cross-workspace
+#: grounding partition. Its one anchorable symbol deliberately exists in NO
+#: other fixture repo: a foreign claim anchored to `pkg.alpha.steady` would
+#: resolve against the reader's checkout and come back GROUNDED, which proves
+#: nothing about the partition. `pkg.omega.elsewhere` resolves in its own tree
+#: and is absent from `grounding_repo`, which is the asymmetry the criterion
+#: is about.
+FOREIGN_OMEGA = """\
+def elsewhere(ticket):
+    return ticket.workspace_id
+"""
+
+#: The anchor a foreign workspace's claim names.
+FOREIGN_ANCHOR_NAME = "pkg.omega.elsewhere"
+
+
+@pytest.fixture(name="foreign_grounding_repo")
+def foreign_grounding_repo_fixture(tmp_path: Path) -> Path:
+    """Another workspace's checkout, holding a symbol this one does not."""
+    root = _init(tmp_path / "foreign-grounding")
+    _write(root, "pkg/__init__.py", "")
+    _write(root, "pkg/omega.py", FOREIGN_OMEGA)
+    _commit(root, "feat: a symbol that lives somewhere else")
+    return root

@@ -29,6 +29,7 @@ from sqlmodel import Session, col, select
 REVIEWABLE = (
     OrchestratorDecision.SPLIT_CRITERIA,
     OrchestratorDecision.DEFERRED_UNDECIDED_FINDINGS,
+    OrchestratorDecision.DEFERRED_AFTER_GATE,
     OrchestratorDecision.SIGNED_OFF_ON_CRITERIA,
     OrchestratorDecision.SIGNED_OFF_NOTHING_TO_JUDGE,
 )

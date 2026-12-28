@@ -7,7 +7,7 @@
 
 One line per command: the call site, the function it is in, the wrapper it goes
 through, the argv (`…` where it is not a literal), and the `run_git` line that
-runs it when that is inside a wrapper. See `services/git_call_index.py`.
+runs it when that is inside a wrapper. See `services/git/git_call_index.py`.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import loregarden
 from loregarden.cli.errors import UsageError
-from loregarden.services.git_call_index import GitCall, GitTool, index_git_calls
+from loregarden.services.git.git_call_index import GitCall, GitTool, index_git_calls
 
 _PACKAGE = Path(loregarden.__file__).resolve().parent
 

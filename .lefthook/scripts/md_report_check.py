@@ -36,15 +36,15 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    run_gate,
+)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
     GateInvocation,
     GateRun,
-    UnexaminableError,
     git_added_paths,
-    parse_gate_argv,
     read_source_text,
     repo_relative_posix,
-    resolve_gate_scope,
 )
 
 
@@ -253,24 +253,11 @@ def new_paths(run: GateRun) -> frozenset[str] | None:
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv, suffix=".md")
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        # A scope this run could not resolve, or a file it could not read, is not clean.
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
+    return run_gate(argv, _check, suffix=".md")
 
 
 def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_markdown_files,
-    )
+    run = invocation.scope(_markdown_files)
     if not run.files:
         return 0
 

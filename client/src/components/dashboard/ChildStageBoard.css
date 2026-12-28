@@ -350,8 +350,7 @@
 
 .csb-log-inner {
   border: 1px solid var(--bd);
-  border-left: 2px solid var(--blue);
-  border-radius: 0 6px 6px 0;
+  border-radius: 6px;
   background: var(--bg1);
 }
 

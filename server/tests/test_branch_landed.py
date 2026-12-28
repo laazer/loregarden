@@ -136,7 +136,37 @@ def test_memoized_scan_matches_the_predicate_after_every_base_move(repo: Path):
     assert seen[2] == {"landed"}
     assert seen[3] == {"landed", "deletes"}
     assert "forked-late" in seen[5]
-    assert "landed" not in seen[6]
+    # Base editing a.txt again does not unland `landed`: base held its bytes.
+    assert "landed" in seen[6]
+
+
+def test_a_branch_base_took_and_then_edited_on_has_still_landed(repo: Path):
+    """The Drive false stall: six wakes on work that landed as #1346 (2026-12-23).
+
+    Three of the thread's four files had moved on in base since, so tip
+    byte-identity read them as unlanded and nothing could ever make them equal.
+    """
+    assert not branch_work_has_landed(repo, "main", "landed")
+
+    _advance_main(repo, "squash-merge landed")
+    assert branch_work_has_landed(repo, "main", "landed")
+
+    _advance_main(repo, "base edits a.txt again")
+    assert branch_work_has_landed(repo, "main", "landed")
+
+
+def test_a_branch_reverting_base_to_an_older_blob_has_not_landed(repo: Path):
+    """The hole the span closes: the blob is in base's past, not its future.
+
+    `reverted` nets to nothing, so it lands trivially; after base takes its
+    first commit alone, the branch's removal of r.txt is real work base lacks,
+    and r.txt's pre-branch state must not excuse it.
+    """
+    assert branch_work_has_landed(repo, "main", "reverted")
+
+    _advance_main(repo, "merge a commit the branch later reverted")
+
+    assert not branch_work_has_landed(repo, "main", "reverted")
 
 
 def test_an_unrelated_base_commit_reuses_every_verdict(repo: Path):
@@ -144,6 +174,22 @@ def test_an_unrelated_base_commit_reuses_every_verdict(repo: Path):
     _advance_main(repo, "unrelated commit")
     with patch.object(branch_landed, "_check", wraps=branch_landed._check) as check:
         assert landed_branches(repo, "main", LITERAL_BRANCHES) == {"reverted"}
+    assert check.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("base", "names"),
+    [("main", []), ("no-such-base", LITERAL_BRANCHES)],
+    ids=["no-branches", "unresolvable-base"],
+)
+def test_a_scan_with_nothing_to_memoize_keeps_the_memo(repo: Path, base: str, names: list[str]):
+    """Neither scan has a verdict worth keeping, so neither may replace the ones kept."""
+    landed_branches(repo, "main", LITERAL_BRANCHES)
+
+    assert landed_branches(repo, base, names) == set()
+
+    with patch.object(branch_landed, "_check", wraps=branch_landed._check) as check:
+        landed_branches(repo, "main", LITERAL_BRANCHES)
     assert check.call_count == 0
 
 
@@ -169,3 +215,39 @@ def test_a_moved_tip_is_recomputed(repo: Path):
     _commit(repo, "drop b", {"b.txt": None})
     _git(repo, "checkout", "-q", "main")
     assert landed_branches(repo, "main", ["pending"]) == {"pending"} == _fresh(repo) & {"pending"}
+
+
+@pytest.mark.parametrize("tips, new", [([], {"abc"}), (["main"], set())])
+def test_tips_reaching_with_nothing_to_walk_is_an_empty_answer_without_git(
+    repo: Path, tips: list[str], new: set[str]
+):
+    with patch.object(branch_landed, "_git", wraps=branch_landed._git) as git:
+        assert branch_landed._tips_reaching(repo, tips, "main", new) == frozenset()
+    assert git.call_count == 0
+
+
+def test_tips_reaching_a_rev_list_git_refuses_is_no_answer(repo: Path):
+    tip = _git(repo, "rev-parse", "pending")
+    assert branch_landed._tips_reaching(repo, [tip], "no-such-ref", {tip}) is None
+
+
+def test_tips_reaching_names_only_the_tips_above_a_new_commit(repo: Path):
+    pending, landed = _git(repo, "rev-parse", "pending"), _git(repo, "rev-parse", "landed")
+    reached = branch_landed._tips_reaching(repo, [pending, landed], "main", {pending})
+    assert reached == frozenset({pending})
+
+
+def test_a_diff_git_could_not_finish_is_asked_again_and_not_remembered(repo: Path):
+    """Memoizing it as "not landed" would keep a landed branch out for good."""
+    _commit(repo, "squash of landed", {"a.txt": "a1\n"})
+    real = branch_landed._git
+
+    def second_diff_fails(repo_root: Path, *args: str, **kwargs):
+        if "--quiet" in args:
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: index")
+        return real(repo_root, *args, **kwargs)
+
+    with patch.object(branch_landed, "_git", side_effect=second_diff_fails):
+        assert landed_branches(repo, "main", ["landed"]) == frozenset()
+
+    assert landed_branches(repo, "main", ["landed"]) == {"landed"}

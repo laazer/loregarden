@@ -426,7 +426,7 @@ def test_the_feeder_dispatches_the_head_as_a_carrier_on_the_survey_workflow(ctx)
     ).one()
     assert session.get(WorkflowTemplate, instance.template_id).slug == feeder.SURVEY_WORKFLOW_SLUG
     lanes.add_to_lane.assert_called_once_with(
-        ticket_id=carrier.id, slot_number=1, auto_approve=True
+        ticket_id=carrier.id, slot_number=1, auto_approve=True, lane_chosen=False
     )
     source = session.get(SurveySource, source.id)
     assert (source.licence_kind, source.licence_use, source.mapped_commit) == (
@@ -551,6 +551,34 @@ def test_dispatch_now_dispatches_nothing_on_a_sandbox_server(ctx):
 
     with mock.patch.object(feeder.settings, "sandbox", True):
         assert _dispatch_now_held(session, source, survey_pass) == feeder.SANDBOX_WAITING
+
+
+def test_a_sandbox_feeder_tick_waits_with_the_head_still_queued(ctx):
+    session, world, _ = ctx
+    _source, survey_pass = _queued_source(session, world)
+
+    with (
+        mock.patch.object(feeder.settings, "sandbox", True),
+        mock.patch.object(feeder, "_dispatch") as dispatch,
+    ):
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting == feeder.SANDBOX_WAITING
+    assert result.dispatched is None
+    assert session.get(SurveyPass, survey_pass.id).status is SurveyPassStatus.QUEUED
+
+
+def test_a_feeder_tick_with_nothing_queued_says_it_waits_on_the_queue(ctx):
+    session, _world, _ = ctx
+
+    with mock.patch.object(feeder, "_dispatch") as dispatch:
+        result = feeder.feed_once(session)
+
+    dispatch.assert_not_called()
+    assert result.waiting
+    assert result.waiting != feeder.SANDBOX_WAITING
+    assert result.dispatched is None
 
 
 def test_dispatch_now_reads_the_pass_again_before_dispatching_it(ctx):

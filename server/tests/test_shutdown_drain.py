@@ -40,8 +40,8 @@ from loregarden.services.drain import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import fail_interrupted_runs
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs.run_service import fail_interrupted_runs
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 
@@ -80,7 +80,7 @@ def _running_run(db_session, ticket: Ticket, code: str = "run_live") -> AgentRun
 
 def test_dispatch_is_refused_while_draining(db_session, ticket):
     """The first promise: a turn the process is about to abandon never starts."""
-    from loregarden.services import run_service
+    from loregarden.services.runs import run_service
 
     begin_drain()
     with patch.object(run_service, "execute_agent_run_background") as spawn:
@@ -90,7 +90,7 @@ def test_dispatch_is_refused_while_draining(db_session, ticket):
 
 
 def test_orchestration_is_refused_while_draining(db_session, ticket):
-    from loregarden.services import run_service
+    from loregarden.services.runs import run_service
 
     begin_drain()
     with patch.object(run_service, "execute_orchestration_background") as spawn:
@@ -225,7 +225,7 @@ def _external_run(db_session, ticket: Ticket, code: str = "run_harness") -> Agen
 def test_a_run_this_process_cannot_judge_is_not_waited_for(db_session, ticket):
     """No pid here and no lease renewer: nothing about this run is ours to wait on.
 
-    `run_has_renewer` is False for an external-harness run, so its RUNNING row is
+    `run_has_local_supervisor` is False for an external-harness run, so its RUNNING row is
     not evidence of anything this process is doing — and it is routinely far
     longer-lived than the window: 97 of 128 completed external runs outran the
     20s bound, the longest by three hours. Counting it makes every shutdown
@@ -269,7 +269,7 @@ def test_a_handoff_run_with_a_live_pid_still_counts(db_session, ticket):
 
     A terminal handoff stamps the shell pid it was pasted into. It is supervised
     either way — a handoff goes through the ordinary dispatch path, so its
-    `external_harness` is null and `run_has_renewer` is already True — so this
+    `external_harness` is null and `run_has_local_supervisor` is already True — so this
     pins the pid half only for a run the renewer half would keep anyway. The
     external-plus-pid case below is the one that separates the two rules.
     """
@@ -288,7 +288,7 @@ def test_an_external_run_with_a_live_pid_here_still_counts(db_session, ticket):
     drops a run whose process this machine can see — the one piece of evidence
     that settles the question outright, and the reason `pid_alive` exists. The
     two conditions are separate (`stage_retry_budget` spells the same predicate
-    `run_has_renewer(run) or run.handoff_pid is not None`), and a filter that
+    `run_has_local_supervisor(run) or run.handoff_pid is not None`), and a filter that
     collapses them reads as correct against every other test in this file.
     """
     run = _external_run(db_session, ticket, "run_external_with_pid")
@@ -336,7 +336,7 @@ def test_what_the_drain_leaves_behind_is_what_the_boot_sweep_will_settle(db_sess
     # run_lease (603), and it resolves `pid_alive` in that module's namespace —
     # patching the old name in `drain` would silently do nothing.
     with patch(
-        "loregarden.services.run_lease.pid_alive", side_effect=lambda pid: pid == os.getpid()
+        "loregarden.services.runs.run_lease.pid_alive", side_effect=lambda pid: pid == os.getpid()
     ):
         waited_for = {r.id for r in in_flight_runs(db_session)}
     settled = {r.id for r in fail_interrupted_runs(db_session)}

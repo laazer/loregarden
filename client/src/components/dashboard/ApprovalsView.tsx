@@ -5,7 +5,7 @@ import {
 } from "../../utils/approvalCriteria";
 import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
-import { navigateToTicketTab } from "../../lib/useAppNavigation";
+import { navigateToReview, navigateToTicketTab } from "../../lib/useAppNavigation";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { Button } from "../ui/Button";
 import { ApprovalHistoryList } from "./ApprovalHistoryList";
@@ -43,6 +43,7 @@ export function ApprovalsView({ ticket }: { ticket?: TicketDetail }) {
       criteria={criteria}
       isSubmitting={resolveApproval.isPending && resolveApproval.variables?.id === approval.id}
       onResolve={(action, payload) => resolveApproval.mutate({ id: approval.id, action, payload })}
+      onOpenReview={() => navigateToReview(approval)}
     />
   );
 

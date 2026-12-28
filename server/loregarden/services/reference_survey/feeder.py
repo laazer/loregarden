@@ -28,14 +28,15 @@ from datetime import datetime
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     VALID_HIERARCHY,
     OrchestrationRun,
     Ticket,
-    TicketState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
@@ -57,6 +58,8 @@ from loregarden.services.reference_survey.areas import SourceAreaContext, source
 from loregarden.services.reference_survey.coverage import map_tree
 from loregarden.services.reference_survey.inbox import (
     CLEARED_BY_DISPATCH,
+    CLONE_FAILED_TITLE_PREFIX,
+    LICENCE_REFUSED_TITLE_PREFIX,
     SurveyCardKey,
     close_cleared,
     report_exception,
@@ -89,14 +92,22 @@ from loregarden.services.reference_survey.rereview import (
 )
 from loregarden.services.reference_survey.research_context import brief_lines, source_research
 from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, col, or_, select
 
 logger = logging.getLogger(__name__)
+
+#: The share of the carrier's description its slice listing may take. A scoped
+#: pass's slice is the whole map (`_widen_slice`), which for a large repository
+#: is thousands of paths: ComfyUI_frontend's took the description to 24,812
+#: characters and every tick's dispatch failed on the description cap. The
+#: description is a pointer; the full slice is in `loregarden_survey_pass action=brief`.
+SLICE_LISTING_CHARS = 4_000
 
 #: One dispatch at a time in this process: the loop's tick and a person's
 #: "Review now" must not both pick the same queued pass while a clone runs.
@@ -137,7 +148,7 @@ def carrier_parent(session: Session, workspace_id: str) -> Ticket | None:
     candidates = session.exec(
         select(Ticket).where(
             col(Ticket.tags_json).contains(CARRIER_PARENT_TAG),
-            col(Ticket.state).not_in((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
     ).all()
     tagged = [t for t in candidates if CARRIER_PARENT_TAG in load_tags(t.tags_json)]
@@ -154,7 +165,7 @@ def _settle_abandoned(session: Session) -> int:
         .join(Ticket, col(Ticket.id) == SurveyPass.carrier_ticket_id)
         .where(
             SurveyPass.status == SurveyPassStatus.DISPATCHED,
-            col(Ticket.state).in_((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).in_(CLOSED_TICKET_STATES),
         )
     ).all()
     for survey_pass, carrier in running:
@@ -302,7 +313,7 @@ def _brief(
         if clone
         else f"Read at: {source.url}"
     )
-    return "\n".join(
+    text = "\n".join(
         [
             f"Reference-survey pass {survey_pass.ordinal} ({survey_pass.mode.value}) on {source.url}.",
             "",
@@ -334,15 +345,45 @@ def _brief(
             f"**Licence:** {source.licence_constraint or 'unclassified'}",
             where + (f" @ `{source.pinned_commit[:12]}`" if source.pinned_commit else ""),
             f"**Slice ({len(slice_paths)} map paths, budget {survey_pass.file_budget} files):** "
-            + (
-                ", ".join(f"`{p}`" for p in slice_paths)
-                or "chosen against the question from the map"
-            ),
+            + (_slice_listing(slice_paths) or "chosen against the question from the map"),
             "",
             "Follow `agent_context/skills/reference-survey/SKILL.md`. Findings land through "
             "`loregarden_survey_write`; the pass ends with `loregarden_survey_pass action=finish`.",
         ]
     )
+    return _fit_description(text, survey_pass.id)
+
+
+def _slice_listing(paths: list[str]) -> str:
+    """The slice's paths, as many as fit in `SLICE_LISTING_CHARS`, naming what it left out."""
+    listed: list[str] = []
+    used = 0
+    for path in paths:
+        item = f"`{path}`"
+        if used + len(item) + 2 > SLICE_LISTING_CHARS:
+            return ", ".join(listed) + (
+                f" and {len(paths) - len(listed)} more (the full slice is in the brief)"
+            )
+        listed.append(item)
+        used += len(item) + 2
+    return ", ".join(listed)
+
+
+def _fit_description(text: str, pass_id: str) -> str:
+    """Cut a brief still over the description cap, saying where the rest is.
+
+    Every other section is bounded or short, but the question and the research
+    lines are not; a pass whose carrier cannot be created blocks the head of the
+    queue on every tick, so the description must always fit. It is machine-built
+    and nobody's only copy: `action=brief` serves all of it.
+    """
+    if len(text) <= MAX_DESCRIPTION_CHARS:
+        return text
+    notice = (
+        f"\n\n… cut to fit the {MAX_DESCRIPTION_CHARS:,}-character description cap; read the "
+        f"rest with `loregarden_survey_pass action=brief pass_id={pass_id}`."
+    )
+    return text[: MAX_DESCRIPTION_CHARS - len(notice)].rstrip() + notice
 
 
 def carrier_type(parent: Ticket) -> WorkItemType:
@@ -428,6 +469,20 @@ def _widen_slice(
     return ""
 
 
+def queue_carrier(session: Session, carrier: Ticket) -> None:
+    """Queue a survey's carrier ticket on the least busy lane, unattended.
+
+    Raises `ValueError` when no lane takes it.
+    """
+    lanes = QueueLaneService(session)
+    lanes.add_to_lane(
+        ticket_id=carrier.id,
+        slot_number=least_busy_lane(lanes),
+        auto_approve=True,
+        lane_chosen=False,
+    )
+
+
 def _dispatch(
     session: Session, survey_pass: SurveyPass, source: SurveySource, result: FeedResult
 ) -> None:
@@ -475,7 +530,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.CLONE_FAILED, source_id=source.id),
-                title=f"Survey clone failed: {source.name}",
+                title=f"{CLONE_FAILED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=f"Cloning {source.url} failed:\n\n```\n{exc}\n```",
                     did=(
@@ -498,7 +553,7 @@ def _dispatch(
                 session,
                 workspace_id=source.workspace_id,
                 key=SurveyCardKey(kind=SurveyCardKind.LICENCE_REFUSED, source_id=source.id),
-                title=f"Survey source refused by licence: {source.name}",
+                title=f"{LICENCE_REFUSED_TITLE_PREFIX}{source.name}",
                 detail=_card_detail(
                     failed=reason,
                     did=(
@@ -559,11 +614,8 @@ def _dispatch(
     session.add(survey_pass)
     session.add(source)
     session.commit()
-    lanes = QueueLaneService(session)
     try:
-        lanes.add_to_lane(
-            ticket_id=carrier.id, slot_number=least_busy_lane(lanes), auto_approve=True
-        )
+        queue_carrier(session, carrier)
     except ValueError as exc:
         report_exception(
             session,
@@ -678,21 +730,13 @@ def _tick() -> None:
         logger.info("Reference survey feed: %s", result)
 
 
-async def run_survey_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point; logged below
-            logger.exception("Reference survey loop iteration failed; continuing")
-
-
 def start_survey_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
     """Start the loop, or None when the interval is non-positive (the off switch)."""
     if interval_seconds is None:
         interval_seconds = settings.reference_survey_interval_seconds
     if interval_seconds <= 0:
         return None
-    return asyncio.create_task(run_survey_loop(interval_seconds), name="reference-survey-feeder")
+    return asyncio.create_task(
+        run_every(interval_seconds, _tick, logger=logger, what="Reference survey loop iteration"),
+        name="reference-survey-feeder",
+    )

@@ -68,6 +68,10 @@ export function McpServerForm({
   const canSave = draft.name.trim().length > 0 && !isSaving;
 
   return (
+    // ux-ok: Form/Modal split, not a form on a page — its only call site,
+    // mcp/McpServerModal.tsx, already opens this form as a dialog, and the gate's check
+    // is file-local so it cannot see a wrapper in a sibling file. The 9 fields read as
+    // one task there: `mcp_servers` holds 0 rows, so the real case is the first server.
     <form
       className="mcp-form"
       onSubmit={(event) => {

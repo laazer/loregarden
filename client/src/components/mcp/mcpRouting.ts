@@ -1,4 +1,5 @@
 import type { McpPolicy, McpServerView, McpTelemetry, StudioAgent } from "../../api/client";
+import { serverHealthy } from "./mcpHealthOutcome";
 
 /**
  * Who reaches which server, derived from what the control plane actually does.
@@ -272,7 +273,10 @@ export function switchboardServers(servers: McpServerView[]): SwitchboardServer[
       key: server.id,
       name: server.name,
       connected: server.enabled,
-      healthy: server.last_checked_at ? server.last_health_ok : null,
+      // Three-valued, from the outcome: `last_health_ok` is true on rows
+      // written before the outcome column existed, so a checked server whose
+      // cause nothing recorded would otherwise claim health.
+      healthy: serverHealthy(server),
       builtIn: false,
     })),
   ];

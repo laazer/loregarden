@@ -28,6 +28,9 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DatabaseError
 from sqlmodel import SQLModel, create_engine
 from tests.repo_templates import copy_repo
 
@@ -83,3 +86,47 @@ def copy_database(source: Path, destination: Path) -> None:
             dst.close()
     finally:
         src.close()
+
+
+def without_fsync(engine: Engine) -> None:
+    """Every connection ``engine`` opens commits without waiting on the disk.
+
+    A test's database outlives nothing: a crash fails the test whether or not
+    its last commit reached the platter. Visibility does not change, since other
+    connections and processes read the OS's pages either way, only how long a
+    commit waits (an fsync of the WAL per commit, at SQLite's default).
+    """
+    event.listen(engine, "connect", _synchronous_off)
+
+
+def _synchronous_off(dbapi_connection, _record) -> None:
+    dbapi_connection.execute("PRAGMA synchronous=OFF")
+
+
+class DatabaseCopyUnavailable(RuntimeError):
+    """A test's own database copy could not be opened; says what SQLite said and where."""
+
+
+def open_wal(engine: Engine, database: Path) -> None:
+    """Open ``engine`` once and put ``database`` in WAL mode, or say exactly why not.
+
+    SQLite's "disk I/O error" names a family, not a cause: on 2026-12-11
+    registry-checks failed 38 tests with it, and the extended code that would
+    have told a full volume (`SQLITE_IOERR_SHMSIZE`) from anything else, and
+    how much room the volume had, were both gone with the run. They go into the
+    error now.
+    """
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+    except DatabaseError as exc:
+        code = getattr(exc.orig, "sqlite_errorname", "") or "no extended code"
+        try:
+            usage = shutil.disk_usage(database.parent)
+            room = f"{usage.free / 2**20:.1f} MiB free of {usage.total / 2**20:.0f} MiB"
+        except OSError as disk_exc:
+            room = f"free space unreadable: {disk_exc}"
+        raise DatabaseCopyUnavailable(
+            f"cannot open the test database {database}: {exc.orig} ({code}); "
+            f"{database.parent}: {room}"
+        ) from exc

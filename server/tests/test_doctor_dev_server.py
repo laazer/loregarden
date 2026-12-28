@@ -22,7 +22,7 @@ from loregarden.services.doctor_dev_server import (
     check_native_python,
     is_translated,
 )
-from loregarden.services.native_git import BinaryInspection, GitChoice
+from loregarden.services.git.native_git import BinaryInspection, GitChoice
 
 #: A pid no process holds: above the kernel's default pid_max on macOS and Linux.
 DEAD_PID = 4_194_304 + 7
@@ -177,6 +177,8 @@ def test_a_native_git_under_an_intel_bash_names_the_bash(tmp_path):
     finding = _git_finding(tmp_path, apple=True, choice=_NATIVE, bash=_INTEL)
     assert finding.status is DoctorStatus.WARN
     assert "/some/bash" in finding.finding
+    # An inspected Intel header is a known answer, not the unreadable case.
+    assert "could not be inspected" not in finding.finding
     assert "bash" in finding.remediation
 
 

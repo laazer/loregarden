@@ -33,10 +33,11 @@ from loregarden.models.domain import (
     DockerProbeOutcome,
     RunStatus,
 )
-from loregarden.services import docker_leases, docker_reaper
-from loregarden.services.capacity_line import wait_while_line_moves
-from loregarden.services.docker_probe import DockerLiveness
+from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity.capacity_line import wait_while_line_moves
+from loregarden.services.capacity.docker_probe import DockerLiveness
 from sqlmodel import Session
+from tests.capacity_ceiling import pin_docker_ceiling
 from tests.factories import make_agent_run, make_workspace
 
 NOW = datetime(2026, 9, 9, 12, 0, tzinfo=timezone.utc)
@@ -54,14 +55,7 @@ def session_fixture(isolated_db):
 
 @pytest.fixture(name="ceiling", autouse=True)
 def ceiling_fixture(session):
-    pool = docker_leases.load_pool(session)
-    pool.ceiling_cpus = 8.0
-    pool.ceiling_memory_mb = 8192
-    pool.ceiling_leases = 8
-    pool.ceiling_source = DockerCeilingSource.CONFIG_OVERRIDE
-    session.add(pool)
-    session.commit()
-    return pool
+    return pin_docker_ceiling(session)
 
 
 class NoLivenessProbe:
@@ -417,7 +411,7 @@ def test_a_waiter_takes_back_capacity_from_a_holder_whose_process_is_gone(sessio
 
 def _parent_and_child(session, *, pid: int | None, orchestration_run_id: str):
     from loregarden.models.domain import CapacityPool, DockerHolderKind
-    from loregarden.services.capacity_children import reserve_child
+    from loregarden.services.capacity.capacity_children import reserve_child
     from tests.test_capacity_host_pool import _set_ceiling
 
     # Pinned rather than probed: `NoLivenessProbe` refuses anything but `info`,
@@ -449,7 +443,7 @@ def _parent_and_child(session, *, pid: int | None, orchestration_run_id: str):
 
 def _host_totals(session) -> tuple[float, int]:
     from loregarden.models.domain import CapacityPool
-    from loregarden.services.docker_ledger import load_pool
+    from loregarden.services.capacity.docker_ledger import load_pool
 
     session.expire_all()
     row = load_pool(session, CapacityPool.HOST)
@@ -526,7 +520,10 @@ def test_a_parent_with_a_stale_lease_under_a_live_server_is_also_reclaimed(sessi
     """
     import os
 
-    from loregarden.services.run_concurrency import ORCHESTRATION_LEASE, orchestration_lease_expired
+    from loregarden.services.runs.run_concurrency import (
+        ORCHESTRATION_LEASE,
+        orchestration_lease_expired,
+    )
 
     before = _host_totals(session)
     stale_minutes = int(ORCHESTRATION_LEASE.total_seconds() // 60) + 30

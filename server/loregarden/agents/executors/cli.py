@@ -3,29 +3,43 @@ import logging
 import subprocess
 import tempfile
 from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 
+from loregarden.agents.ancestor_documents_context import HEADING as ANCESTOR_DOCUMENTS_HEADING
+from loregarden.agents.ancestor_documents_context import (
+    build_ancestor_documents_context,
+    build_every_turn_documents_context,
+)
 from loregarden.agents.cli_adapters import (
-    CliInvocation,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
-from loregarden.agents.evidence_context import build_evidence_ledger
+from loregarden.agents.cli_invocation import CliInvocation
+from loregarden.agents.control_plane_docs import point_at_staged_docs, stage_control_plane_docs
+from loregarden.agents.evidence_context import full_suite_producer_note, ticket_evidence_ledger
+from loregarden.agents.executors.agent_spawn import AgentSpawnError
 from loregarden.agents.executors.dirty_checkout import park_on_dirty_checkout
 from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
 )
 from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_run
+from loregarden.agents.executors.prompt_briefing import inherited_context
+from loregarden.agents.executors.prompt_reports import (
+    report_prompt_truncations,
+    report_unconsumed_context,
+    report_unresolved_thresholds,
+)
 from loregarden.agents.executors.prompt_size import record_prompt_size
+from loregarden.agents.executors.raised_run import settled_on_raise
 from loregarden.agents.executors.rework_round import prepare_round, run_round
 from loregarden.agents.executors.run_evidence import (
+    record_finished_run_evidence,
     record_run_evidence,
     run_context_artifacts,
     run_paths_before,
 )
 from loregarden.agents.executors.stage_turn import spawn_stage_turn
-from loregarden.agents.inherited_wisdom import InheritedWisdom, build_inherited_wisdom
+from loregarden.agents.group_context import build_group_steps_block
 from loregarden.agents.mcp_context import (
     CONTROL_PLANE_MODULE_CAP,
     MEMORY_PROTOCOL_MODULE_CAP,
@@ -45,19 +59,26 @@ from loregarden.agents.plan_context import (
 from loregarden.agents.prompt_blocks import (
     AGENT_ROLE_HEADING,
     ROLE_BODY_CAP,
+    ProducedValue,
     PromptTruncation,
+    no_diff_body,
     raw_block,
     titled_block,
+    unconsumed_producer_values,
 )
 from loregarden.agents.registry import get_agent
+from loregarden.agents.review_directive_context import HEADING as REVIEW_DIRECTIVE_HEADING
+from loregarden.agents.review_directive_context import build_review_directive_context
 from loregarden.agents.sibling_claims_context import HEADING as SIBLING_CLAIMS_HEADING
 from loregarden.agents.sibling_claims_context import build_sibling_claims_context
 from loregarden.agents.stage_context import build_orchestration_context, turn_context_lines
 from loregarden.agents.stage_digest import stage_digest_for
+from loregarden.agents.verified_locations_context import HEADING as VERIFIED_LOCATIONS_HEADING
+from loregarden.agents.verified_locations_context import build_verified_locations_context
 from loregarden.agents.verify_context import build_verify_context
+from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
-    ArtifactKind,
     ContractAudience,
     MemoryBriefingAssembly,
     RunStatus,
@@ -67,45 +88,55 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.agent_group_runs import group_run_env
 from loregarden.services.branch_takes_target import MergeTurnSeat
-from loregarden.services.cli_settings import (
-    get_ticket_orchestration_runtime,
-    resolve_effective_adapter,
-)
+from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
 from loregarden.services.compatibility_posture import resolve_compatibility_posture
 from loregarden.services.dispatch_key import executed_once
-from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.handoff_tree_status import (
     HandoffTreePreparationError,
     PreparedTree,
 )
-from loregarden.services.learning_outcomes import confidence_for
-from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
+from loregarden.services.provider_fallback import (
+    RuntimeChoice,
+    choice_for_run,
+    stamp_provider_switch,
+)
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.run_errors import (
+from loregarden.services.runs.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_failure import (
+    CHECKOUT_FAILED_PREFIX,
+    RUN_SETUP_FAILED_PREFIX,
+    SPAWN_FAILED_PREFIX,
+    UNKNOWN_AGENT_PREFIX,
+    UNKNOWN_WORKSPACE_PREFIX,
+    WORKSPACE_MISSING_PREFIX,
+)
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
 from loregarden.services.symbol_map import refresh_at_run_entry
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.thresholds.interpolate import (
+    UnresolvedThreshold,
+    resolve_placeholders,
+)
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import (
     resolve_agent_context_dir,
     resolve_workspace_root,
@@ -127,10 +158,6 @@ logger = logging.getLogger(__name__)
 # keeps streaming, it may run until an absolute ceiling of this multiple of that
 # budget, so a long-but-progressing test run is no longer killed mid-progress
 # while a chatty runaway is still bounded.
-# The skill whose stage runs the full regression suite; it is told to record its
-# green result as commit-scoped evidence. Consumers reuse that via the general
-# evidence ledger (build_evidence_ledger), so only the producer is keyed on skill.
-_FULL_SUITE_SKILL = "run_tests"
 
 
 def _stage_phrase(run: AgentRun) -> str:
@@ -225,6 +252,7 @@ class CliAgentExecutor:
         self.preflight_ledger = preflight_ledger or PreflightLedger()
 
     @executed_once
+    @settled_on_raise
     def execute(
         self,
         run: AgentRun,
@@ -238,7 +266,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown agent: {run.agent_id}",
+                stderr=f"{UNKNOWN_AGENT_PREFIX}{run.agent_id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -247,7 +275,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Unknown workspace for ticket: {ticket.id}",
+                stderr=f"{UNKNOWN_WORKSPACE_PREFIX}{ticket.id}",
                 advance_workflow=advance_workflow,
             )
 
@@ -257,7 +285,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=f"Workspace repo path does not exist: {workspace_root}",
+                stderr=f"{WORKSPACE_MISSING_PREFIX}{workspace_root}",
                 advance_workflow=advance_workflow,
             )
 
@@ -295,6 +323,8 @@ class CliAgentExecutor:
         # and a guard here would read as a promise that relaxes its contract.
         refresh_report = refresh_at_run_entry(self.session, workspace.id, repo_root, tree=before)
 
+        choice = choice_for_run(self.session, run, workspace, ticket_runtime.cli_adapter)
+        stamp_provider_switch(self.session, run, choice)
         try:
             prompt = self._build_prompt(
                 ticket,
@@ -305,6 +335,7 @@ class CliAgentExecutor:
                 stage_def,
                 assembly_source=MemoryBriefingAssembly.DISPATCH,
                 tree=before,
+                choice=choice,
             )
             record_prompt_size(self.session, run, prompt)
             stamp_run_spec(self.session, run, ticket)
@@ -312,7 +343,7 @@ class CliAgentExecutor:
             return self.orchestration.complete_run(
                 run,
                 status=RunStatus.FAILED,
-                stderr=str(exc),
+                stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                 advance_workflow=advance_workflow,
             )
         with tempfile.TemporaryDirectory(prefix="loregarden-run-") as tmp:
@@ -322,7 +353,6 @@ class CliAgentExecutor:
             try:
                 invocation = resolve_cli_invocation(
                     agent_id=run.agent_id,
-                    adapter=agent.get("adapter", "local"),
                     prompt=prompt,
                     prompt_file=prompt_file,
                     skill_name=run.skill_name,
@@ -344,15 +374,20 @@ class CliAgentExecutor:
                     workspace_slug=workspace.slug,
                     granted_tools=agent.get("mcp_tools") or [],
                     db_session=self.session,
+                    selected_adapter=choice.adapter,
+                    fallback_model=choice.model,
+                    fallback_effort=choice.effort,
                 )
             except ValueError as exc:
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=str(exc),
+                    stderr=f"{RUN_SETUP_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 
+            # The stop hook reads it: a group turn ends only once its last step is reported.
+            invocation.env.update(group_run_env(run))
             plan, first = prepare_round(
                 self.session,
                 run,
@@ -362,8 +397,15 @@ class CliAgentExecutor:
                     run,
                     adapter=invocation.adapter,
                     repo_root=repo_root,
-                    turn_context=lambda: "\n".join(
-                        turn_context_lines(self.session, ticket, run, stage_def)
+                    # Only here, not in turn_context_lines: those also feed the
+                    # fresh prompt, which already carries every document once.
+                    turn_context=lambda: "\n\n".join(
+                        part
+                        for part in (
+                            "\n".join(turn_context_lines(self.session, ticket, run, stage_def)),
+                            build_every_turn_documents_context(self.session, ticket),
+                        )
+                        if part
                     ),
                 ),
                 invocation,
@@ -378,7 +420,7 @@ class CliAgentExecutor:
                 run_code=run.run_code,
                 agent_id=run.agent_id,
                 skill_name=run.skill_name,
-                partial_output="--stream-partial-output" in invocation.argv,
+                partial_output=streams_partial_output(invocation.argv),
             )
             streamer.start(run.command)
             warn_before_run(
@@ -425,7 +467,7 @@ class CliAgentExecutor:
                 stdout, stderr, status = turn.stdout, turn.stderr, turn.status
 
                 streamer.finalize(status=status, stderr=stderr)
-                record_run_evidence(
+                record_finished_run_evidence(
                     self.session,
                     run,
                     repo_root=repo_root,
@@ -455,12 +497,12 @@ class CliAgentExecutor:
                     streamer=streamer,
                     advance_workflow=advance_workflow,
                 )
-            except OSError as exc:
+            except (OSError, AgentSpawnError) as exc:  # no agent ran: the OS or tmux refused it
                 streamer.finalize(status=RunStatus.FAILED, stderr=str(exc))
                 return self.orchestration.complete_run(
                     run,
                     status=RunStatus.FAILED,
-                    stderr=f"Failed to spawn agent CLI: {exc}",
+                    stderr=f"{SPAWN_FAILED_PREFIX}{exc}",
                     advance_workflow=advance_workflow,
                 )
 
@@ -488,11 +530,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.
@@ -647,7 +691,6 @@ class CliAgentExecutor:
         prompt_file = prompt_dir / "prompt.md"
         invocation = resolve_terminal_handoff_invocation(
             agent_id=run.agent_id,
-            adapter=agent.get("adapter", "local"),
             prompt=prompt,
             prompt_file=prompt_file,
             skill_name=run.skill_name,
@@ -701,7 +744,7 @@ class CliAgentExecutor:
         most-travelled path in the app (lg-milestone-that-918).
 
         It is lazy on purpose, not hoisted. `resolve_target_branch` is a *write*
-        (`ensure_integration_branch`, `_refresh_from_tips`, and behind them a
+        (`ensure_integration_branch`, `refresh_from_tips`, and behind them a
         blocking merge turn that files an inbox card), and three dispatch paths
         need the answer zero times — among them the dirty-park path, where the
         run never starts. Nothing resolves until a consumer asks.
@@ -869,81 +912,6 @@ class CliAgentExecutor:
             None,
         )
 
-    def _full_suite_producer_note(self, skill_name: str) -> str:
-        """Tell the stage that runs the full suite to record a green run as
-        reusable, commit-scoped evidence, or "" for any other stage.
-
-        The *consumer* side — a later stage reusing this instead of re-running —
-        lives in the general evidence ledger (`build_evidence_ledger`), not here.
-        """
-        if skill_name != _FULL_SUITE_SKILL:
-            return ""
-        return (
-            "When the full suite passes, record it as reusable proof so a later stage "
-            "need not re-run it: call `loregarden_attach_evidence` with "
-            f"`evidence_kind: {FULL_SUITE_EVIDENCE_KIND}` (the commit is stamped "
-            "server-side). Do this only for a genuinely green full run — not a partial "
-            "or scoped one."
-        )
-
-    def _inherited_context(
-        self,
-        ticket: Ticket,
-        run: AgentRun,
-        workspace: Workspace,
-        *,
-        is_verify: bool,
-        assembly_source: MemoryBriefingAssembly,
-    ) -> str:
-        """The inherited-wisdom block, and THE single recording point for its telemetry.
-
-        Every briefing assembly is recorded here, including the verify case,
-        which records a SKIPPED row: a verify stage really did assemble a prompt
-        and deliberately carried no briefing, and writing nothing would make it
-        indistinguishable from a run whose telemetry write silently failed.
-
-        Do not assemble a briefing anywhere else in the prompt blocks. The
-        aggregate over `memory_briefings` is denominated over runs precisely so
-        that a seam which stopped recording shows up as a hole; a second,
-        unrecorded assembly reopens the blindness this exists to close.
-
-        The observed-outcome ladder (178) rides on this seam: the briefing is
-        ranked and annotated by `learning_outcomes.confidence_for`, and
-        `record_briefing` links the learnings it injected to this run.
-
-        Note for whoever extends the figures: `RECALL_CANDIDATE_CAP`
-        (`services/memory_store.py`) is a second, still-unreported truncation
-        bound. The `truncated` flag covers the prompt-character cap only, not a
-        vault that has outgrown the candidate budget.
-
-        Never raises — `record_briefing` swallows its own failures, and this
-        method adds no guard of its own.
-        """
-        if is_verify:
-            record_briefing(
-                self.session,
-                run,
-                ticket,
-                InheritedWisdom.not_attempted(),
-                skipped=True,
-                assembly_source=assembly_source,
-            )
-            return ""
-        result = build_inherited_wisdom(
-            ticket,
-            workspace.slug,
-            confidence_lookup=partial(confidence_for, self.session),
-        )
-        record_briefing(
-            self.session,
-            run,
-            ticket,
-            result,
-            skipped=False,
-            assembly_source=assembly_source,
-        )
-        return result.text
-
     def _build_prompt(
         self,
         ticket: Ticket,
@@ -955,6 +923,7 @@ class CliAgentExecutor:
         *,
         assembly_source: MemoryBriefingAssembly,
         tree: TreeSnapshot | None = None,
+        choice: RuntimeChoice | None = None,
     ) -> str:
         # The tree this run will work in — the ticket's worktree once it has
         # one. A prompt built from the shared checkout would describe a repo
@@ -967,7 +936,15 @@ class CliAgentExecutor:
         # Role body comes from the agent config (DB-backed studio agent, or the
         # registry fallback which loads it in get_agent). The executor no longer
         # reads role_file from the workspace filesystem — the DB is authoritative.
-        role_body = (agent.get("role_body") or "")[:ROLE_BODY_CAP]
+        # Its doc paths resolve in the run's tree, so that tree gets this control
+        # plane's copies and the paths are pointed at them (`control_plane_docs`).
+        # Whole, not sliced: `ROLE_BODY_CAP` is applied by `titled_block` below,
+        # which resolves threshold placeholders before it measures. A slice here
+        # hid two roles' endings, and cut a `{{lg:threshold:...}}` in half in
+        # exactly the long bodies the cap exists for, reporting no truncation.
+        role_body = point_at_staged_docs(
+            agent.get("role_body") or "", stage_control_plane_docs(repo_root)
+        )
 
         stage_skill = (run.skill_name or "").strip()
         default_skill = (agent.get("default_skill") or "").strip()
@@ -983,11 +960,8 @@ class CliAgentExecutor:
             )
         ac = json.loads(ticket.acceptance_criteria_json or "[]")
 
-        adapter = resolve_effective_adapter(
-            agent_adapter=agent.get("adapter", "local"),
-            workspace=workspace,
-            ticket_adapter=get_ticket_orchestration_runtime(ticket).cli_adapter,
-        )
+        pinned = get_ticket_orchestration_runtime(ticket).cli_adapter
+        adapter = (choice or choice_for_run(self.session, run, workspace, pinned)).adapter
         assigned_exit_actions = assign_dispatch_exit_actions(
             self.session,
             run=run,
@@ -995,11 +969,30 @@ class CliAgentExecutor:
             stage_def=stage_def,
             adapter=adapter,
         )
+        template_stages = self._resolve_template_stages(ticket)
+        # Every capped block reports into these lists, the group's roles included.
+        truncations: list[PromptTruncation] = []
+        unresolved: list[UnresolvedThreshold] = []
+        # The third loss, and the only one that leaves no mark in the text: a
+        # value a producer computed for this prompt that the joined string never
+        # carried. Declared here, checked against the final prompt below.
+        produced: list[ProducedValue] = []
+        # A group run's steps replace the one stage's skill and role
+        # (`group_context`), and resolve their thresholds on the same lists.
+        group_steps = build_group_steps_block(
+            self.session,
+            ticket,
+            run,
+            template_stages,
+            agent_context_dir,
+            truncations,
+            unresolved,
+        )
         orchestration_context = build_orchestration_context(
             ticket=ticket,
             run=run,
             stage_def=stage_def,
-            stages=self._resolve_template_stages(ticket),
+            stages=template_stages,
             posture=resolve_compatibility_posture(self.session, ticket, workspace),
             session=self.session,
             assigned_exit_actions=assigned_exit_actions,
@@ -1017,10 +1010,11 @@ class CliAgentExecutor:
             workspace=workspace,
             stage_def=stage_def,
             transport=transport,
+            adapter=adapter,
             offer_stage_ask=not is_judging(run.agent_id, stage_def),
         )
         mcp_doc = load_loregarden_mcp_doc(transport=transport)
-        memory_doc = load_memory_protocol_doc(agent_context_dir)
+        memory_doc = load_memory_protocol_doc()
         ui_primitives_doc = load_ui_primitives_doc(agent_context_dir)
         stage_report_doc = load_stage_report_contract_doc(
             agent_context_dir,
@@ -1030,13 +1024,12 @@ class CliAgentExecutor:
         )
         is_verify = stage_def is not None and stage_def.stage_type == VERIFY_STAGE_TYPE
         is_synthesis = skill_name == SYNTHESIS_SKILL
-        full_suite_note = self._full_suite_producer_note(skill_name)
-        evidence_ledger = build_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
+        full_suite_note = full_suite_producer_note(skill_name)
+        evidence_ledger = ticket_evidence_ledger(self.session, ticket, tree, is_verify=is_verify)
 
         # Ordered prompt blocks. Add a section by inserting a block here rather
         # than threading another conditional through the assembly; each block
         # carries its own leading blank line and drops out when empty.
-        truncations: list[PromptTruncation] = []
         blocks: list[list[str]] = [
             [
                 f"# Run: {run.run_code}",
@@ -1060,6 +1053,9 @@ class CliAgentExecutor:
                 "## Out of scope",
                 "\n".join(f"- {item}" for item in load_criteria(ticket.out_of_scope_json)),
             ),
+            # The branch is empty on purpose (control-plane state, or another
+            # repository), so this is what a stage reading the diff reads.
+            titled_block("## No diff by design", no_diff_body(ticket.no_diff_reason)),
             # High in the prompt: these govern whether the agent runs or re-runs
             # work, so they must land before the role text that tells it to.
             titled_block("## Full test suite", full_suite_note),
@@ -1070,8 +1066,14 @@ class CliAgentExecutor:
             # a verifier that agrees because it was told to proves nothing.
             titled_block(
                 "## Inherited context (already decided — do not re-derive)",
-                self._inherited_context(
-                    ticket, run, workspace, is_verify=is_verify, assembly_source=assembly_source
+                inherited_context(
+                    self.session,
+                    ticket,
+                    run,
+                    workspace,
+                    is_verify=is_verify,
+                    assembly_source=assembly_source,
+                    repo_root=repo_root,
                 ),
             ),
             titled_block(
@@ -1097,10 +1099,47 @@ class CliAgentExecutor:
                 "## What earlier stages on this ticket found",
                 stage_digest_for(self.session, ticket, run, stage_def, is_verify=is_verify),
             ),
+            # The brief this ticket sits inside: the documents on it and on every
+            # ticket above it, as an index of titles and summaries naming the
+            # tool that reads one in full. Gated on nothing — a verifier gets it
+            # too, because an ancestor document index is not a prior stage's
+            # reasoning (which `is_verify` withholds above), it is the brief,
+            # written outside any run. Before the role body, like the rest of
+            # the ticket-tree context.
+            titled_block(
+                ANCESTOR_DOCUMENTS_HEADING,
+                build_ancestor_documents_context(self.session, ticket, produced),
+                cap=settings.ancestor_documents_block_chars,
+                truncations=truncations,
+            ),
             # Siblings landing on the same integration branch that claim this
             # ticket's files: the conflict each would otherwise meet at landing.
             titled_block(
                 SIBLING_CLAIMS_HEADING, build_sibling_claims_context(self.session, ticket)
+            ),
+            # Where the symbols this ticket names are actually defined, computed
+            # from the symbol map and one live `git grep` rather than asserted.
+            # Implementer agents only (`IMPLEMENTER_AGENTS`), and the body is
+            # whatever the adapter returns — all the logic lives in new files, so
+            # this one entry is the whole footprint in a file two siblings also
+            # plan to change.
+            titled_block(
+                VERIFIED_LOCATIONS_HEADING,
+                build_verified_locations_context(self.session, ticket, workspace, repo_root, run),
+                cap=settings.verified_locations_block_chars,
+                truncations=truncations,
+            ),
+            # What a deterministic gate already asserts, what it does not, and
+            # which risk classes this diff carries. Review lanes only
+            # (`REVIEW_LANES`); the body is whatever the adapter returns, so this
+            # one entry is the whole footprint in a file three siblings also plan
+            # to change.
+            titled_block(
+                REVIEW_DIRECTIVE_HEADING,
+                build_review_directive_context(self.session, ticket, workspace, repo_root, run),
+                cap=settings.review_directive_block_chars,
+                truncations=truncations,
+                unresolved=unresolved,
             ),
             # Before the role, so an agent knows where the shape of the repo is
             # written down before it is told its job. A pointer rather than the
@@ -1110,26 +1149,44 @@ class CliAgentExecutor:
             # run on cursor, which does not pick up CLAUDE.md the way Claude
             # Code does.
             titled_block("## Repository map", code_map_reference(repo_root)),
-            skill_prompt_block(skill_name, skill_body),
-            titled_block(AGENT_ROLE_HEADING, role_body),
-            raw_block(build_studio_prompt_sections(agent, transport=transport, stage_run=True)),
+            *(
+                [group_steps]
+                if group_steps
+                else [
+                    skill_prompt_block(skill_name, skill_body, unresolved=unresolved),
+                    titled_block(
+                        AGENT_ROLE_HEADING,
+                        role_body,
+                        cap=ROLE_BODY_CAP,
+                        truncations=truncations,
+                        unresolved=unresolved,
+                    ),
+                ]
+            ),
+            raw_block(
+                build_studio_prompt_sections(agent, transport=transport, stage_run=True),
+                unresolved=unresolved,
+            ),
             titled_block(
                 "## Loregarden control-plane module",
                 mcp_doc,
                 cap=CONTROL_PLANE_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             titled_block(
                 "## Memory protocol module",
                 memory_doc,
                 cap=MEMORY_PROTOCOL_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             titled_block(
                 "## Chat UI primitives",
                 ui_primitives_doc,
                 cap=UI_PRIMITIVES_MODULE_CAP,
                 truncations=truncations,
+                unresolved=unresolved,
             ),
             [
                 "",
@@ -1138,44 +1195,21 @@ class CliAgentExecutor:
                 "Do not bypass workspace permission checks.",
             ],
             # Last, because it governs the last thing the agent emits.
-            titled_block("## Stage report contract", stage_report_doc),
+            titled_block("## Stage report contract", stage_report_doc, unresolved=unresolved),
         ]
         prompt = "\n".join(line for block in blocks for line in block)
-        self._report_prompt_truncations(ticket, run, truncations)
+        # The blocks above are the render choke points, and they resolve before
+        # their caps. This last pass catches a placeholder that reached the
+        # prompt through a field no block owns — a ticket description, an
+        # acceptance criterion — so no render path can emit a raw `{{lg:`.
+        prompt, late = resolve_placeholders(prompt)
+        unresolved.extend(late)
+        # Computed before either reporter runs, because each of the two names
+        # the other's row only when that row is going to exist.
+        unconsumed = unconsumed_producer_values(prompt, produced)
+        report_prompt_truncations(self.session, ticket, run, truncations, unconsumed=unconsumed)
+        report_unresolved_thresholds(self.session, ticket, run, unresolved)
+        # Checked here and nowhere earlier: this is the only point at which the
+        # prompt is the string the agent receives.
+        report_unconsumed_context(self.session, ticket, run, unconsumed, truncations=truncations)
         return prompt
-
-    def _report_prompt_truncations(
-        self, ticket: Ticket, run: AgentRun, truncations: list[PromptTruncation]
-    ) -> None:
-        """Say out loud that an agent was handed less than the prompt intended.
-
-        A cap that bites removes instructions the agent is then judged against,
-        and it used to do so with no log, no artifact and no trace — the
-        gatekeeper agent lost its entire approve/reject contract this way and
-        the run looked normal (lg-workflow-integrity-91). `titled_block` already
-        logged; this puts it where an operator reviewing the ticket will find
-        it.
-        """
-        if not truncations:
-            return
-        detail = "\n".join(f" - {record.describe()}" for record in truncations)
-        OrchestrationCallbackService(self.session).attach_artifact(
-            ticket,
-            kind=ArtifactKind.ERROR,
-            title=f"Prompt truncated — {run.stage_key or run.agent_id}",
-            content={
-                "message": (
-                    "This run's prompt exceeded its size caps and was cut before the "
-                    f"agent saw it:\n{detail}\n\n"
-                    "The agent was judged on instructions it did not fully receive. Cuts "
-                    "are made at a section boundary, so what arrived is whole sections — "
-                    "but the dropped ones are gone. Shorten the source document or raise "
-                    "the cap."
-                ),
-                "run_code": run.run_code,
-                "agent_id": run.agent_id,
-                "stage_key": run.stage_key or "",
-                "command": "",
-            },
-            run_id=run.id,
-        )

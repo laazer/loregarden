@@ -117,6 +117,9 @@ export function LogsPanel({
         onReject={(approval, payload) =>
           resolveApproval.mutate({ id: approval.id, action: "reject", ...payload })
         }
+        onIgnore={(approval, reason) =>
+          resolveApproval.mutate({ id: approval.id, action: "ignore", response: reason })
+        }
       />
     </div>
   );

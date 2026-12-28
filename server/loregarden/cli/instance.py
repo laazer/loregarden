@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from lore_eden.instances import InstanceKind, InstanceRole
 from loregarden.cli.errors import UsageError
@@ -51,7 +52,8 @@ def _run(args: argparse.Namespace) -> str:
     )
     # The command's status, not EXIT_OK/EXIT_ERROR: a wrapper must see exactly
     # what the command returned.
-    raise SystemExit(run_registered(advertisement, command, report=_report))
+    restart_on = Path(args.restart_on) if args.restart_on else None
+    raise SystemExit(run_registered(advertisement, command, report=_report, restart_on=restart_on))
 
 
 def register(groups: argparse._SubParsersAction) -> None:
@@ -79,6 +81,12 @@ def register(groups: argparse._SubParsersAction) -> None:
         "--health-path", default="/health", help="Path a health probe GETs (default /health)."
     )
     run.add_argument("--label", action="append", default=[], help="key=value, repeatable.")
+    run.add_argument(
+        "--restart-on",
+        metavar="FILE",
+        help="Restart the command, keeping its registration, each time FILE changes and settles "
+        "(the dev client passes node_modules/.package-lock.json, which every npm install rewrites).",
+    )
     run.add_argument(
         "wrapped_command",
         metavar="command",

@@ -55,29 +55,40 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from loregarden.models.domain import LearningOutcomeRung
+from loregarden.models.domain import OutcomeRung
+from loregarden.models.domain.calibration import CalibrationRecord, FittedState
 
 PRIOR_SUCCESS = 1.0
 PRIOR_FAILURE = 1.0
 #: Weight of a success recorded before the learning's latest negative outcome.
 SUPERSEDED_SUCCESS_WEIGHT = 0.5
 #: Rungs that count as a negative outcome for the rule above.
-NEGATIVE_RUNGS = frozenset({LearningOutcomeRung.REROUTED, LearningOutcomeRung.BLOCKED})
+NEGATIVE_RUNGS = frozenset({OutcomeRung.REROUTED, OutcomeRung.BLOCKED})
 #: One-sided 95% normal quantile, for the lower bound.
 _Z = 1.645
 TRUST_THRESHOLD = 0.5
+#: Declared unfitted — no held-out fit exists for this threshold. describe() is
+#: unchanged; the record rides beside the constant so no bare threshold remains
+#: (lg-code-knowledge-1140 AC8).
+TRUST_THRESHOLD_CALIBRATION = CalibrationRecord(
+    method="learning-confidence Wilson lower bound; no held-out fit",
+    fitted_state=FittedState.UNFITTED_DECLARED,
+    fitted_on="",
+    measured={},
+    version="learning-confidence-trust-v1-unfitted",
+)
 
-RUNG_EVIDENCE: dict[LearningOutcomeRung, tuple[float, float]] = {
-    LearningOutcomeRung.CLEAN_PASS: (1.0, 0.0),
-    LearningOutcomeRung.PASSED_AFTER_AUTOFIX: (0.75, 0.25),
-    LearningOutcomeRung.REROUTED: (0.25, 0.75),
-    LearningOutcomeRung.BLOCKED: (0.0, 1.0),
+RUNG_EVIDENCE: dict[OutcomeRung, tuple[float, float]] = {
+    OutcomeRung.CLEAN_PASS: (1.0, 0.0),
+    OutcomeRung.PASSED_AFTER_AUTOFIX: (0.75, 0.25),
+    OutcomeRung.REROUTED: (0.25, 0.75),
+    OutcomeRung.BLOCKED: (0.0, 1.0),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    rung: LearningOutcomeRung
+    rung: OutcomeRung
     observed_at: datetime
 
 

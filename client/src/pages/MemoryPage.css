@@ -175,13 +175,13 @@
   gap: 20px;
 }
 
+/* Holes in the briefing: the bud on the section title says whether to worry. */
 .memory-holes {
-  border-left: 3px solid var(--bd);
-  padding-left: 12px;
+  --bud: var(--txl);
 }
 
 .memory-holes--bad {
-  border-left-color: var(--rdl, #ff6a54);
+  --bud: var(--rdl);
 }
 
 .memory-holes-figure {
@@ -415,8 +415,8 @@
 .memory-superseded,
 .memory-note {
   margin: 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--ywl, #d29922);
+  --bud: var(--amb);
+  padding: 6px 0;
   font-size: var(--fs-body);
   line-height: 1.5;
 }
@@ -561,10 +561,9 @@
   align-items: baseline;
 }
 
-/* A share to watch keeps its warning as a red rule beside the number. */
-.memory-share--watch {
-  padding-left: 10px;
-  border-left: 2px solid var(--rdl);
+/* A share to watch says so in the number's colour. */
+.memory-share--watch .memory-share-value {
+  color: var(--rdl);
 }
 
 .memory-share-value {

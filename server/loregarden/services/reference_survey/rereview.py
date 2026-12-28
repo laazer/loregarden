@@ -13,9 +13,10 @@ the files they touched. Those files, rolled up to map leaves, are the pass's
 slice, and the commit list goes in its brief.
 
 Paced: at most one re-review is queued or running at a time, most-moved first,
-so turning it on over a library where dozens of repositories have moved does
-not put dozens of agent runs in line at once. A re-review that could not read
-GitHub is tried again for the same range after `RETRY_AFTER`, not every tick.
+and at most `MAX_PER_DAY` start in any 24 hours, so turning it on over a library
+where dozens of repositories have moved spreads them over days instead of
+running them back to back. A re-review that could not read GitHub is tried
+again for the same range after `RETRY_AFTER`, not every tick.
 """
 
 from __future__ import annotations
@@ -59,6 +60,13 @@ MIN_NEW_COMMITS_CEILING = 100_000
 RETRY_AFTER = timedelta(hours=24)
 #: Changed files named in the brief; the slice covers them all.
 _FILES_LISTED = 80
+#: Re-reviews started in any 24 hours. Sized from the survey's own pace: it
+#: dispatched 380 passes from 2026-10-01 to 2026-11-30, 6.2 a calendar day, so
+#: re-reviews at most add a day's worth of ordinary survey work. One at a time,
+#: a pass takes about 12 minutes, so without this the 72 repositories due on
+#: 2026-12-17 would all run inside a day.
+MAX_PER_DAY = 6
+_DAY = timedelta(hours=24)
 _OPEN = (SurveyPassStatus.QUEUED, SurveyPassStatus.DISPATCHED)
 
 
@@ -87,6 +95,10 @@ class RereviewSettingsView(BaseModel):
     max_commits_ceiling: int
     #: Reviewed repositories that would be queued, one at a time, while it is on.
     due: int
+    #: At most this many re-reviews start in any 24 hours.
+    max_per_day: int
+    #: Re-reviews started in the last 24 hours; at `max_per_day`, none starts.
+    started_last_day: int
     #: The re-review queued or running now, if any.
     in_flight: RereviewInFlight | None
     excluded: list[ExcludedSource]
@@ -125,6 +137,8 @@ def settings_view(session: Session) -> RereviewSettingsView:
         max_commits_per_review=cfg.max_commits_per_review,
         max_commits_ceiling=MAX_COMMITS_CEILING,
         due=len(due_sources(session, cfg.min_new_commits)),
+        max_per_day=MAX_PER_DAY,
+        started_last_day=started_last_day(session),
         in_flight=_in_flight(session),
         excluded=[ExcludedSource(id=s.id, name=s.name or s.url) for s in excluded],
         updated_at=persisted.updated_at if persisted else None,
@@ -146,6 +160,21 @@ def _in_flight(session: Session) -> RereviewInFlight | None:
         name=source.name or source.url,
         ordinal=survey_pass.ordinal,
         status=survey_pass.status.value,
+    )
+
+
+def started_last_day(session: Session) -> int:
+    """Re-reviews queued in the last 24 hours that were not refused. A refused
+    one (GitHub could not say, nothing in the map moved, a person withdrew it)
+    started no agent run, so it does not count against the day."""
+    return len(
+        session.exec(
+            select(SurveyPass.id).where(
+                SurveyPass.mode == SurveyPassMode.REREVIEW,
+                SurveyPass.status != SurveyPassStatus.REFUSED,
+                col(SurveyPass.queued_at) > utcnow() - _DAY,
+            )
+        ).all()
     )
 
 
@@ -233,9 +262,12 @@ def due_sources(session: Session, min_new_commits: int) -> list[SurveySource]:
 
 def queue_due(session: Session) -> SurveyPass | None:
     """One feeder tick's share: queue the most-moved due repository, unless auto
-    re-review is off or a re-review is already queued or running."""
+    re-review is off, a re-review is already queued or running, or the day's
+    `MAX_PER_DAY` have started."""
     cfg = load_settings(session)
     if not cfg.enabled or _in_flight(session) is not None:
+        return None
+    if started_last_day(session) >= MAX_PER_DAY:
         return None
     due = due_sources(session, cfg.min_new_commits)
     if not due:

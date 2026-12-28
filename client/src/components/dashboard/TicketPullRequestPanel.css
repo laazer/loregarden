@@ -108,7 +108,6 @@
   padding: 10px 12px;
   border-radius: 8px;
   font-size: var(--fs-body);
-  border-left: 3px solid currentcolor;
 }
 
 .prp-verdict--good {

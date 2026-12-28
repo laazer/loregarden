@@ -13,7 +13,8 @@ import json
 from pathlib import Path
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocation
+from loregarden.agents.cli_adapters import build_triage_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import Workspace
 from loregarden.services import cli_agent_runner
 from loregarden.services.chat_thinking import ChatTurnThinkingSink, read_chat_turn_thinking
@@ -103,7 +104,7 @@ def stub_turn_fixture(tmp_path, monkeypatch):
         "resolve_workspace_root",
         lambda _workspace: Path(repo),
     )
-    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"adapter": "claude"})
+    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"timeout": 1})
     monkeypatch.setattr(
         cli_agent_runner,
         "build_triage_invocation",
@@ -192,7 +193,7 @@ def test_streamed_turn_survives_closed_stdin_prompt(tmp_path, monkeypatch, db_se
         "resolve_workspace_root",
         lambda _workspace: Path(repo),
     )
-    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"adapter": "codex"})
+    monkeypatch.setattr(cli_agent_runner, "get_agent", lambda _id: {"timeout": 1})
     monkeypatch.setattr(
         cli_agent_runner,
         "build_triage_invocation",

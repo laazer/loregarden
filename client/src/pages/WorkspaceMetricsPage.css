@@ -1,0 +1,97 @@
+/* The workspace Metrics page. Sections, tables and notes are the dashboard's
+   (WorkspaceDashboardPage.css); this file holds only the trend and its controls. */
+
+.wsm-window {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.wsm-trend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wsm-trend-chart {
+  width: 100%;
+  height: 140px;
+  border-bottom: 1px solid var(--bd);
+}
+
+.wsm-bar {
+  fill: color-mix(in srgb, var(--ac) 70%, transparent);
+}
+
+.wsm-budget {
+  stroke: var(--txl);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.wsm-trend-plot {
+  position: relative;
+}
+
+.wsm-budget-label {
+  position: absolute;
+  right: 0;
+  padding: 2px 6px;
+  background: var(--bg1);
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.wsm-trend-axis {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.wsm-daily summary {
+  cursor: pointer;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+/* Short numbers, right-aligned to compare down a column; they may wrap at
+   phone width rather than run out of the row. */
+.wsd-table .wsm-num {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.wsm-change {
+  font-weight: 600;
+}
+
+.wsm-change--slower {
+  color: var(--rdl);
+}
+
+.wsm-change--faster {
+  color: var(--ac2);
+}
+
+.wsm-sort {
+  padding: 0;
+  text-align: inherit;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.wsm-sort:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+}

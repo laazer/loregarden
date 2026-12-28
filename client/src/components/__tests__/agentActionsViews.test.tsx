@@ -201,8 +201,12 @@ it("waits behind a layout write the page already has in flight", async () => {
       base_revision: layoutRevision(CANVAS),
     });
   });
-  // Neither the revision read nor the PATCH may start while the page's write is open.
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Neither the revision read nor the PATCH may start while the page's write is
+  // open. The page's write stays open until `release`, so this needs no time to
+  // pass, only every queued task to run: one macrotask turn drains them.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   expect(fetchView).not.toHaveBeenCalled();
   expect(updateView).not.toHaveBeenCalled();
 

@@ -1,18 +1,22 @@
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { InstancesTab } from "../components/workspaces/InstancesTab";
 import { WorkspacesTab } from "../components/workspaces/WorkspacesTab";
 import { PageTopbar } from "../components/TopbarPageSlot";
+import { Button } from "../components/ui/Button";
+import { InfoLabel } from "../components/ui/InfoLabel";
 import { INSTANCES_KEY, INTEGRATION_KEY } from "../hooks/useLocalInstances";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
   WORKSPACES_TABS,
+  workspaceMetricsSlugFromPath,
   workspaceSlugFromPath,
   workspacesPath,
   workspacesTabFromPath,
   type WorkspacesTab as Tab,
 } from "../lib/appNavigation";
 import { WorkspaceDashboardPage } from "./WorkspaceDashboardPage";
+import { WorkspaceMetricsPage } from "./WorkspaceMetricsPage";
 import "../components/LocalInstancesModal.css";
 import "./WorkspacesPage.css";
 
@@ -22,17 +26,28 @@ const TAB_LABELS: Record<Tab, string> = {
 };
 
 /** Everything either tab shows; `["workspaces"]` is the app-wide workspace list. */
-const REFRESHED = [["workspaces"], INSTANCES_KEY, INTEGRATION_KEY];
+const REFRESHED = [
+  ["workspaces"],
+  ["approvals"],
+  ["tickets"],
+  ["ticket-status-summary"],
+  ["canaries"],
+  INSTANCES_KEY,
+  INTEGRATION_KEY,
+];
 
 /**
  * The workspaces loregarden manages, and the servers running from them.
  *
  * Two tabs, in the URL: the workspace list (add, set up, archive) and the
  * running instances (watch, stop, launch). The topbar modal is the quick view
- * of the second. `/workspaces/<slug>` is one workspace's dashboard.
+ * of the second. `/workspaces/<slug>` is one workspace's dashboard, and
+ * `/workspaces/<slug>/metrics` its test-time metrics.
  */
 export function WorkspacesPage() {
   const location = useLocation();
+  const metricsSlug = workspaceMetricsSlugFromPath(location.pathname);
+  if (metricsSlug !== null) return <WorkspaceMetricsPage key={metricsSlug} workspaceSlug={metricsSlug} />;
   const dashboardSlug = workspaceSlugFromPath(location.pathname);
   if (dashboardSlug !== null) return <WorkspaceDashboardPage key={dashboardSlug} workspaceSlug={dashboardSlug} />;
   return <WorkspacesTabs pathname={location.pathname} />;
@@ -41,23 +56,23 @@ export function WorkspacesPage() {
 /** The two tabs: the workspace list and the running instances. */
 function WorkspacesTabs({ pathname }: { pathname: string }) {
   const tab = workspacesTabFromPath(pathname);
-  const queryClient = useQueryClient();
-  const fetching = useIsFetching({ predicate: (q) => REFRESHED.some((key) => q.queryKey[0] === key[0]) }) > 0;
+  const { refreshing, refresh } = usePageRefresh(REFRESHED);
 
   return (
     <div className="screen-view screen-view--workspaces">
       <PageTopbar title="Workspaces">
-        <span className="topbar-page-note">Repositories loregarden works in, and what runs from them</span>
-        <button
-          type="button"
-          className="btn-secondary topbar-page-btn"
-          disabled={fetching}
-          onClick={() => {
-            for (const queryKey of REFRESHED) void queryClient.invalidateQueries({ queryKey });
-          }}
+        <InfoLabel label="About Workspaces">
+          The repositories loregarden works in, and the servers and clients running from them.
+        </InfoLabel>
+        <Button
+          variant="secondary"
+          className="topbar-page-btn"
+          disabled={refreshing}
+          aria-busy={refreshing}
+          onClick={refresh}
         >
-          {fetching ? "Refreshing…" : "Refresh"}
-        </button>
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </Button>
       </PageTopbar>
 
       <div className="instances-page-body">

@@ -2,11 +2,19 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { AgentQuestion, Approval } from "../api/client";
-import { defaultAnswers, isOverride, operatorQuestionMeta, stagedAnswers } from "../lib/operatorQuestions";
+import {
+  defaultAnswers,
+  isOverride,
+  operatorQuestionMeta,
+  optionsNeedingWords,
+  stagedAnswers,
+} from "../lib/operatorQuestions";
+import { ignoreNeedsConfirm, suggestIgnoreReason } from "../lib/ignoreReason";
 import { parkRejectLabel } from "../utils/approvalCriteria";
 import { BringInChangesButton } from "./BringInChangesButton";
 import { CloseOnlyActions } from "./CloseOnlyActions";
 import { PreparedActionPanel } from "./PreparedActionPanel";
+import { ApprovalReviewShots } from "./ApprovalReviewShots";
 import { MarkdownContent } from "./chat/MarkdownContent";
 import { exitActionCategoryLabel } from "./exitActionCategories";
 import { IgnoreApprovalModal } from "./IgnoreApprovalModal";
@@ -17,6 +25,8 @@ import { WaiveUnresolvedModal } from "./WaiveUnresolvedModal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { StatusChip } from "./ui/StatusChip";
+import { OperatorWords } from "./OperatorWords";
 import { Textarea } from "./ui/Textarea";
 
 export type ApprovalResolvePayload = {
@@ -162,6 +172,7 @@ export function ApprovalCard({
   impactText,
   stagedAnswer,
   onOpenReview,
+  focusTitle = false,
 }: {
   approval: Approval;
   onApprove: (payload?: ApprovalResolvePayload) => void;
@@ -197,6 +208,15 @@ export function ApprovalCard({
    * it into (a container pane, the review page itself), which removes the button.
    */
   onOpenReview?: () => void;
+  /**
+   * Take focus on mount, on the card's own title.
+   *
+   * For a surface that opened the drawer *about one run* — the Machine Floor's
+   * blocked and awaiting click-through — where landing on the inbox's first
+   * control would make the operator hunt for the card they just asked for.
+   * `-1`, so this adds a focus target and not a tab stop.
+   */
+  focusTitle?: boolean;
 }) {
   // A decision block is asked the way an agent's question is — same payload
   // shape, same options, same answer — so it shares the whole question path.
@@ -242,6 +262,13 @@ export function ApprovalCard({
   const [ignoreModalOpen, setIgnoreModalOpen] = useState(false);
   const [waiveModalOpen, setWaiveModalOpen] = useState(false);
   const retryLock = useRef(false);
+  // Ignoring needs no human reason: one click closes the card with one written
+  // from its facts. Only a card something still waits on asks first, to say what
+  // ignoring will answer it with.
+  const ignoreConfirms = ignoreNeedsConfirm(approval);
+  const requestIgnore = onIgnore
+    ? () => (ignoreConfirms ? setIgnoreModalOpen(true) : onIgnore(suggestIgnoreReason(approval, { hasDuplicate })))
+    : undefined;
 
   const routeOptions = isGate ? approval.route_options ?? [] : [];
   // On a human action the checklist carries the handover findings, which the
@@ -256,6 +283,14 @@ export function ApprovalCard({
   );
 
   const clamped = collapsible && bodyOverflows;
+
+  // Focus the card the caller asked for, once, on mount. Not on every render:
+  // the approvals query polls every five seconds, and re-taking focus on each
+  // poll would fight whatever the operator moved to inside the card.
+  const titleRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusTitle) titleRef.current?.focus();
+  }, [focusTitle]);
 
   useEffect(() => {
     setAnswers({});
@@ -276,8 +311,12 @@ export function ApprovalCard({
   }, [approval.id]);
 
   const reworkActive = reworkEnabled && !!reworkStageKey;
+  const needingWords = useMemo(() => optionsNeedingWords(approval), [approval]);
+  const pickedOption = questions[0] ? answers[questions[0].question] : undefined;
+  const pickNeedsWords = typeof pickedOption === "string" && needingWords.includes(pickedOption);
   const canSubmit =
     (!isQuestion || answersComplete(questions, answers, freeformResponse)) &&
+    !(pickNeedsWords && !freeformResponse.trim()) &&
     (!reworkEnabled || !!reworkStageKey);
 
   const resolvePayload = (): ApprovalResolvePayload => ({
@@ -373,7 +412,19 @@ export function ApprovalCard({
         style={clamped ? { maxHeight: COLLAPSED_BODY_MAX_HEIGHT } : undefined}
       >
       <div ref={bodyRef} style={{ padding: 12 }}>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>{approval.title}</div>
+        <div
+          ref={titleRef}
+          tabIndex={focusTitle ? -1 : undefined}
+          style={{ fontWeight: 600, marginBottom: 8 }}
+        >
+          {approval.title}
+          {approval.merged_later ? (
+            <>
+              {" "}
+              <StatusChip tone="done" label="Merged later" title="This PR merged through the queue after it stopped" />
+            </>
+          ) : null}
+        </div>
         <div style={{ fontSize: "var(--fs-micro)", color: "var(--txl)", marginBottom: 8 }}>
           {/* Gate titles name the stage, not the ticket, so a batch of tickets
               parked at one gate read as the same card repeated. */}
@@ -433,10 +484,16 @@ export function ApprovalCard({
           />
         )}
 
+        {/* The server sends a kit only where a person judges the work: a gate,
+            a decision question, a handover. A permission prompt never has one. */}
+        <ApprovalReviewShots ticketId={approval.ticket_id} kit={approval.review_kit} />
+
         {!!checklist.length && (
           <div className="approval-checklist">
             <div style={{ fontSize: "var(--fs-micro)", fontWeight: 700, color: "var(--ac2)" }}>
-              Testing checklist (notes only, not required to approve)
+              {approval.review_kit?.steps.length
+                ? "What to judge, from the review (notes only, not required to approve)"
+                : "Testing checklist (notes only, not required to approve)"}
             </div>
             {checklist.map((item, idx) => (
               <label
@@ -656,26 +713,12 @@ export function ApprovalCard({
                 />
               </div>
             ))}
-            {!isOperatorQuestion && (
-            <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: "var(--fs-micro)", color: "var(--txm)" }}>
-              Optional freeform reply (instead of structured answers)
-              <Textarea
-                value={freeformResponse}
-                onChange={(e) => setFreeformResponse(e.target.value)}
-                rows={3}
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--bd)",
-                  background: "var(--bg2)",
-                  color: "var(--tx)",
-                  fontSize: "var(--fs-small)",
-                  resize: "vertical",
-                }}
-              />
-            </label>
-            )}
+            <OperatorWords
+              value={freeformResponse}
+              onChange={setFreeformResponse}
+              required={pickNeedsWords}
+              sentWithChoice={approval.kind !== "cli_question"}
+            />
           </div>
         )}
 
@@ -741,15 +784,50 @@ export function ApprovalCard({
       )}
       {isGate && <BringInChangesButton workspaceSlug={approval.workspace_slug} />}
       <div style={{ display: "flex", borderTop: "1px solid var(--bd)" }}>
-        {approval.close_only ? (
+        {approval.self_closing ? (
+          // A publish card: Approve and Reject are refused until the base holds
+          // the work, when the sweep closes it. Dismiss always closes it; the
+          // server files a fresh card if the next publish fails too.
+          <div style={{ display: "flex", flexDirection: "column", width: "100%" }}>
+            <p role="note" style={{ margin: 0, padding: "8px 12px", fontSize: "var(--fs-small)", color: "var(--txm)" }}>
+              This closes by itself once the base holds the work. To publish now, run the command above.
+              Dismissing it loses nothing: if the work is still unpublished, the next attempt files a new card.
+            </p>
+            <Button
+              variant="secondary"
+              style={{ flex: 1, borderRadius: 0 }}
+              disabled={isSubmitting}
+              aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+              aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+              onClick={requestIgnore ?? (() => onReject())}
+            >
+              Dismiss
+            </Button>
+          </div>
+        ) : approval.ignore_only ? (
+          // A stopped merge-queue entry: nothing acts on Approve or Reject, and
+          // its retry is the command the card shows. Inspect, where the surface
+          // has it, still follows. Without an Ignore flow on this surface,
+          // Reject is the close, as on a close-only card.
+          <Button
+            variant="secondary"
+            style={{ flex: 1, borderRadius: 0 }}
+            disabled={isSubmitting}
+            aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore ?? (() => onReject())}
+          >
+            Ignore
+          </Button>
+        ) : approval.close_only ? (
           <CloseOnlyActions
             approval={approval}
             isSubmitting={isSubmitting}
-            dismissOpensDialog={Boolean(onIgnore)}
+            dismissOpensDialog={Boolean(onIgnore) && ignoreConfirms}
             dismissDialogOpen={ignoreModalOpen}
             // Without an Ignore flow on this surface, Reject is the close: on a
             // card nothing acts on, it only closes it, which is what Dismiss says.
-            onDismiss={onIgnore ? () => setIgnoreModalOpen(true) : () => onReject()}
+            onDismiss={requestIgnore ?? (() => onReject())}
           />
         ) : (
         <>
@@ -774,7 +852,7 @@ export function ApprovalCard({
               onClick={submitAnswers}
             >
               {assumption
-                ? isOverride(assumption, answers, customText)
+                ? isOverride(assumption, answers, customText, freeformResponse)
                   ? "Override & send back"
                   : "Confirm"
                 : "Submit answers"}
@@ -828,14 +906,14 @@ export function ApprovalCard({
             {isQuestion ? "Decline" : isPermission ? "Deny" : isPark ? parkRejectLabel(approval) : "Reject"}
           </Button>
         )}
-        {onIgnore && (
+        {requestIgnore && (
           <Button
             variant="secondary"
             style={{ flex: 1, borderRadius: 0 }}
             disabled={isSubmitting}
-            aria-haspopup="dialog"
-            aria-expanded={ignoreModalOpen}
-            onClick={() => setIgnoreModalOpen(true)}
+            aria-haspopup={ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore}
           >
             Ignore
           </Button>

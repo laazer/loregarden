@@ -13,7 +13,7 @@ from loregarden.agents.inherited_wisdom import (
     build_inherited_wisdom,
 )
 from loregarden.models.domain import MemoryRelationType
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from tests.memory_helpers import briefing_ticket
 
 
@@ -37,7 +37,7 @@ def _relate(memory, source, target, relation_type=MemoryRelationType.RELATED):
 
 
 def _brief(memory):
-    return build_inherited_wisdom(briefing_ticket(), "lg", memory=memory)
+    return build_inherited_wisdom(briefing_ticket(), ["lg"], memory=memory)
 
 
 def test_digest_lists_neighbours_in_both_directions_by_title_and_type(memory):

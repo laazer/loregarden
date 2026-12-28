@@ -66,7 +66,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.config import settings
 from loregarden.models.domain import (
     Artifact,
@@ -83,13 +82,18 @@ from loregarden.models.domain import (
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
-from loregarden.services.git_merge_noco import (
+from loregarden.services.capacity.host_pressure import HostReading
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.git.git_merge_noco import (
     merge_tips,
     read_branch_tips,
 )
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import decode_output, run_verify_command
+from loregarden.services.land_verification import (
+    _inline_block,
+    decode_output,
+    run_verify_command,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.target_branch import resolve_target_branch
@@ -253,7 +257,7 @@ def _configure(session, ticket, **override):
     verifying nothing. The guard turns that into a loud failure here rather
     than a green test over an unconfigured land.
     """
-    from loregarden.services.git_automation_config import parse_override
+    from loregarden.services.git.git_automation_config import parse_override
 
     ticket.git_automation_json = json.dumps(override, sort_keys=True)
     session.add(ticket)
@@ -539,6 +543,34 @@ def test_a_command_that_is_not_on_the_path_reports_unavailable_rather_than_faile
     assert outcome.detail, "the OS's own words, or the land is refused for no stated reason"
 
 
+_SATURATED = HostReading(memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=1.0)
+_FAILING = "python3 -c 'import sys; print(\"FAILED tests/test_x.py::test_y\"); sys.exit(2)'"
+
+
+def test_a_red_taken_at_the_hosts_limit_refuses_as_unavailable_not_failed(tmp_path):
+    """lg-carry-product-817's cut failed at 16 runnable threads per cpu, on two
+    tests' wall-clock budgets, and came back as "the tests failed" three times.
+    A red at the limit still refuses, but it says the machine, with the reading."""
+    with mock.patch.object(land_verification, "sample_host", return_value=_SATURATED):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert not outcome.ok, "nothing unverified lands, whatever the host was doing"
+    assert outcome.outcome is GateOutcome.UNAVAILABLE
+    assert outcome.exit_code == 2
+    assert "load 16.30 per cpu" in outcome.detail
+    assert "FAILED tests/test_x.py::test_y" in outcome.output, "the output is kept"
+
+
+def test_a_red_below_the_hosts_limit_is_still_a_failure_about_the_code(tmp_path):
+    busy_but_not_saturated = HostReading(
+        memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=0.6
+    )
+    with mock.patch.object(land_verification, "sample_host", return_value=busy_but_not_saturated):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.FAILED, "a high load over idle cores excuses nothing"
+
+
 def test_a_verification_that_times_out_refuses_rather_than_passing(
     session, workspace, repo, milestone
 ):
@@ -608,6 +640,20 @@ def test_a_passing_verification_with_undecodable_output_passes(tmp_path):
 
     assert (outcome.outcome, outcome.ok, outcome.exit_code) == (GateOutcome.PASSED, True, 0)
     assert "ok" in outcome.output and "bad" in outcome.output, outcome.output
+
+
+def test_a_verify_command_does_not_inherit_the_servers_repo_root(tmp_path):
+    """lg-code-knowledge-1335: the server's LOREGARDEN_REPO_ROOT names the primary
+    checkout, so a tree-scanning test read main instead of the checkout under test."""
+    probe = shlex.join(
+        [sys.executable, "-c", "import os; print(os.environ.get('LOREGARDEN_REPO_ROOT', 'unset'))"]
+    )
+
+    with mock.patch.dict("os.environ", {"LOREGARDEN_REPO_ROOT": "/primary/checkout"}):
+        outcome = run_verify_command(probe, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.ok, outcome.output
+    assert outcome.output.strip() == "unset"
 
 
 def test_undecodable_output_from_a_command_that_timed_out_is_kept(tmp_path):
@@ -708,6 +754,10 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     in a row on `test_ts_org_gate_cache`, none of them about the ticket."""
     from loregarden.services.land_verification import land_verifier
 
+    # A project is a tracked package.json; its ignored node_modules is what the tree gets.
+    checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, ".gitignore", "node_modules/\n")
+    commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
     (modules / "marker.txt").write_text("installed\n")
@@ -726,7 +776,7 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     )
 
     assert outcome.ok, f"the suite found no toolchain: exit={outcome.exit_code}"
-    # Removing the tree removes the link, never what it points at.
+    # Removing the tree removes its copy, never the checkout's own.
     assert (modules / "marker.txt").read_text() == "installed\n"
 
 
@@ -900,9 +950,14 @@ def _worktree_count(repo) -> int:
 
 @pytest.fixture(name="refused")
 def refused_fixture(session, workspace, repo, milestone):
-    """A ticket whose every stage passed and whose land is refused by a red suite."""
+    """A ticket whose every stage passed and whose land is refused by a red suite.
+
+    Auto-resolve is off: these pin the block a person reads, which a FAILED
+    verdict now reaches only once its repair turns are spent or switched off
+    (lg-milestone-that-2831; the turn itself is `test_landing_verification_repair`).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-30")
-    _configure(session, ticket, land_verify_commands=[FAILING_SUITE])
+    _configure(session, ticket, land_verify_commands=[FAILING_SUITE], auto_resolve_conflicts=False)
     target_before = _sha(repo, target)
 
     _finish(session, ticket)
@@ -1039,16 +1094,6 @@ def test_a_refused_landing_is_published_as_a_ticket_landed_event_with_ok_false(s
     assert payloads[-1].get("conflicted_files") == [], "a red suite is not a conflict"
 
 
-def test_a_refused_landing_does_not_go_to_the_conflict_resolver(session, refused):
-    """AC5. It is not a conflict, and that resolver's brief is merging. Arming
-    it would spend a resolution attempt on a turn that cannot help and would
-    hand an implementer a merge it has no reason to make.
-    """
-    ticket, _, _ = refused
-
-    assert ticket.next_agent != REPAIR_AGENT_ID, ticket.next_agent
-
-
 def test_an_unverified_workspace_lands_exactly_as_today_but_the_result_says_so(
     session, workspace, repo, milestone
 ):
@@ -1138,7 +1183,7 @@ def test_a_ticket_may_override_the_land_verification_commands(session, workspace
     configures through, and a field added outside the model would break it
     silently.
     """
-    from loregarden.services.git_automation_config import resolve_git_automation
+    from loregarden.services.git.git_automation_config import resolve_git_automation
 
     ticket = Ticket(
         external_id="lg-v-40",
@@ -1254,9 +1299,13 @@ LONG_MILESTONE_ID = "lg-workflow-integrity-br"
 
 
 def _refused_land(session, workspace, repo, milestone, external_id, commands):
-    """A ticket whose every stage passed, landing with `commands` configured."""
+    """A ticket whose every stage passed, landing with `commands` configured.
+
+    Auto-resolve is off, so a refusal ends in the person-facing block these
+    tests read rather than a repair turn (lg-milestone-that-2831).
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, external_id)
-    _configure(session, ticket, land_verify_commands=commands)
+    _configure(session, ticket, land_verify_commands=commands, auto_resolve_conflicts=False)
     before = _sha(repo, target)
 
     _finish(session, ticket)
@@ -1372,7 +1421,7 @@ def test_the_commands_cannot_be_aimed_at_another_repository_by_the_ambient_envir
         "the commands ran against the repository the ambient GIT_DIR named, not "
         f"the candidate's tree: {outcome.outcome} exit={outcome.exit_code} "
         f"{outcome.output[:200]!r} — the environment must be scrubbed "
-        "(services/git_subprocess.scrubbed_git_env), as the gates already do"
+        "(services/git/git_subprocess.scrubbed_git_env), as the gates already do"
     )
 
 
@@ -1665,7 +1714,7 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
     """The import this stage ran into, pinned where it is cheap to read.
 
     Measured in this worktree: giving `land_verification` a module-level
-    `from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE` — which
+    `from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE` — which
     `test_the_unavailable_exit_status_is_imported_and_not_re_spelled` requires
     — and `land_ticket` a module-level `land_verifier` makes
     `import loregarden.services.orchestration` raise:
@@ -1725,3 +1774,80 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
         "import hides the cycle above rather than fixing it, and the next module "
         "to need the capacity ledger from the land path meets it again"
     )
+
+
+def test_a_tree_whose_environment_cannot_be_installed_is_refused_unavailable_unrun(
+    session, workspace, repo, milestone, tmp_path
+):
+    """The suite never runs against a tree missing its environments: `No module
+    named …` would read as the ticket's failing test, a claim about the code."""
+    from loregarden.services.land_verification import land_verifier
+    from loregarden.services.worktree_environment import WorktreeSetupStep, dump_setup_steps
+
+    ran = tmp_path / "suite-ran"
+    workspace.worktree_setup_json = dump_setup_steps(
+        [WorktreeSetupStep(command=("python3", "-c", "import sys; print('no index'); sys.exit(2)"))]
+    )
+    session.add(workspace)
+    session.commit()
+    ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-env")
+    _configure(session, ticket, land_verify_commands=[f"touch {ran}"])
+
+    outcome = land_verifier(session, ticket, workspace)(
+        _merge_candidate(repo, target, ticket.branch)
+    )
+
+    assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok, outcome
+    assert "exit 2" in outcome.detail and "no index" in outcome.detail, outcome.detail
+    assert not ran.exists(), "the suite ran in a tree without its environment"
+
+
+def test_a_long_last_line_is_cut_into_the_excerpt_rather_than_dropped():
+    """A pytest run's last line is routinely longer than what is left of the
+    inline budget. Breaking on it left the whole refusal with no output at all:
+    five publishes of integration/lg-carry-product-817 were refused reading
+    only "the tests failed / exited 2 · $ bash …" (lg-carry-product-3328).
+    """
+    long_tail = "FAILED tests/test_publish_cut.py::test_the_cut_is_verified - " + "x" * 400
+
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="bash .lefthook/scripts/server-tests.sh",
+        exit_code=2,
+        reason="",
+        output=f"collecting …\n\n{long_tail}\n",
+    )
+
+    assert len(block) <= BLOCKING_ISSUE_INLINE_LIMIT - 57, block
+    assert "FAILED tests/test_publish_cut.py" in block, (
+        f"the head of the long line, which names the test, is what survives: {block!r}"
+    )
+
+
+def test_a_blank_line_in_the_tail_does_not_end_the_excerpt():
+    """pytest puts a blank line between its last test and its summary; ending
+    the excerpt there spent it on the blank and kept neither side."""
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="/bin/suite",
+        exit_code=2,
+        reason="",
+        output="FAILED tests/test_a.py::test_one\n\n1 failed, 2 passed\n",
+    )
+
+    assert "1 failed, 2 passed" in block, block
+    assert "FAILED tests/test_a.py::test_one" in block, block
+
+
+@pytest.mark.parametrize("ending", ["kill -TERM $$", "exit 137", "exit 143"])
+def test_a_suite_a_signal_ended_judged_nothing(tmp_path, ending):
+    """ck273's suite passed all 5 steps, was sent SIGTERM, and read "the tests failed"."""
+    verdict = run_verify_command(
+        f"sh -c 'echo passed; {ending}'", tmp_path, footprint=DockerFootprint.NONE
+    )
+
+    assert verdict.outcome is GateOutcome.UNAVAILABLE
+    assert not verdict.ok and not verdict.agent_fixable
+    assert "killed by a signal" in verdict.detail

@@ -1,7 +1,7 @@
 """Park a stage until a provider's usage limit resets, instead of waiting for a person.
 
 A run killed by a usage limit says nothing about the work, and no agent turn can
-clear it, so it blocks without a repair (`run_completion._block_for_usage_limit`).
+clear it, so it blocks without a repair (`run_provider_recovery._block_for_usage_limit`).
 It then sat blocked until somebody noticed the window had passed and requeued it:
 15 such escalations over the 30 days to 2026-10-14, every one of them carrying
 the provider's own reset time, which `detect_usage_limit` already resolves into

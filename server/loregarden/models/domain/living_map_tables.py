@@ -38,6 +38,9 @@ class MapItemKind(StrEnum):
     ASSUMPTION = "assumption"
     #: Work that happened: a stage run finished, failed or was cancelled.
     CHANGE = "change"
+    #: A card a chat turn sent that has no state of its own (a board, a diff,
+    #: a ticket list): what the thread produced, listed so it can be found.
+    CARD = "card"
 
 
 class MapItemState(StrEnum):

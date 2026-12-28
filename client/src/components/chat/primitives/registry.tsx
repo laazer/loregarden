@@ -17,20 +17,23 @@ import { ResearchCandidatesPrimitive } from "./ResearchCandidatesPrimitive";
 import { ResearchClaimPrimitive } from "./ResearchClaimPrimitive";
 import { ResearchDiffPrimitive } from "./ResearchDiffPrimitive";
 import { ResearchProjectPrimitive } from "./ResearchProjectPrimitive";
+import { ReviewShotsPrimitive } from "./ReviewShotsPrimitive";
 import { TerminalPrimitive } from "./TerminalPrimitive";
 import { ThinkingPrimitive } from "./ThinkingPrimitive";
 import { TicketListPrimitive } from "./TicketListPrimitive";
+import { TicketPlanPrimitive } from "./TicketPlanPrimitive";
 import { TicketPrimitive } from "./TicketPrimitive";
 import { TicketWorkflowPrimitive } from "./TicketWorkflowPrimitive";
+import { TicketCriteriaPrimitive, TicketDonePrimitive } from "./TicketSectionPrimitives";
 import { TodoListPrimitive } from "./TodoListPrimitive";
-import type { ChatPart, LaterUserReply, PrimitiveKind, UnknownPart } from "./types";
+import type { ChatPart, LaterUserReply, PrimitiveKind, PrimitiveSubmit, UnknownPart } from "./types";
 import { WorkflowPrimitive } from "./WorkflowPrimitive";
 import { WorkspacePrimitive } from "./WorkspacePrimitive";
 import { MarkdownContent } from "../MarkdownContent";
 
 type Renderer = ComponentType<{
   part: never;
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
   laterUserReply?: LaterUserReply | null;
 }>;
 
@@ -56,6 +59,8 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   thinking: ThinkingPrimitive as Renderer,
   ticket: TicketPrimitive as Renderer,
   ticket_workflow: TicketWorkflowPrimitive as Renderer,
+  ticket_criteria: TicketCriteriaPrimitive as Renderer,
+  ticket_done: TicketDonePrimitive as Renderer,
   parent_ticket: ParentTicketPrimitive as Renderer,
   ticket_list: TicketListPrimitive as Renderer,
   status_column: StatusColumnPrimitive as Renderer,
@@ -76,11 +81,13 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   qa: QAPrimitive as Renderer,
   btw: BtwPrimitive as Renderer,
   giphy: GiphyPrimitive as Renderer,
+  review_shots: ReviewShotsPrimitive as Renderer,
   research_candidates: ResearchCandidatesPrimitive as Renderer,
   research_claim: ResearchClaimPrimitive as Renderer,
   research_project: ResearchProjectPrimitive as Renderer,
   research_diff: ResearchDiffPrimitive as Renderer,
   pr_cycle: PrCyclePrimitive as Renderer,
+  ticket_plan: TicketPlanPrimitive as Renderer,
 };
 
 /**
@@ -94,7 +101,7 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
  * operator had already answered. `null` is the honest answer where nothing did.
  */
 export interface ChatPartContext {
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
   laterUserReply: LaterUserReply | null;
 }
 
@@ -110,7 +117,7 @@ export function renderChatPart(
   }
   const Comp = Renderer as ComponentType<{
     part: ChatPart;
-    onSubmit?: (content: string) => void;
+    onSubmit?: PrimitiveSubmit;
     laterUserReply?: LaterUserReply | null;
   }>;
   return (

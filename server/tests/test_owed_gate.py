@@ -32,7 +32,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_runner import GateRunResult
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.owed_gate import owed_gate
@@ -339,7 +339,7 @@ def test_a_stage_whose_worktree_is_gone_is_not_gated_on_the_shared_checkout(
         graded.append(from_stage)
         return GateRunResult(ok=True, outcome=GateOutcome.PASSED)
 
-    with mock.patch("loregarden.services.gate_recovery.run_transition_gates", spy):
+    with mock.patch("loregarden.services.gates.gate_recovery.run_transition_gates", spy):
         _drive(db_session, finished, "true")
 
     assert graded == [NEXT]
@@ -362,5 +362,19 @@ def test_the_invariant_reports_a_stage_dispatched_past_an_ungated_one(
 def test_the_invariant_ignores_a_stage_sent_back(db_session: Session, finished: Ticket):
     """A rework run of an earlier stage is not a dispatch past this one."""
     _builtin_run(db_session, finished, "spec", finished_at=utcnow())
+
+    assert stages_left_ungated(db_session) == []
+
+
+def test_the_invariant_ignores_a_dispatch_past_a_stage_not_done(
+    db_session: Session, finished: Ticket
+):
+    """A stage sent back to pending has no finished work for a gate to judge."""
+    instance, stages = OrchestrationService(db_session)._resolve_stages(finished)
+    set_stage_status(finished, instance, stages, FINISHED, StageStatus.PENDING)
+    db_session.add(instance)
+    db_session.commit()
+
+    _builtin_run(db_session, finished, NEXT, finished_at=utcnow())
 
     assert stages_left_ungated(db_session) == []

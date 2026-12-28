@@ -227,14 +227,24 @@ def test_assistant_text_prefers_content_then_reasoning_json():
 
 
 def test_stdout_heartbeat_emits_while_blocked(monkeypatch, capsys):
-    """Idle print-mode budget needs a line during long non-stream completions."""
-    import time
+    """Idle print-mode budget needs a line during long non-stream completions.
+
+    The blocked body waits for the beat rather than sleeping past two intervals:
+    on a loaded machine the beat thread can wake later than any head start."""
+    import threading
 
     from loregarden.agents.executors import lmstudio_runner as runner
 
+    beaten = threading.Event()
+
+    def print_and_note(*args, **kwargs) -> None:
+        print(*args, **kwargs)
+        beaten.set()
+
     monkeypatch.setattr(runner, "_HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(runner, "print", print_and_note, raising=False)
     with runner._stdout_heartbeat("test"):
-        time.sleep(0.12)
+        assert beaten.wait(timeout=10), "no heartbeat while the completion was blocked"
     out = capsys.readouterr().out
     assert "[WAIT] test" in out
 
@@ -266,7 +276,6 @@ def test_the_invocation_carries_the_run_context(tmp_path, monkeypatch):
     )
     invocation = resolve_cli_invocation(
         agent_id="backend_implementer",
-        adapter="lmstudio",
         prompt="hi",
         prompt_file=prompt_file,
         skill_name="",
@@ -301,7 +310,6 @@ def test_a_run_without_context_gets_no_tool_flags(tmp_path, monkeypatch):
     )
     invocation = resolve_cli_invocation(
         agent_id="backend_implementer",
-        adapter="lmstudio",
         prompt="hi",
         prompt_file=prompt_file,
         skill_name="",
@@ -331,7 +339,7 @@ def test_triage_lmstudio_invocation_carries_run_mcp(tmp_path, monkeypatch):
     )
     inv = build_triage_invocation(
         agent_id="triage",
-        adapter="claude",
+        adapter="lmstudio",
         prompt="triage",
         prompt_file=prompt_file,
         skill_name="",

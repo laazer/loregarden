@@ -22,11 +22,12 @@ from loregarden.models.domain import (
     RunStatus,
     WorkflowStageDef,
 )
-from loregarden.services import capacity_line, docker_leases, run_capacity, stage_docker_capacity
-from loregarden.services.run_capacity import HostCapacityUnavailable, host_capacity_for_run
-from loregarden.services.run_log_stream import RunLogStreamer, bootstrap_run_log
-from loregarden.services.run_wait_log import RunWaitLog, describe_wait
-from loregarden.services.stage_docker_capacity import docker_capacity_for_stage
+from loregarden.services.capacity import capacity_line, docker_leases
+from loregarden.services.runs import run_wait_log
+from loregarden.services.runs.run_capacity import HostCapacityUnavailable, host_capacity_for_run
+from loregarden.services.runs.run_log_stream import RunLogStreamer, bootstrap_run_log
+from loregarden.services.runs.run_wait_log import RunWaitLog, describe_wait
+from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
@@ -127,7 +128,7 @@ def _assert_told(session: Session, run, line: Line) -> None:
 
 def test_a_run_waiting_for_the_host_says_what_it_waits_behind(session, run, monkeypatch) -> None:
     line = Line(session, run, _full(session, CapacityPool.HOST))
-    line.install(monkeypatch, run_capacity)
+    line.install(monkeypatch, run_wait_log)
 
     with host_capacity_for_run(session, run, wait_seconds=1000) as reservation:
         assert reservation is not None and reservation.granted
@@ -138,7 +139,7 @@ def test_a_run_waiting_for_the_host_says_what_it_waits_behind(session, run, monk
 def test_so_does_a_stage_waiting_for_docker(session, run, monkeypatch) -> None:
     _set_ceiling(session, CapacityPool.HOST, cpus=8, memory_mb=16_384)
     line = Line(session, run, _full(session, CapacityPool.DOCKER))
-    line.install(monkeypatch, stage_docker_capacity)
+    line.install(monkeypatch, run_wait_log)
     stage = WorkflowStageDef(
         key="plan",
         name="Plan",
@@ -167,7 +168,9 @@ def test_a_run_that_gives_up_is_not_told_it_was_granted(session, run) -> None:
     _full(session, CapacityPool.HOST)
 
     with pytest.raises(HostCapacityUnavailable):
-        with host_capacity_for_run(session, run, wait_seconds=0.3):
+        # A zero stall budget gives up after one poll, which still counts as a poll and
+        # still renews: nothing ahead ever ends here, so a longer budget only spends wall time.
+        with host_capacity_for_run(session, run, wait_seconds=0):
             pytest.fail("the run started without its lease")
 
     text, _ = _log(session, run)
@@ -179,7 +182,7 @@ def test_a_log_that_cannot_be_written_does_not_cost_the_run_its_capacity(
     session, run, monkeypatch, caplog
 ) -> None:
     line = Line(session, run, _full(session, CapacityPool.HOST))
-    line.install(monkeypatch, run_capacity)
+    line.install(monkeypatch, run_wait_log)
     locked = OperationalError("UPDATE artifacts", {}, Exception("database is locked"))
 
     with mock.patch.object(RunLogStreamer, "append_line", side_effect=locked):

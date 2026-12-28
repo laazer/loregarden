@@ -511,8 +511,6 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 6px;
   align-items: center;
-  border-left: 2px dashed var(--red);
-  padding-left: 8px;
 }
 
 .mm-versus {

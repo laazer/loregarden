@@ -63,10 +63,10 @@ foreground and only the ones your change reaches (`common_assets/test_selection_
 ```
 <<<LOREGARDEN_STAGE_REPORT>>>
 <!-- loregarden:audience=judging -->
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>", "test": "<path::test_name of the test you wrote, failing now>", "judgment": "<only when no test can show it: why>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket, or a pull request, this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>", "test": "<the test you wrote, failing now, as path::test_name (pytest) or path::\"exact name\" (jest)>", "judgment": "<only when no test can show it: why>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
 <!-- /loregarden:audience -->
 <!-- loregarden:audience=other -->
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "notes_for_next_stage": "<where the code is and the traps, for the stages after you>"}
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket, or a pull request, this one waits for, when blocked_kind is tickets>"], "notes_for_next_stage": "<where the code is and the traps, for the stages after you>"}
 <!-- /loregarden:audience -->
 <<<END_STAGE_REPORT>>>
 ```
@@ -85,7 +85,10 @@ Field rules:
   finding against this ticket, and this ticket's spec decides, before the gate, whether it is
   this ticket's work (amend), its parent's (follow-up), deferred, or dropped. Write the
   finding so that decision is easy: what is wrong, where, and which criterion or exclusion
-  it sits next to. If the new ticket cannot start until
+  it sits next to. Say in `observation` what shows it is live (a run id, a row id, a PR, a
+  log line), or write `reasoned, not observed` if you reasoned it from code: a reasoned
+  finding is filed in the workspace's "Findings to triage" milestone, not beside this ticket,
+  and only a person moves it into a milestone. If the new ticket cannot start until
   other work lands, pass those tickets in `depends_on` when you create it: a dependency written
   only in the description holds nothing, and the ticket is dispatched straight into the wall.
   A run may file three tickets, and a ticket's runs three over its whole life; findings that
@@ -158,7 +161,10 @@ Field rules:
   other tickets land (the code it builds on is not merged yet) — you MUST also give `waiting_on`,
   their external ids. The orchestrator links them as prerequisites and holds the ticket, with no
   repair turn and no person paged; the stage reruns by itself once they are done and landed.
-  Do not use `work` for this: a repair agent cannot make another ticket land. A `blocked` report with no kind is treated as
+  Use it too when what you wait for is a **pull request no ticket stands for** (a fix in another
+  repository, a branch someone pushed by hand): name it in `waiting_on` and the ticket is parked
+  until it merges. Do not use `work` for this: a repair agent cannot make another ticket land,
+  and do not report `needs_rework`: every round against the same wall counts toward the rework cap. A `blocked` report with no kind is treated as
   `work`, and the history says the agent did not say — earn the person's attention by naming it.
   **A `decision` is also the only way to get a person's go-ahead for an irreversible or outward
   action** (force-pushing or publishing a ref, opening or closing a pull request, re-cutting
@@ -170,7 +176,7 @@ Field rules:
   that require changing shared state rather than code (force-pushing or republishing a ref,
   opening or closing a pull request by hand, re-cutting another ticket's branch, rewriting other
   tickets' rows) go in a separate ticket: create it under the same parent with
-  `loregarden_create_ticket`, set it `parked` with `loregarden_update_ticket` (a person owes it),
+  `loregarden_create_ticket` and `split_from_scope` naming what it carries, set it `parked` with `loregarden_update_ticket` (a person owes it),
   link the two with `loregarden_link_relation`, and leave only code criteria here. Code that
   *implements* such an operation (a feature that opens PRs) is ordinary code and stays. An
   implementer cannot finish an operation criterion without stopping for a person every round;
@@ -182,7 +188,9 @@ Field rules:
 - `options`: only with `blocked_kind: decision`. Each is the answer itself ("Relax the bar to
   0.5", "Try approach B", "Accept and continue"), not a question.
 - `waiting_on`: only with `blocked_kind: tickets`. External ids (`lg-milestone-that-1314`), one
-  per ticket this one waits for. An id that does not resolve, or a ticket already done and
+  per ticket this one waits for, or a pull request as its URL, `owner/repo#91`, or
+  `owner/repo@branch` when it is not open yet. Name the one whose merge unblocks you: a fix to a
+  pinned dependency arrives with the pull request that moves the pin. An id that does not resolve, or a ticket already done and
   landed, turns the report into an ordinary block that says so.
 - `notes_for_next_stage`: optional, for planning, spec, test and implement stages. What the
   next stage would otherwise spend its first turns rediscovering: the files and symbols that
@@ -209,6 +217,14 @@ workspace's git automation settings.
 So: do not run `git commit`, `git push`, `git merge`, or `git checkout` as part
 of finishing a stage. Leave your work in the tree. A stage that commits by hand
 races the orchestrator's own commit and can strand half the change.
+`loregarden_write_handoff` accepts a handoff over work left in the tree for that
+commit.
+
+The one exception: a workspace with commit automation switched off, or a ticket
+running in the shared checkout rather than a worktree of its own. Nothing
+commits there, so `loregarden_write_handoff` refuses while your files are
+uncommitted and names them. When it does, commit exactly those files, then
+write the handoff again.
 
 **`git stash` is forbidden** — see TESTING DISCIPLINE below for why, and for what
 to do instead. A guard refuses the command; only `list`, `show`, `create`,

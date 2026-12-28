@@ -124,6 +124,19 @@ describe("ApprovalCard for a sibling-overlap park", () => {
     expect(screen.getByRole("button", { name: "Wait for 2 siblings" })).toBeInTheDocument();
   });
 
+  it("offers to leave it parked when the check could not run and names no sibling", () => {
+    const unavailable = {
+      ...OVERLAP_PARK,
+      title: "lg-x-12: the sibling file-claim check could not be run",
+      tool_input_json: JSON.stringify({ sibling_ids: [], sibling_external_ids: [] }),
+    };
+    renderPark({ approval: unavailable });
+
+    expect(screen.getByRole("button", { name: "Run anyway" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Leave parked" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Wait for/ })).not.toBeInTheDocument();
+  });
+
   it("still offers to wait when the payload cannot be read", () => {
     renderPark({ approval: { ...OVERLAP_PARK, tool_input_json: "not json" } });
 

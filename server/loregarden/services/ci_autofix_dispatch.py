@@ -2,7 +2,7 @@
 
 CI runs after a ticket's work is published, so a red check usually lands on a
 ticket that is already `done`. This uses the same move the landing resolver
-uses for a conflict (`landing._offer_conflict_resolution`): the ticket goes
+uses for a conflict (`landing._offer_landing_repair`): the ticket goes
 back to its terminal stage with the `repair` agent pinned and the failure as
 its brief. When the turn passes, the terminal stage lands the ticket again,
 and `publish_tree` pushes the new tip to the pull request, so CI runs again on

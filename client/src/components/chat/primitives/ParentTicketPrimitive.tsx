@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../api/client";
 import type { ParentTicketPart } from "./types";
 import { PrimitiveCard } from "./PrimitiveCard";
-import { TicketTable } from "./TicketTable";
+import { CHAT_TICKET_LIST, ChildTicketsList } from "../../dashboard/ChildTicketsList";
+import { peekTicket } from "../../../state/ticketPeekStore";
 import { OpenTicketButton } from "./ResourceActionButton";
 import { PlayButton, StopButton } from "./RunControlButton";
 import {
@@ -14,7 +15,7 @@ import {
   stageProgressSegments,
 } from "./TicketCardMeta";
 import { toTicketTreeNode } from "./ticketTreeNodes";
-import { ticketIsRunning, useRunControls } from "./useRunControls";
+import { ticketIsRunning, useTicketRunControls } from "../../../hooks/useTicketRunControls";
 import { ticketQueryRetry, ticketRefetchInterval } from "./ticketLiveQuery";
 import { ticketStateChip } from "../../../lib/ticketStates";
 
@@ -33,7 +34,7 @@ export function ParentTicketPrimitive({ part }: { part: ParentTicketPart }) {
     refetchInterval: error ? false : 5000,
     retry: ticketQueryRetry,
   });
-  const controls = useRunControls(part.ticket_id);
+  const controls = useTicketRunControls(part.ticket_id);
   const children = useMemo(() => childrenQuery.data ?? [], [childrenQuery.data]);
   const nodes = useMemo(() => children.map(toTicketTreeNode), [children]);
   const running = ticketIsRunning(data?.workflow_stage_status);
@@ -88,7 +89,7 @@ export function ParentTicketPrimitive({ part }: { part: ParentTicketPart }) {
           progressLabel={progress.total ? `${progress.done}/${progress.total}` : null}
         />
       ) : null}
-      {nodes.length ? <TicketTable nodes={nodes} label={`Under ${title}`} /> : null}
+      {nodes.length ? <ChildTicketsList nodes={nodes} onSelect={peekTicket} {...CHAT_TICKET_LIST} /> : null}
     </PrimitiveCard>
   );
 }

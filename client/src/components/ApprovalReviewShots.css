@@ -1,0 +1,15 @@
+/* Thumbnails on an approval card: smaller than the review page, which has the width for full shots. */
+.approval-review-shots {
+  display: grid;
+  gap: 6px;
+}
+
+.approval-review-shots-label {
+  font-size: var(--fs-micro);
+  font-weight: 700;
+  color: var(--ac2);
+}
+
+.approval-review-shots .review-shots {
+  grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
+}

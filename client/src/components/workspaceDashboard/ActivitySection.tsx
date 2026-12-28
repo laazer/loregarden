@@ -1,4 +1,5 @@
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useState } from "react";
 
 import {
   ACTIVITY_KINDS,
@@ -12,6 +13,7 @@ import { highlightText, KIND_LABELS } from "../../lib/workspaceDashboard";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { DashboardSection } from "./DashboardSection";
+import { FoldToggle } from "./FoldToggle";
 import { TicketLink } from "../TicketLink";
 
 const FAILURE_KINDS: ReadonlySet<ActivityHighlightKind> = new Set([
@@ -21,14 +23,26 @@ const FAILURE_KINDS: ReadonlySet<ActivityHighlightKind> = new Set([
   "gate_failed",
 ]);
 
+/** Tickets listed before the rest fold away. */
+const SHOWN = 8;
+
+/**
+ * Steps on the way to a state the row already ends with ("now blocked"). Said
+ * in full they ran past the card's edge on 19 of 50 live rows; filtering by one
+ * of them brings its counts back.
+ */
+const PASSING_KINDS: ReadonlySet<ActivityHighlightKind> = new Set(["moved", "approval_requested"]);
+
 /**
  * A row's outcomes as at most two runs of text, failures first: what went
  * wrong is what a person catching up looks for, and a run per outcome made
  * every row a five-field record (the usability check's "tabular list").
  */
-function outcomeParts(highlights: ActivityHighlight[], state: string): { failure: boolean; text: string }[] {
+function outcomeParts(highlights: ActivityHighlight[], state: string, kinds: ActivityHighlightKind[]): { failure: boolean; text: string }[] {
   const failures = highlights.filter((h) => FAILURE_KINDS.has(h.kind));
-  const others = highlights.filter((h) => !FAILURE_KINDS.has(h.kind)).map(highlightText);
+  const others = highlights
+    .filter((h) => !FAILURE_KINDS.has(h.kind) && (!PASSING_KINDS.has(h.kind) || kinds.includes(h.kind)))
+    .map(highlightText);
   const now = `now ${state.replaceAll("_", " ")}`;
   return [
     { failure: true, text: failures.map(highlightText).join(", ") },
@@ -69,7 +83,9 @@ export function ActivitySection({
   onKindsChange,
   now,
 }: ActivitySectionProps) {
+  const [expanded, setExpanded] = useState(false);
   const data = query.data;
+  const tickets = data?.tickets ?? [];
   const totals = data?.totals ?? {};
   const fellBack = span === "last_visit" && catchUp.span !== "last_visit";
   const toggle = (kind: ActivityHighlightKind) =>
@@ -123,7 +139,7 @@ export function ActivitySection({
         ))}
       </div>
       <ol className="wsd-timeline">
-        {(data?.tickets ?? []).map((ticket) => (
+        {(expanded ? tickets : tickets.slice(0, SHOWN)).map((ticket) => (
           <li key={ticket.ticket_id} className="wsd-event">
             <span className="wsd-event-when">{formatRelativeAge(ticket.last_event_at, now)}</span>
             <div className="wsd-event-body">
@@ -131,7 +147,7 @@ export function ActivitySection({
                 <span className="wsd-row-title">{ticket.title}</span>
               </TicketLink>
               <span className="wsd-outcomes">
-                {outcomeParts(ticket.highlights, ticket.state).map((part) => (
+                {outcomeParts(ticket.highlights, ticket.state, kinds).map((part) => (
                   <span
                     key={part.failure ? "failure" : "other"}
                     className={part.failure ? "wsd-outcome wsd-outcome--failure" : "wsd-outcome"}
@@ -144,6 +160,7 @@ export function ActivitySection({
           </li>
         ))}
       </ol>
+      <FoldToggle total={tickets.length} limit={SHOWN} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {data && data.more_tickets > 0 ? (
         <p className="wsd-note">
           {data.more_tickets} more tickets had activity. Narrow the window or filter by kind to see them.

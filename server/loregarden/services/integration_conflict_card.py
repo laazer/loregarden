@@ -28,15 +28,18 @@ import logging
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     Approval,
-    ApprovalKind,
-    ApprovalStatus,
     EventType,
     HumanActionTier,
     Ticket,
-    utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.landing_holds import person_needed
 from loregarden.services.prepared_action import PreparedAction
-from sqlmodel import Session, select
+from loregarden.services.root_cards import close_cards, file_card, pending_cards
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.workspace_paths import resolve_workspace_root
+from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +47,13 @@ logger = logging.getLogger(__name__)
 RESOLVED_BY_SWEEP = "automation"
 
 
+#: Every conflict card's title starts so; `conflict_card_title` is the whole key.
+CONFLICT_CARD_PREFIX = "Merge conflict: "
+
+
 def conflict_card_title(branch: str, base: str) -> str:
     """The card's title, and the key that keeps it to one per branch."""
-    return f"Merge conflict: {branch} cannot take {base}"
+    return f"{CONFLICT_CARD_PREFIX}{branch} cannot take {base}"
 
 
 def _message(branch: str, base: str, files: tuple[str, ...], automatic: str) -> str:
@@ -61,28 +68,18 @@ def _message(branch: str, base: str, files: tuple[str, ...], automatic: str) -> 
         f"{listed}\n\n"
         f"Until this is resolved, every stage run in this tree refuses to start, and chat "
         f"turns run on `{branch}` as it is, without `{base}`'s newer commits.\n\n"
-        f"Resolve it by merging `{base}` into `{branch}` in a throwaway worktree, fixing the "
-        f"files above, and committing. This card closes itself once the branch takes "
-        f"`{base}` cleanly."
+        f"First try `loregarden_repair_integration_branch` on any ticket in the tree: it "
+        f"moves `{branch}` to `{base}` when `{base}` already holds its work (a squash "
+        f"publish), merges when the merge is clean, and otherwise hands the conflict to the "
+        f"merge agent. If it reports `conflicted`, merge `{base}` into `{branch}` in a "
+        f"throwaway worktree, fix the files above, and commit. This card closes itself once "
+        f"the branch takes `{base}` cleanly."
     )
 
 
 def _command(branch: str, base: str) -> str:
     worktree = f"/tmp/{branch.replace('/', '-')}"
     return f"git worktree add {worktree} {branch} && git -C {worktree} merge {base}"
-
-
-def _pending(session: Session, root: Ticket, title: str) -> list[Approval]:
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == title,
-            )
-        ).all()
-    )
 
 
 def report_integration_conflict(
@@ -93,15 +90,38 @@ def report_integration_conflict(
     base: str,
     files: tuple[str, ...],
     automatic: str = "",
-) -> Approval:
-    """File the card, or refresh the one already pending. Returns it.
+    crashed: bool = False,
+) -> Approval | None:
+    """File the card, or refresh the one already pending. None while the machine has a move.
+
+    Every finder of a conflict reports it here, and most find it between two
+    automatic attempts: those cards were open two minutes on median and closed
+    themselves. So the one question is asked here, for all of them: may a merge
+    turn still settle this tip (`landing_holds.person_needed`)?
 
     ``automatic`` is why the agent's merge turn (`integration_merge_agent`) did
     not resolve it — off, out of attempts, or failed — when one was considered.
+    ``crashed`` files whatever the budget says: a crash spends nothing, so
+    nothing else would ever bring it to a person.
     """
+    needs_person = _needs_person(session, root, branch=branch)
+    automatic = needs_person or automatic
+    if (
+        not needs_person
+        and not crashed
+        and not pending_cards(session, root, conflict_card_title(branch, base))
+    ):
+        logger.warning(
+            "Integration branch %s cannot take %s (conflicts in %s); a merge turn is owed%s",
+            branch,
+            base,
+            ", ".join(files),
+            f": {automatic}" if automatic else "",
+        )
+        return None
     title = conflict_card_title(branch, base)
     message = _message(branch, base, files, automatic)
-    existing = _pending(session, root, title)
+    existing = pending_cards(session, root, title)
     if existing:
         card = existing[0]
         # The periodic sweep reports without `automatic`; it must not erase the
@@ -117,20 +137,7 @@ def report_integration_conflict(
         attempted=f"Merged {base} into {branch} without a checkout; git reported conflicts.",
         command=_command(branch, base),
     )
-    card = Approval(
-        ticket_id=root.id,
-        workspace_id=root.workspace_id,
-        kind=ApprovalKind.HUMAN_ACTION,
-        title=title,
-        level="high",
-        impact=message,
-        tool_name=action.command,
-        tool_input_json=action.model_dump_json(),
-        status=ApprovalStatus.PENDING,
-    )
-    session.add(card)
-    session.commit()
-    session.refresh(card)
+    card = file_card(session, root, title=title, level="high", impact=message, action=action)
     logger.warning(
         "Integration branch %s cannot take %s (conflicts in %s); filed inbox card %s on %s",
         branch,
@@ -149,24 +156,31 @@ def report_integration_conflict(
     return card
 
 
+def _needs_person(session: Session, root: Ticket, *, branch: str) -> str:
+    """Why no merge turn will settle ``branch``'s conflict; "" while one may.
+
+    A closed root's tree is one the sweep that starts the turns skips
+    (`integration_branch_health`), so nothing but a person will act on it.
+    """
+    workspace = workspace_for_ticket(session, root)
+    if workspace is None or root.state in CLOSED_TICKET_STATES:
+        return "no automatic merge runs on this tree: its root ticket is closed"
+    tip = rev(resolve_workspace_root(workspace), f"refs/heads/{branch}")
+    if not tip:
+        return f"{branch} has no tip in the workspace repository for a merge turn to run on"
+    return person_needed(session, workspace, root, branch_sha=tip)
+
+
 def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, base: str) -> int:
     """Close the pending card for ``branch``, if any. Returns how many closed."""
-    cards = _pending(session, root, conflict_card_title(branch, base))
-    for card in cards:
-        card.status = ApprovalStatus.APPROVED
-        card.resolved_by = RESOLVED_BY_SWEEP
-        card.resolved_at = utcnow()
-        session.add(card)
-    if not cards:
-        return 0
-    session.commit()
+    cards = close_cards(
+        session,
+        root,
+        conflict_card_title(branch, base),
+        caller="clear_integration_conflict",
+        resolved_by=RESOLVED_BY_SWEEP,
+        payload={"branch": branch, "base": base},
+    )
     for card in cards:
         logger.info("Integration branch %s takes %s again; closed card %s", branch, base, card.id)
-        event_bus.publish(
-            session,
-            EventType.APPROVAL_RESOLVED,
-            workspace_id=root.workspace_id,
-            ticket_id=root.id,
-            payload={"approval_id": card.id, "branch": branch, "base": base},
-        )
     return len(cards)

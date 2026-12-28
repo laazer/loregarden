@@ -133,6 +133,8 @@ const REREVIEW: AutoRereviewSettings = {
   max_commits_per_review: 50,
   max_commits_ceiling: 100,
   due: 3,
+  max_per_day: 6,
+  started_last_day: 1,
   in_flight: { source_id: "in-flight-id", name: "openharness", ordinal: 4, status: "reading" },
   excluded: [row({ id: "excluded-id", name: "beluga" })],
   updated_at: "2026-11-01T00:00:00",

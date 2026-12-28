@@ -4,7 +4,7 @@ from unittest import mock
 import pytest
 from loregarden import config
 from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 
 def _cache_token(checkout, token):

@@ -60,16 +60,29 @@ def truncate_for_storage(message: str) -> str:
 
     The cut lands on the last ``;``, ``,`` or whitespace that is not inside a
     ``[…]`` group, so a bracketed prerequisite clause is dropped whole rather
-    than halved. A message with no such separator in the keep window is cut
-    bluntly; nothing reaching this site has a 1993-character token, but the
-    bound may not depend on that.
+    than halved. That is a preference: when honouring it would keep less than
+    half the window — an unclosed ``[``, or a long bracketed group such as a
+    ``CalledProcessError``'s argv, which stored ``Command …[cut]`` and nothing
+    else — the cut lands on the last separator at any depth instead. A message
+    with no separator in the keep window is cut bluntly; nothing reaching this
+    site has a 1993-character token, but the bound may not depend on that.
     """
     if len(message) <= ERROR_MESSAGE_LIMIT:
         return message
     keep = ERROR_MESSAGE_LIMIT - len(CUT_MARKER)
     index = _last_separator_outside_brackets(message, keep)
+    if index is None or index < keep // 2:
+        index = _last_separator(message, keep)
     head = message[:keep] if index is None else message[:index]
     return head.rstrip().rstrip(";,").rstrip() + CUT_MARKER
+
+
+def _last_separator(message: str, keep: int) -> int | None:
+    """The largest index below `keep` holding a separator, at any bracket depth."""
+    for index in range(min(keep, len(message)) - 1, -1, -1):
+        if message[index] in ";," or message[index].isspace():
+            return index
+    return None
 
 
 def _last_separator_outside_brackets(message: str, keep: int) -> int | None:
@@ -237,13 +250,23 @@ def _clause_for(child: HeldChild, slugs: dict[str, str]) -> _Clause | None:
     )
 
 
+#: How actionable each reason is, lowest first (`_sort_key`).
+_RANK = {
+    UnmetReason.NOT_LANDED: 0,
+    UnmetReason.NOT_ON_BASE: 1,
+    UnmetReason.NOT_DONE: 2,
+}
+
+
 def _sort_key(entry: UnmetPrerequisite, slugs: dict[str, str]) -> tuple[int, str]:
     """Actionable first, then plain code-point order on the name as rendered.
 
     NOT_LANDED leads because an operator clears it with one command, while
-    NOT_DONE clears itself when ordering runs the prerequisite.
+    NOT_DONE clears itself when ordering runs the prerequisite. NOT_ON_BASE
+    sits between them (826): less actionable than a landing one command
+    clears, further along than a prerequisite nobody has started.
     """
-    actionable = 0 if entry.reason is UnmetReason.NOT_LANDED else 1
+    actionable = _RANK.get(entry.reason, len(_RANK))
     return actionable, _name(entry, slugs)
 
 
@@ -274,6 +297,16 @@ def _why(entry: UnmetPrerequisite) -> str:
         return (
             f"{entry.ticket.state.value}, not landed on {entry.target}; "
             f"land it: loregarden_land_ticket {entry.ticket.external_id}"
+        )
+    if entry.reason is UnmetReason.NOT_ON_BASE:
+        # No remedy rides along: `loregarden_land_ticket` does not publish to a
+        # base, and the publish sweep (`unpublished_trees`, a registered
+        # invariant with an automatic repair) clears this one by itself. Its
+        # cadence is deliberately not named — that would hardcode
+        # RETRY_AFTER_SECONDS in a string nothing pins to the constant.
+        return (
+            f"{entry.ticket.state.value}, landed on {entry.ticket.landed_branch}, "
+            f"not published to {entry.target}; its tree's publish is what delivers it"
         )
     return entry.ticket.state.value
 

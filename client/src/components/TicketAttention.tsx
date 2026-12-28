@@ -3,10 +3,14 @@ import { useId, useState } from "react";
 
 import { api } from "../api/client";
 import type { TicketDetail } from "../api/client";
-import type { Delivery, MonitorFinding } from "../api/types";
-import { formatRelativeAge } from "../lib/timestamps";
+import type { Delivery, MonitorFinding, StartHold } from "../api/types";
+import { holdsDespiteState } from "../lib/prerequisiteStatus";
+import { clearActionLabel, startHoldRows } from "../lib/startHold";
+import { formatRelativeAge, localizeIsoTimes } from "../lib/timestamps";
 import { navigateToTicketTab } from "../lib/useAppNavigation";
 import { openReader } from "../state/readerStore";
+import { resolveConceptual } from "../state/resolveConceptualStore";
+import { peekTicketToEdit } from "../state/ticketPeekStore";
 import { blockHeadline } from "../utils/blockKinds";
 import { Button } from "./ui/Button";
 import { TicketWaitingOn } from "./waiting/TicketWaitingOn";
@@ -38,11 +42,13 @@ function NotOnBase({ ticketId, delivery }: { ticketId: string; delivery: Deliver
   const failed = Boolean(delivery.publish_card_id);
   const text = failed
     ? `${delivery.root_ref}'s publish failed: ${firstLine(delivery.publish_failure)}`
-    : `Landed on ${delivery.branch}; on ${base} once ${delivery.root_ref}'s publish goes out and its PR merges.`;
+    : delivery.landing_repair
+      ? `${delivery.root_ref}: ${firstLine(delivery.landing_repair)}`
+      : `Landed on ${delivery.branch}; on ${base} once ${delivery.root_ref}'s publish goes out and its PR merges.`;
   return (
     <div className={`attn-row ${failed ? "attn-row--bad" : "attn-row--warn"}`}>
       <span className="attn-label">Not on {base}</span>
-      <span className="attn-text" title={failed ? delivery.publish_failure : text}>
+      <span className="attn-text" title={failed ? delivery.publish_failure : delivery.landing_repair || text}>
         {text}
       </span>
       {failed ? (
@@ -59,6 +65,52 @@ function NotOnBase({ ticketId, delivery }: { ticketId: string; delivery: Deliver
         </Button>
       )}
     </div>
+  );
+}
+
+/**
+ * Why this piece will not be dispatched, and the one control that clears it.
+ *
+ * `attn-row--wait`, like Waiting on, never `attn-row--bad`: a hold is a refusal
+ * and not a block (the piece is not `BLOCKED`, has no `BlockKind` and waits on
+ * nothing), and 90 open tickets drawn in the tone of a failure read as 90
+ * broken tickets.
+ *
+ * One row per held code, conceptual first, each with its own reason — the
+ * server sends one sentence per code, and rendering the first under both
+ * labels explains the wrong condition. There is exactly one clear action for
+ * the whole hold, because resolving the conceptual flag is what stands in the
+ * way when both hold; and there is no "Start anyway", because starting past a
+ * missing criterion starts work with no definition of done.
+ */
+function StartHoldRows({ ticketId, hold }: { ticketId: string; hold: StartHold }) {
+  const rows = startHoldRows(hold);
+  if (rows.length === 0) return null;
+  const action = clearActionLabel(hold.clear_action);
+  const clear = () =>
+    hold.clear_action === "resolve_conceptual"
+      ? resolveConceptual(ticketId)
+      : // Edit mode, not a read-only peek: the criteria editor IS this action.
+        peekTicketToEdit(ticketId);
+
+  return (
+    <>
+      {rows.map((row, index) => (
+        <div key={row.code} className="attn-row attn-row--wait">
+          <span className="attn-label">{row.label}</span>
+          <span className="attn-text" title={row.reason}>
+            {row.reason}
+          </span>
+          {/* On the first row only: one hold has one clear action, and a button
+              per row would offer the same write twice. */}
+          {index === 0 && action ? (
+            <Button variant="plain" className="attn-action" onClick={clear}>
+              {action}
+            </Button>
+          ) : null}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -98,13 +150,21 @@ export function TicketAttention({
     enabled: Boolean(ticket.id),
   });
 
-  const block = failureShown ? "" : (ticket.blocking_issues?.trim() ?? "");
+  // A reset time in the block ("waiting until …") reads in the operator's own zone.
+  const block = failureShown ? "" : localizeIsoTimes(ticket.blocking_issues?.trim() ?? "");
   const runFailed = hasRunErrors && !failureShown;
-  const waiting = (ticket.waiting_on?.length ?? 0) > 0 || (ticket.dependencies ?? []).some(
-    (dep) => dep.unmet_reason === "not_landed" && !dep.overridden,
-  );
+  const waiting =
+    (ticket.waiting_on?.length ?? 0) > 0 ||
+    (ticket.dependencies ?? []).some(holdsDespiteState);
   const notOnBase = ticket.state === "done" && ticket.delivery?.state === "landed_not_on_base";
-  if (!block && !runFailed && findings.length === 0 && !waiting && !notOnBase) return null;
+  // Part of the condition, not a row added after it: a criteria-less leaf has
+  // no block, no findings and nothing to wait on, so the hold would render
+  // nothing at all on exactly the tickets it exists for. Counted by its rows
+  // rather than by the field being set, so a `codes: []` payload — which is a
+  // server defect — does not open the section to say nothing.
+  const holdRows = startHoldRows(ticket.start_hold).length;
+  if (!block && !runFailed && findings.length === 0 && !waiting && !notOnBase && holdRows === 0)
+    return null;
 
   const teaser = firstLine(block);
   const truncated = block.length > TEASER_CHARS || teaser !== block;
@@ -144,6 +204,12 @@ export function TicketAttention({
             Timeline
           </Button>
         </div>
+      ) : null}
+
+      {/* Beside a block rather than instead of one: a blocked piece can also be
+          criteria-less, and the two are different facts with different owners. */}
+      {holdRows > 0 && ticket.start_hold ? (
+        <StartHoldRows ticketId={ticket.id} hold={ticket.start_hold} />
       ) : null}
 
       {notOnBase && ticket.delivery ? <NotOnBase ticketId={ticket.id} delivery={ticket.delivery} /> : null}

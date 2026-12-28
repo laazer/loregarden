@@ -43,7 +43,12 @@ from loregarden.services.change_pr import (
     ChangeResult,
     open_change_pr,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.shared_file_lock import (
+    SharedFileBusy,
+    SharedFileUnavailable,
+    hold_shared_file,
+)
 from loregarden.services.workspace_paths import resolve_workspace_root
 
 logger = logging.getLogger(__name__)
@@ -98,7 +103,7 @@ class InstallerError(RuntimeError):
     """An install the script refused or could not run; the message says why."""
 
 
-def _git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
+def git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
     """Ask git for the repository's shared ``.git`` directory, from any checkout of it."""
     return run_git(
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -111,7 +116,7 @@ def _git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
 
 def primary_checkout() -> Path | None:
     """The checkout the installed blocks should point at, or None outside git."""
-    result = _git_common_dir(settings.repo_root)
+    result = git_common_dir(settings.repo_root)
     if result.returncode != 0:
         logger.warning(
             "cannot find loregarden's primary checkout from %s: %s",
@@ -135,7 +140,7 @@ def is_loregarden(workspace: Workspace, checkout: Path) -> bool:
         return False
     # A workspace that is not a git repository is not loregarden; the installer
     # that runs next reports it as unavailable, with git's reason.
-    result = _git_common_dir(root)
+    result = git_common_dir(root)
     return result.returncode == 0 and Path(result.stdout.strip()).resolve().parent == checkout
 
 
@@ -224,9 +229,21 @@ def installer_status(workspace: Workspace, installer: Installer) -> InstallerSta
     return _run(installer, workspace, check=True)
 
 
+TARGET_FILE: dict[Installer, str] = {
+    Installer.HOOKS: "lefthook.yml",
+    Installer.DOCS: "AGENTS.md",
+}
+
+
 def install(workspace: Workspace, installer: Installer) -> InstallerStatus:
     """Write or refresh the block, then report what ``--check`` says now."""
-    result = _run(installer, workspace, check=False)
+    target = resolve_workspace_root(workspace) / TARGET_FILE[installer]
+    holder = f"workspace_integration.install:{installer.value}:{workspace.slug}"
+    try:
+        with hold_shared_file(target, holder=holder):
+            result = _run(installer, workspace, check=False)
+    except (SharedFileBusy, SharedFileUnavailable) as exc:
+        raise InstallerError(str(exc)) from exc
     if result.state in (InstallState.UNAVAILABLE, InstallState.BUILT_IN):
         raise InstallerError(result.detail)
     return installer_status(workspace, installer)

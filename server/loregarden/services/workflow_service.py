@@ -21,8 +21,9 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import stage_state
 from loregarden.services.discovered_work import has_owned_children
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import initial_stages_json, reconcile_workflow_state
 from sqlmodel import Session, col, select
 
@@ -92,6 +93,23 @@ def stage_resolution_memo() -> Iterator[None]:
 def _memo_bucket(name: str) -> dict | None:
     memo = _READ_SCOPE_MEMO.get()
     return None if memo is None else memo[name]
+
+
+class UnreadInstance:
+    """ "Nobody has read this ticket's instance yet", told apart from "it has none".
+
+    `None` is a real answer, so a keyword defaulting to it cannot mean "go and
+    look"; this can. See :func:`resolve_ticket_stages`.
+    """
+
+    def __bool__(self) -> bool:  # pragma: no cover - a sentinel is never truthy
+        return False
+
+
+#: Pass an instance you already read instead of this, and the read is not repeated.
+UNREAD_INSTANCE = UnreadInstance()
+
+InstanceOrUnread = WorkflowInstance | None | UnreadInstance
 
 
 def workflow_instance_for(session: Session, ticket_id: str) -> WorkflowInstance | None:
@@ -184,7 +202,10 @@ def resolve_workspace_stages(
 ) -> tuple[WorkflowTemplate | None, list[WorkflowStageDef]]:
     if not workspace.workflow_template_id:
         return None, []
-    template = session.get(WorkflowTemplate, workspace.workflow_template_id)
+    # `_template_for`, not a raw `session.get`: the same template row is read by
+    # `resolve_ticket_stages` for every ticket on the page, and two readers of one
+    # row are one read each (lg-carry-product-3348).
+    template = _template_for(session, workspace.workflow_template_id)
     if not template:
         return None, []
     stages = get_template_stages(template)
@@ -192,9 +213,14 @@ def resolve_workspace_stages(
 
 
 def resolve_ticket_stages(
-    session: Session, ticket: Ticket
+    session: Session, ticket: Ticket, *, instance: InstanceOrUnread = UNREAD_INSTANCE
 ) -> tuple[WorkflowTemplate | None, list[WorkflowStageDef]]:
     """Resolve workflow template + stages for a ticket (per-ticket override or workspace default).
+
+    ``instance`` is this ticket's workflow instance when the caller has already
+    read it — `OrchestrationService.reconcile_ticket` asked for the same row four
+    times in one call (lg-carry-product-3348). ``None`` means "it has none", which
+    is why the default is :data:`UNREAD_INSTANCE` and not ``None``.
 
     Memoised per session, because the tail of this function is expensive and
     identical for every ticket sharing a template: it parses the template's
@@ -214,7 +240,8 @@ def resolve_ticket_stages(
     if not ws:
         return None, []
 
-    instance = workflow_instance_for(session, ticket.id)
+    if instance is UNREAD_INSTANCE:
+        instance = workflow_instance_for(session, ticket.id)
     template: WorkflowTemplate | None = None
     pinned_version: int | None = None
     if instance and instance.template_id:
@@ -370,7 +397,11 @@ class WorkflowService:
             instance.template_id = template.id
             instance.template_version = template.version
             instance.current_stage_key = first_stage.key
-            instance.stages_json = initial_stages_json(stages)
+            stage_state.rewrite_stages(
+                instance,
+                initial_stages_json(stages),
+                caller="workflow_service.set_ticket_workflow_template",
+            )
 
         ticket.workflow_stage_key = first_stage.key
         ticket.workflow_stage_status = StageStatus.PENDING
@@ -413,7 +444,11 @@ class WorkflowService:
             else:
                 instance.template_id = template.id
                 instance.template_version = template.version
-                instance.stages_json = initial_stages_json(stages)
+                stage_state.rewrite_stages(
+                    instance,
+                    initial_stages_json(stages),
+                    caller="workflow_service._rebind_ticket_workflows",
+                )
             reconcile_workflow_state(
                 ticket, instance, stages, owns_state=not has_owned_children(self.session, ticket.id)
             )

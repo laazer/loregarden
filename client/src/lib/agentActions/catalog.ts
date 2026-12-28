@@ -18,7 +18,7 @@
 
 import type { AppPage } from "../appNavigation";
 import type { ViewLayout } from "../viewsApi";
-import type { TicketState, WorkspaceRuntimeSettings } from "../../api/types";
+import type { FallbackChainEntry, TicketState, WorkspaceRuntimeSettings } from "../../api/types";
 
 export interface UiActionArgs {
   "navigate.page": { page: AppPage };
@@ -36,8 +36,6 @@ export interface UiActionArgs {
   "workspace.archive": { workspace_slug: string };
   "workspace.restore": { workspace_slug: string };
   "workspace.set_workflow": { workspace_slug: string; template: string };
-  "reference_repo.add": { workspace_slug: string; url: string; notes?: string };
-  "reference_repo.sync": { reference_repo_id: string };
   "ticket.start_stage": { ticket_id: string; stage_key: string };
   "ticket.stop": { ticket_id: string };
   "ticket.set_runtime": { ticket_id: string } & Partial<WorkspaceRuntimeSettings>;
@@ -45,6 +43,8 @@ export interface UiActionArgs {
   "workspace.set_runtime": { workspace_slug: string } & Partial<WorkspaceRuntimeSettings>;
   "workspace.create": { slug: string; name: string; repo_path?: string; workflow_template_slug?: string };
   "workspace.create_repository": { workspace_slug: string };
+  "workspace.set_fallback_chain": { workspace_slug: string; entries: FallbackChainEntry[] };
+  "workspace.clear_adapter_unavailable": { workspace_slug: string; adapter: string };
   "run.send_message": { run_id: string; message: string };
   "run.cancel": { run_id: string };
   "queue.promote": { run_id: string };
@@ -81,8 +81,6 @@ export const UI_ACTION_LABELS: Record<UiActionName, string> = {
   "workspace.archive": "Archived a workspace",
   "workspace.restore": "Restored a workspace",
   "workspace.set_workflow": "Changed a workspace's workflow",
-  "reference_repo.add": "Added a reference repo",
-  "reference_repo.sync": "Synced a reference repo",
   "ticket.start_stage": "Started a stage",
   "ticket.stop": "Stopped the ticket's work",
   "ticket.set_runtime": "Changed the ticket's runtime",
@@ -90,6 +88,8 @@ export const UI_ACTION_LABELS: Record<UiActionName, string> = {
   "workspace.set_runtime": "Changed a workspace's runtime",
   "workspace.create": "Added a workspace",
   "workspace.create_repository": "Created a workspace's repository",
+  "workspace.set_fallback_chain": "Changed a workspace's fallback order",
+  "workspace.clear_adapter_unavailable": "Cleared a provider's unavailable mark",
   "run.send_message": "Sent a steering message",
   "run.cancel": "Stopped a run",
   "queue.promote": "Moved a run to the front of the queue",

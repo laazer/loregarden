@@ -30,9 +30,9 @@ from loregarden.models.domain import (
     WorkItemType,
 )
 from loregarden.services import reconciliation
-from loregarden.services.reconcile_timer import run_reconcile_loop, start_reconcile_loop
+from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import PERIODIC_STEPS, SweepStep, reconcile_once
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 #: The sweeps that assume every in-flight row belongs to a process that just
@@ -43,7 +43,6 @@ _RESTART_ONLY = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_asides",
     "resume_interrupted_orchestrations",
     "reconcile_worktrees",
@@ -175,12 +174,18 @@ def test_the_pass_never_raises(db_session):
 #: below are waiting on, and a healthy or a dead loop both finish long before it.
 _HANG_GUARD_SECONDS = 30.0
 
+#: The smallest interval the off switch allows: each iteration is a near-bare
+#: yield, and nothing below waits on how long it actually takes.
+_TICK_SECONDS = 1e-6
+
 
 async def _sweeps_until(sweep: Callable[[], list[str]], target: int) -> tuple[list[int], bool]:
-    """Run the timer's loop until it has swept `target` times, then cancel it.
+    """Start the timer and let it sweep `target` times, then cancel it.
 
-    Nothing here waits on a duration. The interval is zero, so each iteration is
-    a bare yield to the event loop, and the driver resumes on the sweep that
+    Started through `start_reconcile_loop`, so this also proves the timer is
+    wired to this module's `_sweep`. Nothing here waits on a duration. The
+    interval is a microsecond, so each iteration is a near-bare yield to the
+    event loop, and the driver resumes on the sweep that
     hits the target — which makes the outcome the same on an idle machine and
     under `pytest -n auto`. Both predecessors were wall-clock races: the first
     slept 0.05s against a 0.01s interval and asserted two iterations had fitted
@@ -205,7 +210,8 @@ async def _sweeps_until(sweep: Callable[[], list[str]], target: int) -> tuple[li
         return sweep()
 
     with patch("loregarden.services.reconcile_timer._sweep", _counted):
-        task = asyncio.create_task(run_reconcile_loop(0))
+        task = start_reconcile_loop(_TICK_SECONDS)
+        assert task is not None, "a positive interval must start the timer"
         waiter = asyncio.create_task(reached.wait())
         # Racing the two means a loop that dies is noticed on the spot instead
         # of after the guard expires.
@@ -268,3 +274,40 @@ def test_the_queue_status_read_no_longer_repairs():
 
     assert "reconcile_lanes()" not in source
     assert "settle_expired_orchestration_leases(" not in source
+
+
+# ---- the pass under test never walks the real checkout ----------------
+
+
+def test_no_test_drives_the_pass_against_the_real_repository():
+    """A workspace left pointing at the repo root points the sweeps at this clone.
+
+    Several steps of the pass shell out to git against each workspace's resolved
+    root — `for-each-ref`, `rev-list`, `log` — and a relative "." resolves
+    against `settings.repo_root`, the real loregarden clone with its thousand
+    branches. `test_the_reconciliation_pass_settles_expired_leases` grew to 7s
+    that way and timed out at 120s under xdist, failing two unrelated pushes
+    (lg-carry-product-3384, lg-carry-product-3387) on a test neither touched.
+
+    The seeded workspace is repointed for exactly this reason
+    (`_isolate_seeded_workspace_repo`); a test that builds its own `Workspace`
+    has to do the same, with the `git_repo` fixture.
+
+    The needle is assembled rather than written out so this file does not match
+    its own documentation — and so a workspace added here is caught too.
+    """
+    from pathlib import Path
+
+    needle = "repo_path=" + chr(34) + "." + chr(34)
+    tests_dir = Path(__file__).parent
+    offenders = sorted(
+        path.name
+        for path in tests_dir.glob("test_*.py")
+        if needle in (source := path.read_text()) and "reconcile_once" in source
+    )
+
+    assert not offenders, (
+        "these tests run the reconciliation pass against the real checkout: "
+        f"{offenders}. Point the workspace at the `git_repo` fixture instead of "
+        "a relative repo path."
+    )

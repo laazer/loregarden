@@ -18,6 +18,11 @@ export function CreateInitiativeForm({ milestones, isSaving, onCreate, onCancel 
   const canSubmit = title.trim().length > 0 && !isSaving;
 
   return (
+    // ux-ok: decided inline. Its `milestones` prop is the `picked` set ticked in
+    // UnassignedMilestones, which renders below this form on the same page
+    // (InitiativesPage.tsx:160 for the form, ~:246 for the list, whose onGroup is what
+    // opens it), so a dialog would cover the milestone list that this form's own
+    // "Attaches N milestones" counter counts.
     <form
       className="initiative-create"
       aria-label="New initiative"

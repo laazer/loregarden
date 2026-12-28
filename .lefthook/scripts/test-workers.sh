@@ -62,6 +62,24 @@ if [ -z "$TEST_WORKERS" ]; then
 fi
 export TEST_WORKERS
 
+#: A pytest run over fewer test files than this takes no workers at all.
+SERIAL_BELOW_FILES=3
+
+#: The workers for a pytest run over $1 test files: none below
+#: SERIAL_BELOW_FILES, the budget otherwise. Each xdist worker imports
+#: `tests/conftest.py` (~2.3s of CPU) before its first test, so a narrowed run of
+#: one or two files paid more to start its workers than to run its tests: one
+#: 8-test file took 4.2s serial, 7.2s at -n 2 and 8.6s (29s of CPU) at -n 8.
+#: Measured on 2026-11-30 at load ~20. A larger selection keeps the budget,
+#: since one file of many slow tests still splits across workers.
+workers_for_files() {
+  if [ "$1" -lt "$SERIAL_BELOW_FILES" ]; then
+    echo 0
+  else
+    echo "$TEST_WORKERS"
+  fi
+}
+
 #: Prefix for the actual test process. The gateway is latency-sensitive and the
 #: test run is not, so the test run yields.
 # Not exported: bash cannot export an array. This file is SOURCED by the

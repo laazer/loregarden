@@ -23,7 +23,8 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     RunStatus,
 )
-from loregarden.services.orchestration import LIVE_ORCHESTRATION_STATUSES, OrchestrationService
+from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_run_start import LIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket
 

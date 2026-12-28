@@ -23,8 +23,8 @@ from loregarden.services.autopilot_retry import retry_reason
 from loregarden.services.idle_run_invariant import unheld_idle_tickets
 from loregarden.services.interruption_messages import expired_lease_message
 from loregarden.services.queue_repair import resolve_repair_route
-from loregarden.services.run_concurrency import ORCHESTRATION_LEASE
-from loregarden.services.run_service import settle_expired_orchestration_leases
+from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
+from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 from sqlmodel import Session, select
 
 NOW = datetime.now(timezone.utc)
@@ -275,7 +275,10 @@ def test_a_ticket_already_stopped_keeps_its_own_reason(session, ticket, state):
     _sweep(session, ticket, run)
 
     assert run.status is OrchestrationRunStatus.FAILED
-    assert (ticket.state, ticket.blocking_issues) == (state, "its own reason")
+    # A done ticket carries no block at all (`closed_workflow_guard`); the
+    # sweep's own words must not appear on any of them.
+    kept = "" if state is TicketState.DONE else "its own reason"
+    assert (ticket.state, ticket.blocking_issues) == (state, kept)
 
 
 def test_the_invariant_finds_a_ticket_no_sweep_held(session, ticket):

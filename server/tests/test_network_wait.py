@@ -22,7 +22,7 @@ from loregarden.services.network_wait import (
     pending_network_waits,
 )
 from loregarden.services.network_wait_resume import resume_network_waits
-from loregarden.services.stage_transient_retry import count_transient_retries
+from loregarden.services.stages.stage_transient_retry import count_transient_retries
 from sqlmodel import Session
 from tests.test_transient_retry import _die, _ticket_on_stage
 
@@ -36,13 +36,17 @@ ENOTFOUND_STDOUT = (
 
 @pytest.fixture(name="offline")
 def offline_fixture():
-    with patch("loregarden.services.run_completion.provider_reachable", return_value=False):
+    with patch(
+        "loregarden.services.runs.run_provider_recovery.provider_reachable", return_value=False
+    ):
         yield
 
 
 @pytest.fixture(name="online")
 def online_fixture():
-    with patch("loregarden.services.run_completion.provider_reachable", return_value=True):
+    with patch(
+        "loregarden.services.runs.run_provider_recovery.provider_reachable", return_value=True
+    ):
         yield
 
 

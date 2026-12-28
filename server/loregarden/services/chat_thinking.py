@@ -40,15 +40,22 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Protocol
 
+from loregarden.core.json_payload import as_list, parse_object
 from loregarden.db.session import engine
-from loregarden.models.domain import ChatTurnThinking
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    BranchTriageMessage,
+    ChatTurnThinking,
+)
 from loregarden.models.domain.chat_primitives import TextPart, ThinkingPart, TodoListPart
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.chat_primitives.parser import parse_primitive_parts
 from loregarden.services.event_hub import event_hub
 from pydantic import BaseModel, ValidationError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -166,10 +173,10 @@ class ChatTurnThinkingSink:
         if not line:
             return
         try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
+            payload = parse_object(line)
+        except json.JSONDecodeError:  # silent-ok: a non-JSON stdout line carries no thinking
             return
-        if not isinstance(payload, dict):
+        if payload is None:
             return
         self._ingest(payload)
         self._maybe_flush()
@@ -462,12 +469,10 @@ def with_thinking_part(parts_json: str, thinking: SettledThinking, *, content: s
     if not text and not thinking.plans:
         return parts_json
     try:
-        parts = json.loads(parts_json or "[]")
+        parts = as_list(json.loads(parts_json or "[]")) or []
     except json.JSONDecodeError:
         # Dropping unreadable parts loses rendered content, not just formatting.
         logger.warning("Unreadable parts_json; rebuilding parts from the thinking text only")
-        parts = []
-    if not isinstance(parts, list):
         parts = []
     plans = _plans_missing_from(parts, thinking.plans)
     if plans and not any(_primitive(part) == "text" for part in parts) and content.strip():
@@ -510,15 +515,50 @@ def _plans_missing_from(parts: list[Any], plans: tuple[TodoListPart, ...]) -> li
 
 
 def clear_orphaned_chat_turn_thinking(session: Session) -> int:
-    """Empty the table at startup. Returns how many rows went.
+    """Drop the rows of ended turns at startup. Returns how many rows went.
 
-    Every settle path deletes its own row, so anything still here belongs to a
-    turn the process died in the middle of — and the surfaces settle those same
-    messages as failed at startup, so nothing is left to watch for this text.
+    Every settle path deletes its own row, and the surfaces settle the turns the
+    process died in the middle of just before this, so what is left belongs to a
+    turn nothing will settle, or to one the reapers spared. The spared turn's row
+    stays: it is the record a turn picked up later is told from
+    (`chat_turn_resume`).
     """
-    orphaned = list(session.exec(select(ChatTurnThinking)).all())
+    unsettled: set[str] = set(
+        session.exec(
+            select(AgentRun.id).where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
+        ).all()
+    )
+    for table in (BaxterChatMessage, BranchTriageMessage):
+        unsettled.update(session.exec(select(table.id).where(table.status == "pending")).all())
+    orphaned = [
+        row for row in session.exec(select(ChatTurnThinking)).all() if row.turn_id not in unsettled
+    ]
     for row in orphaned:
         session.delete(row)
     if orphaned:
         session.commit()
     return len(orphaned)
+
+
+class ReplyRow(Protocol):
+    """An assistant message row a turn's reply is written onto."""
+
+    id: str
+    content: str
+    parts_json: str
+
+
+def write_turn_reply(session: Session, row: ReplyRow, *, content: str, parts_json: str) -> None:
+    """Write a finished turn's reply onto ``row``, with its reasoning folded in, and commit.
+
+    The caller sets ``row.status`` first, in its own surface's vocabulary.
+
+    The turn's thinking is always taken, failure paths included: what the
+    agent was working through when it died is the most useful thing a failed
+    turn produced.
+    """
+    thinking = finish_chat_turn_thinking(session, row.id)
+    row.content = content
+    row.parts_json = with_thinking_part(parts_json, thinking, content=content)
+    session.add(row)
+    session.commit()

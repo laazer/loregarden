@@ -24,7 +24,15 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import orchestration_capacity, reload_hold
+from loregarden.services.agent_group_dispatch import (
+    GroupSettlement,
+    dispatch_timeout_seconds,
+    effective_stage_key,
+    group_keys_for_dispatch,
+    settle_group,
+)
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.child_readiness import (
@@ -36,11 +44,12 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_recovery import GateDecision, GateRecovery
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.oversized_ticket_split import split_oversized_ticket
 from loregarden.services.owed_gate import owed_gate, unrunnable_owed_gate
@@ -52,6 +61,7 @@ from loregarden.services.parallel_stage import (
     prepare_tree_for_parallel_stage,
     reconcile_parallel_stage,
 )
+from loregarden.services.parent_own_work import owes_own_stages
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.reload_yield import (
     RELOAD_YIELD_MESSAGE,
@@ -59,20 +69,27 @@ from loregarden.services.reload_yield import (
     queue_continuation,
     yielded_to_reload,
 )
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
-from loregarden.services.run_boundary import boundary_block
-from loregarden.services.run_cancellation import (
+from loregarden.services.runs.run_boundary import block_at_run_boundary
+from loregarden.services.runs.run_cancellation import (
     orchestration_cancel_requested,
     settle_stopped_before_start,
 )
-from loregarden.services.run_capacity import host_capacity_for_run, run_capacity
-from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
-from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_capacity import host_capacity_for_run, run_capacity
+from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
+from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
+from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
+from loregarden.services.stages.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_timeouts import (  # re-exported: tests read them here
+    STAGE_TIMEOUT_BUDGETS as STAGE_TIMEOUT_BUDGETS,
+)
+from loregarden.services.stages.stage_timeouts import (
+    stage_timeout_seconds as stage_timeout_seconds,
+)
+from loregarden.services.stages.stage_transient_retry import (
     latest_run_for_stage,
     stage_rearmed_for_latest_run,
 )
@@ -87,7 +104,7 @@ from loregarden.services.subtree_auto_run import (
     resolve_gate_if_permitted,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import (
     next_executable_stage,
     parse_stage_map,
@@ -96,49 +113,6 @@ from loregarden.services.workflow_state import (
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
-
-#: Per-stage floors, calibrated 2026-09-11 against the 95th percentile of every
-#: SUCCEEDED run's wall clock, per stage, with the sample size beside each. The
-#: first version of this map (686) was sized by judgement; these are measured.
-#:
-#: Read the numbers with one caveat, which is why each floor sits *above* its
-#: p95 rather than at it: the sample is right-censored. Every run in it completed
-#: under the ceiling in force at the time — mostly 600s — so runs that needed
-#: longer are absent by construction, and the true distribution has a heavier
-#: tail than this one can show. A floor set exactly at a censored p95 would be
-#: too small by an unknown amount. Rounding up to the next 300s step is the
-#: margin for that, not padding.
-#:
-#: Raising a floor costs something real: `TIMEOUT_HARD_CAP_MULTIPLIER` is 4, so a
-#: genuinely hung stage now burns four times the number below before it is
-#: killed. That is the trade this map makes deliberately — a hang is rare and
-#: visible, while a stage killed mid-work parks a ticket and looks like a defect
-#: in the agent.
-STAGE_TIMEOUT_BUDGETS: dict[str, int] = {
-    # p95 2559s over 149 runs — the heaviest stage by a wide margin, and the one
-    # whose old 600s ceiling produced most of the recorded timeout deaths.
-    "implement": 2700,
-    # No measured sample of their own (the split implementers are newer than the
-    # runs here); they inherit `implement`'s shape, one scope narrower.
-    "backend-impl": 1800,
-    "frontend-impl": 1800,
-    # p95 1968s over 15 runs. Small sample, wide spread — a consultation reads
-    # far more than it writes.
-    "domain_consultation": 2100,
-    # p95 1811s over 8 runs. The smallest sample in this map; treat as
-    # provisional and re-measure once it has run more.
-    "branch-triage": 2100,
-    "verify": 1800,  # p95 1633s over 46 runs
-    "test-design": 1800,  # p95 1660s over 70 runs
-    "gate": 1800,  # p95 1622s over 23 runs
-    "test-break": 1500,  # p95 1343s over 75 runs
-    "review": 1200,  # p95 1159s over 114 runs
-    "plan": 1200,  # p95 997s over 113 runs
-    "script_review": 900,  # p95 859s over 125 runs
-    "learning": 900,  # p95 687s over 12 runs
-    "spec": 900,  # p95 641s over 59 runs
-    "triage": 900,  # p95 627s over 136 runs — p50 is 88s; the tail is the cost
-}
 
 
 def _pending_gate_approval(session: Session, ticket: Ticket) -> Approval | None:
@@ -155,33 +129,6 @@ def _pending_gate_approval(session: Session, ticket: Ticket) -> Approval | None:
             Approval.status == ApprovalStatus.PENDING,
         )
     ).first()
-
-
-def stage_timeout_seconds(stage_def: WorkflowStageDef, run_default: int | None) -> int | None:
-    """This stage's agent budget: its own if it declares one, else a floor for
-    the heavy stages, else the run's.
-
-    One budget for every stage is why `implement` timed out at 600s while still
-    producing output — 35% of `implement` runs that DID succeed ran longer than
-    that, against 6% for `triage` (lg-workflow-integrity-686). The spread is
-    structural: the stages differ in how much work they are, not in how lucky
-    they got.
-
-    Resolved at dispatch rather than written into templates by a migration.
-    Every template in this installation that a run actually uses is
-    operator-authored (`built_in=0`), so a migration wide enough to help them
-    would rewrite operator data and bump a version pins refer to — which is what
-    `test_skill_migration_preserves_existing_non_skill_data` exists to catch.
-    A default costs no rows and covers templates authored after it lands.
-
-    The budget resizes a bound, never introduces one: a run with no timeout
-    keeps none, and a run whose own default is already larger keeps that.
-    """
-    if stage_def.timeout_seconds:
-        return stage_def.timeout_seconds
-    if run_default is None:
-        return None
-    return max(run_default, STAGE_TIMEOUT_BUDGETS.get(stage_def.key, 0))
 
 
 class BuiltinOrchestrator:
@@ -309,7 +256,9 @@ class BuiltinOrchestrator:
                     stage_def,
                     target_key,
                     auto_approve=auto_approve,
-                    timeout_seconds=stage_timeout_seconds(stage_def, agent_timeout),
+                    timeout_seconds=dispatch_timeout_seconds(
+                        ticket, stages, stage_map, stage_def, agent_timeout
+                    ),
                     stop_at_stage_key=stop_at_stage_key,
                     resuming=(target_key == recovered_stage_key),
                 )
@@ -331,17 +280,7 @@ class BuiltinOrchestrator:
 
             self._complete_run(orch_run, ticket)
         except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
-            # An exception this driver caught at the run boundary; `run_boundary`
-            # decides by its type whose block it is.
-            block = boundary_block(exc)
-            self.callbacks.block_ticket(
-                orch_run,
-                ticket,
-                origin=BlockOrigin.CONTROL_PLANE,
-                repair=block.repair,
-                message=str(exc),
-                declared=block.declared,
-            )
+            block_at_run_boundary(self.session, self.callbacks, orch_run, ticket, exc)
         finally:
             # The run's standing host lease, handed back at every exit from this
             # method. The park predicate decides which parks hold it; this
@@ -431,10 +370,12 @@ class BuiltinOrchestrator:
         # them would create an unused ticket branch (ensure_ticket_branch
         # fires per stage agent) and sweep a parent commit onto whatever
         # branch is checked out — the last child's — and decomposition
-        # happens in Ticket Studio, before orchestration, not in a stage
+        # happens in a ticket plan, before orchestration, not in a stage
         # agent. Reaching here means every child is complete
         # (the pause above returns otherwise), so finalize the parent and stop.
-        if self._has_child_tickets(ticket):
+        # Unless it ran its own stages through review before they were filed:
+        # then its own gate and landing check that work, and run next.
+        if self._has_child_tickets(ticket) and not owes_own_stages(self.session, ticket):
             return self._finalize_aggregator_parent(orch_run, ticket)
         # A stage that finished with no driver left to gate it is gated now, before
         # anything below sends the ticket elsewhere or the loop picks the next one.
@@ -540,7 +481,11 @@ class BuiltinOrchestrator:
 
         One predicate rather than two adjacent guards because `execute` is at its
         statement cap, and because the answer they compute is one question.
+
+        For a group run every question is asked of the step the run ended on,
+        not the one it was dispatched for (`effective_stage_key`).
         """
+        target_key = effective_stage_key(self.session, ticket, target_key)
         if ticket.scope_reroute_agent:
             return True
         # **A repair turn** (`block_repair`, 750): the stage blocked, the block
@@ -556,50 +501,9 @@ class BuiltinOrchestrator:
         # of a terminal stage, and the run closes SUCCEEDED over unlanded work —
         # exactly what a landing-conflict resolver's resolution hit
         # (lg-milestone-that-929).
-        if self._terminal_stage_owes_a_landing(ticket, target_key):
+        if _terminal_stage_owes_a_landing(self.session, self.orch, ticket, target_key):
             return True
         return stage_rearmed_for_latest_run(self.session, ticket, target_key)
-
-    def _terminal_stage_owes_a_landing(self, ticket: Ticket, target_key: str) -> bool:
-        """Whether a *passing* run left the terminal stage PENDING for the landing.
-
-        Narrow on purpose, because the re-attempt this authorises is what turns a
-        finished run into another pass of the loop. All of these must hold, and
-        each excludes a state that must NOT re-dispatch:
-
-        * it is this ticket's current stage and PENDING — a stage elsewhere in
-          the map is not this question;
-        * the stage is TERMINAL — an ordinary stage left PENDING is the loop's
-          own business and re-dispatching it would spin;
-        * the stage is AGENTLESS — the landing is owed by a terminal *marker*,
-          whose next pass finalizes through `_finish_workflow` and lands. A
-          terminal stage that names an agent of its own is PENDING after every
-          pass it makes, so without this the loop would re-dispatch that agent
-          until `max_stages` with nothing landed. No live template has one, but
-          `studio_workflow_validation` does not forbid authoring one;
-        * its most recent run SUCCEEDED — a cancelled run leaves the terminal
-          stage PENDING too, and re-dispatching there restarts work a human
-          stopped;
-        * that run reported no verdict worse than `pass` — a report of
-          `blocked`/`fail` sets the stage BLOCKED rather than PENDING, so an
-          agent that resolved the conflict and then reported `blocked` still
-          blocks instead of having its work landed over its own word.
-
-        The last is carried by the one before it: the only path that leaves a
-        terminal stage PENDING on a SUCCEEDED run is the pass branch in
-        `run_completion._advance_clean_exit`. The repair pin is consumed at
-        dispatch and asked before this predicate, so a resolver's own turn is
-        not the dispatch this clause authorises.
-        """
-        latest = latest_run_for_stage(self.session, ticket, target_key)
-        if latest is None or latest.status is not RunStatus.SUCCEEDED:
-            return False
-        # Resolved here rather than taken from the caller so the predicate
-        # cannot be told the wrong answer by a second call site.
-        stage_def = self.orch.stage_definition(ticket, target_key)
-        if stage_def is None or not is_terminal_stage(stage_def):
-            return False
-        return is_agentless_stage(stage_def)
 
     def _complete_run(self, orch_run: OrchestrationRun, ticket: Ticket) -> OrchestrationRun:
         """Close an orchestration run, deriving its status from the ticket's own
@@ -666,6 +570,8 @@ class BuiltinOrchestrator:
         """
         self.session.refresh(ticket)
         instance, stages = self.orch._resolve_stages(ticket)
+        if instance and stage_def.agent_group:
+            return self._settle_group(ticket, profile, stage_def, instance, stages, orch_run)
         stage_map = parse_stage_map(instance, stages) if instance else {}
         status_after = stage_map.get(target_key, ticket.workflow_stage_status)
 
@@ -711,6 +617,37 @@ class BuiltinOrchestrator:
             # GateDecision.PASS falls through to advance normally.
 
         if not next_key:
+            return self._pause_orchestration(orch_run, ticket)
+        return None
+
+    def _settle_group(
+        self,
+        ticket: Ticket,
+        profile: OrchestrationProfile,
+        stage_def: WorkflowStageDef,
+        instance: WorkflowInstance,
+        stages: list[WorkflowStageDef],
+        orch_run: OrchestrationRun,
+    ) -> OrchestrationRun | None:
+        """After a grouped step's run: the combined gate once the span is settled.
+
+        None continues the loop: an incomplete span re-picks its first
+        incomplete step, a passed gate advances, a failed one re-runs the group.
+        """
+        settlement = settle_group(
+            self.gates,
+            ticket,
+            profile,
+            stage_def,
+            instance,
+            stages,
+            orch_run,
+            transitions=self.orch._resolve_transitions(ticket),
+        )
+        if settlement is GroupSettlement.BLOCKED:
+            self.session.refresh(orch_run)
+            return orch_run
+        if settlement is GroupSettlement.NO_ROUTE:
             return self._pause_orchestration(orch_run, ticket)
         return None
 
@@ -803,7 +740,7 @@ class BuiltinOrchestrator:
     def _should_stop_orchestration(ticket: Ticket, orch_run: OrchestrationRun) -> bool:
         if orchestration_cancel_requested(orch_run.id):
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             return True
         return ticket.state == TicketState.BLOCKED and not blocked_by_interruption(ticket)
 
@@ -839,12 +776,13 @@ class BuiltinOrchestrator:
         loop (workflow just finished, or the gate auto-resolved), else the
         `orch_run` to return now.
         """
+        # Every agentless stage, not only the terminal one: landing runs the
+        # tree's verify suite, which takes minutes, and a human gate can wait
+        # days. Left on the last agent stage, the run read as idle there.
+        orch_run.current_stage_key = target_key
+        self.session.add(orch_run)
+        self.session.commit()
         if is_terminal_stage(stage_def):
-            # Landing runs the tree's verify suite, which takes minutes. Left on
-            # the last agent stage, the run read as idle there the whole time.
-            orch_run.current_stage_key = target_key
-            self.session.add(orch_run)
-            self.session.commit()
             self.orch.finalize_workflow(ticket)
             self.session.refresh(ticket)
             return None
@@ -971,18 +909,22 @@ class BuiltinOrchestrator:
         and return `orch_run` now (paused at `stop_at_stage_key`, or the
         sub-agent failed), False to keep processing this pass normally.
         """
-        agent_run = self.orch.start_run(
+        covered = group_keys_for_dispatch(self.orch, ticket, target_key)
+        completed = execute_stage_run(
+            self,
             ticket,
-            stage_key=target_key,
-            orchestration_run_id=orch_run.id,
+            orch_run,
+            target_key,
+            covered=covered,
             auto_approve=auto_approve,
-            timeout_override_seconds=timeout_seconds,
+            timeout_seconds=timeout_seconds,
         )
-        try:
-            with supervised(agent_run.id, run_capacity(self.session, agent_run)):
-                completed = self.executor.execute(agent_run, ticket)
-        except RunStoppedBeforeStart:
-            completed = settle_stopped_before_start(self.session, agent_run)
+        # A group run's step moved with the agent: settle the one it ended on.
+        ended_on = completed.stage_key
+        # Finished by someone else while the stage ran (the reaper, a cancel):
+        # the ticket is no longer this driver's to move (lg-intervention-guards-3116).
+        if driver_outlived(self.session, orch_run, attempted=f"result of '{ended_on}'"):
+            return True
         self.session.refresh(ticket)
 
         if completed.status == RunStatus.CANCELLED:
@@ -998,7 +940,7 @@ class BuiltinOrchestrator:
                 )
             return True
 
-        if stop_at_stage_key and target_key == stop_at_stage_key:
+        if stop_at_stage_key and stop_at_stage_key in {target_key, *covered}:
             self.callbacks.complete_orchestration(
                 orch_run,
                 ticket,
@@ -1027,11 +969,11 @@ class BuiltinOrchestrator:
             # stderr of a run that never reached the work — the ticket parked on
             # a server reload, which is what the retry exists to stop. Let the
             # pass continue; the loop re-dispatches.
-            if stage_rearmed_for_latest_run(self.session, ticket, target_key):
+            if stage_rearmed_for_latest_run(self.session, ticket, ended_on):
                 return False
             # `run_completion` classified the failure and, when it could, re-armed
             # the stage for its repair turn (750) — the loop re-runs it inline.
-            if repair_pinned(ticket, target_key):
+            if repair_pinned(ticket, ended_on):
                 return False
             self.callbacks.block_ticket(
                 orch_run,
@@ -1042,9 +984,9 @@ class BuiltinOrchestrator:
                 # hand and armed no repair, so its recorded reason stands; this is
                 # only reached unsettled if completion itself broke.
                 repair=RepairPolicy.withheld(
-                    f"The run on '{target_key}' failed and its completion re-armed nothing."
+                    f"The run on '{ended_on}' failed and its completion re-armed nothing."
                 ),
-                stage_key=target_key,
+                stage_key=ended_on,
                 message=completed.stderr or "Stage sub-agent failed",
             )
             return True
@@ -1117,10 +1059,12 @@ class BuiltinOrchestrator:
         an already-succeeded member here avoids redoing work a crash didn't touch,
         while whatever remains still runs concurrently via the normal parallel path.
         """
+        called_for = members_called_for(self.session, ticket, stage_def, stage_key)
         return [
             spec
             for spec in specs
-            if not member_passed(
+            if spec in called_for
+            and not member_passed(
                 latest_member_run(self.session, ticket, stage_def, stage_key, spec)
             )
         ]
@@ -1174,6 +1118,50 @@ class BuiltinOrchestrator:
         self.session.add(instance)
         self.session.commit()
         return stage_key
+
+
+def _terminal_stage_owes_a_landing(
+    session: Session, orch: OrchestrationService, ticket: Ticket, target_key: str
+) -> bool:
+    """Whether a *passing* run left the terminal stage PENDING for the landing.
+
+    Narrow on purpose, because the re-attempt this authorises is what turns a
+    finished run into another pass of the loop. All of these must hold, and
+    each excludes a state that must NOT re-dispatch:
+
+    * it is this ticket's current stage and PENDING — a stage elsewhere in
+      the map is not this question;
+    * the stage is TERMINAL — an ordinary stage left PENDING is the loop's
+      own business and re-dispatching it would spin;
+    * the stage is AGENTLESS — the landing is owed by a terminal *marker*,
+      whose next pass finalizes through `_finish_workflow` and lands. A
+      terminal stage that names an agent of its own is PENDING after every
+      pass it makes, so without this the loop would re-dispatch that agent
+      until `max_stages` with nothing landed. No live template has one, but
+      `studio_workflow_validation` does not forbid authoring one;
+    * its most recent run SUCCEEDED — a cancelled run leaves the terminal
+      stage PENDING too, and re-dispatching there restarts work a human
+      stopped;
+    * that run reported no verdict worse than `pass` — a report of
+      `blocked`/`fail` sets the stage BLOCKED rather than PENDING, so an
+      agent that resolved the conflict and then reported `blocked` still
+      blocks instead of having its work landed over its own word.
+
+    The last is carried by the one before it: the only path that leaves a
+    terminal stage PENDING on a SUCCEEDED run is the pass branch in
+    `run_completion._advance_clean_exit`. The repair pin is consumed at
+    dispatch and asked before this predicate, so a resolver's own turn is
+    not the dispatch this clause authorises.
+    """
+    latest = latest_run_for_stage(session, ticket, target_key)
+    if latest is None or latest.status is not RunStatus.SUCCEEDED:
+        return False
+    # Resolved here rather than taken from the caller so the predicate
+    # cannot be told the wrong answer by a second call site.
+    stage_def = orch.stage_definition(ticket, target_key)
+    if stage_def is None or not is_terminal_stage(stage_def):
+        return False
+    return is_agentless_stage(stage_def)
 
 
 def _orchestrate_incomplete_children(
@@ -1295,9 +1283,9 @@ def _run_and_collect_parallel_results(
             # `_run_sequential_stage` is: without it `last_seen_at` is never
             # stamped, `agent_run_lease_expired` falls back to `started_at`,
             # and the reconciliation sweep reaps a review lens that is still
-            # working the moment it outruns AGENT_RUN_LEASE. `run_has_renewer`
-            # is True for these runs (no external harness), so the fail-closed
-            # branch does not cover them.
+            # working the moment it outruns AGENT_RUN_LEASE. These runs are
+            # supervised here, so AGENT_RUN_LEASE is the lease they are judged
+            # by and this thread is the only thing that renews it.
             with supervised(run.id, host_capacity_for_run(session, run)):
                 completed = worker.execute(
                     run,
@@ -1309,7 +1297,7 @@ def _run_and_collect_parallel_results(
 
     from sqlmodel.pool import StaticPool
 
-    if isinstance(engine.pool, StaticPool):
+    if isinstance(engine.pool, StaticPool):  # py-org: allow-isinstance - SQLAlchemy pool class
         for run in runs:
             try:
                 results.append(_run_agent(run.id))
@@ -1330,3 +1318,29 @@ def _run_and_collect_parallel_results(
                     )
 
     return results
+
+
+def execute_stage_run(
+    driver: BuiltinOrchestrator,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    target_key: str,
+    *,
+    covered: list[str],
+    auto_approve: bool,
+    timeout_seconds: int | None,
+) -> AgentRun:
+    """Start ``target_key``'s run under ``orch_run`` and return it settled."""
+    agent_run = driver.orch.start_run(
+        ticket,
+        stage_key=target_key,
+        orchestration_run_id=orch_run.id,
+        auto_approve=auto_approve,
+        timeout_override_seconds=timeout_seconds,
+        group_stage_keys=covered,
+    )
+    try:
+        with supervised(agent_run.id, run_capacity(driver.session, agent_run)):
+            return driver.executor.execute(agent_run, ticket)
+    except RunStoppedBeforeStart:
+        return settle_stopped_before_start(driver.session, agent_run)

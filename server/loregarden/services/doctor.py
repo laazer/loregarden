@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -50,6 +49,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.canary_findings import check_nightly_canary
 from loregarden.services.doctor_dev_server import (
     check_dev_server_reload,
     check_native_git,
@@ -57,8 +57,18 @@ from loregarden.services.doctor_dev_server import (
     check_server_follows_main,
 )
 from loregarden.services.doctor_docker import check_docker_capacity, check_docker_unaccounted
+from loregarden.services.doctor_gate_commands import (
+    GateCommandSource,
+    configured_gate_commands,
+    unresolved_gate_commands,
+)
 from loregarden.services.doctor_landings import check_landed_files_reach_base
-from loregarden.services.git_subprocess import (
+from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
+from loregarden.services.doctor_primary_checkout_migrations import (
+    check_primary_checkout_migrations,
+)
+from loregarden.services.doctor_unrun_gates import check_unrun_gates
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
     GhAccountUnavailable,
@@ -69,9 +79,15 @@ from loregarden.services.git_subprocess import (
 from loregarden.services.kept_code import check_kept_code_tickets
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
+from loregarden.services.thresholds.audit import audit_finding, run_audit
+from loregarden.services.thresholds.documents import SOURCE_DOCS, db_bodies
+from loregarden.services.thresholds.registry import THRESHOLDS
+from loregarden.services.thresholds.render import default_repo_root
 from loregarden.services.workspace_paths import resolve_agent_context_dir
+from loregarden.services.workspace_readiness import check_workspace_readiness
+from loregarden.services.worktree_environment import stamped_report
 from sqlmodel import Session, select
 
 #: Checks cheap and decisive enough to run before every agent dispatch. The rest
@@ -140,6 +156,102 @@ def check_git_core_bare(session: Session, workspace: Workspace, repo_root: Path)
     )
 
 
+#: What `ssh` needs to survive a pre-push hook. GitHub closes an idle session
+#: while the hook runs; git then writes the pack into a dead socket, takes
+#: SIGPIPE and exits 141 having printed only "Connection to github.com closed by
+#: remote host". Measured 2026-12-14/15 (lg-carry-product-3346): eleven
+#: consecutive pushes died that way behind hooks of 10-20 minutes, and
+#: `ssh -T git@github.com` answered in under a second throughout — only a
+#: long-held session fails. The count is deliberately generous: at 30s apart it
+#: covers an hour of hook, past this machine's 1800s wall limit plus its time in
+#: the capacity line.
+SSH_KEEPALIVE_INTERVAL = 30
+SSH_KEEPALIVE_COUNT_MAX = 120
+SSH_KEEPALIVE_COMMAND = (
+    f"ssh -o ServerAliveInterval={SSH_KEEPALIVE_INTERVAL} "
+    f"-o ServerAliveCountMax={SSH_KEEPALIVE_COUNT_MAX}"
+)
+
+
+def _keepalive_interval(ssh_command: str) -> int:
+    """`ServerAliveInterval` in an ssh command line, or 0 when it sets none.
+
+    Reads the value rather than the whole string so a checkout that already
+    keeps its session alive some other way — a longer interval, a different ssh
+    binary, options in another order — passes instead of being told to overwrite
+    a working config with ours.
+    """
+    tokens = ssh_command.split()
+    for index, token in enumerate(tokens):
+        option = ""
+        if token.startswith("ServerAliveInterval="):
+            option = token
+        elif token == "-o" and index + 1 < len(tokens):
+            option = tokens[index + 1]
+        if option.startswith("ServerAliveInterval="):
+            _, _, value = option.partition("=")
+            # A value ssh itself would reject reads as no keepalive, and the
+            # caller's FAIL quotes the whole command, so the malformed option is
+            # in front of whoever has to fix it.
+            return int(value) if value.isdigit() else 0
+    return 0
+
+
+def check_git_ssh_keepalive(
+    session: Session, workspace: Workspace, repo_root: Path
+) -> DoctorFinding:
+    """An SSH `origin` with no keepalive, which a long pre-push hook turns into rc 141.
+
+    Only SSH is affected: an HTTPS push does ref discovery in one request and
+    sends the pack in another, so nothing idles. The symptom names neither the
+    hook nor the timeout, and because the ref never moves the push looks like it
+    was never attempted — eleven of them in two days.
+
+    Checked here rather than prevented in the hook because by the time any hook
+    runs the connection is already open; the only fix is configuration git reads
+    before it dials.
+    """
+    url = run_git(
+        ["remote", "get-url", "origin"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    remote = url.stdout.strip() if url.returncode == 0 else ""
+    if not remote:
+        return _ok(DoctorCheck.GIT_SSH_KEEPALIVE, "No origin remote to push over.")
+    if not (remote.startswith("ssh://") or ("@" in remote and ":" in remote.split("@", 1)[1])):
+        return _ok(
+            DoctorCheck.GIT_SSH_KEEPALIVE,
+            f"origin is {remote}, which does not hold a session across the hook.",
+        )
+
+    configured = run_git(
+        ["config", "--get", "core.sshCommand"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    ssh_command = configured.stdout.strip() if configured.returncode == 0 else ""
+    interval = _keepalive_interval(ssh_command)
+    if 0 < interval <= SSH_KEEPALIVE_INTERVAL:
+        return _ok(
+            DoctorCheck.GIT_SSH_KEEPALIVE,
+            f"core.sshCommand keeps the session alive every {interval}s.",
+        )
+    held = f"core.sshCommand is `{ssh_command}`" if ssh_command else "core.sshCommand is unset"
+    return DoctorFinding(
+        check=DoctorCheck.GIT_SSH_KEEPALIVE,
+        status=DoctorStatus.FAIL,
+        finding=(
+            f"origin is {remote} over SSH and {held}, so no keepalive is sent while the "
+            "pre-push hook runs. A hook longer than GitHub's idle timeout ends in rc 141 "
+            "with the ref unmoved, after paying for the whole suite."
+        ),
+        remediation=f'git config --local core.sshCommand "{SSH_KEEPALIVE_COMMAND}"',
+    )
+
+
 def check_git_env_leak(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
     """GIT_DIR / GIT_WORK_TREE in the ambient environment.
 
@@ -157,7 +269,12 @@ def check_git_env_leak(session: Session, workspace: Workspace, repo_root: Path) 
         finding=f"{', '.join(leaked)} set in the environment; they override cwd for git.",
         remediation=(
             f"unset {' '.join(leaked)} — or run through .lefthook/scripts/"
-            "hook-noninteractive.sh, which unsets them for hooks."
+            "hook-noninteractive.sh, which unsets them for hooks. If this is the "
+            "dev server's own environment (started from a terminal that exported "
+            "them, e.g. a Claude Code shell propagating `git -c` through "
+            "GIT_CONFIG_PARAMETERS), every dispatch in every workspace parks on "
+            "this check, and ./scripts/reload-backend.sh does not clear it: stop "
+            "the supervisor and restart `task server` from a clean shell."
         ),
     )
 
@@ -334,55 +451,51 @@ def check_stage_report_contract(
 ) -> DoctorFinding:
     """The stage-report contract reaches the agent's prompt with content in it.
 
-    A workspace whose own module lacks the section gets loregarden's copy
-    (`resolve_stage_report_contract`); that is reported as WARN. What follows is
-    the FAIL case, where neither copy has it.
-
-    `load_stage_report_contract_doc` returns "" for two unrelated reasons and
-    says nothing about either: the workflow-enforcement doc is absent from this
-    workspace's agent_context, or the doc is there but its STAGE REPORT CONTRACT
-    section title never matched. Either way the prompt is assembled with an
-    empty contract, the agent is never told how to write its report, and every
-    stage in the workspace fails on a report it could not have produced.
+    Agents always get loregarden's own copy (`resolve_stage_report_contract`),
+    because that is what the code parsing their report reads. A workspace copy
+    that has the section is a WARN: nobody is given it, and someone editing it
+    would expect an effect it cannot have. The FAIL case is loregarden's own
+    module losing the section, which would hand every agent in every workspace
+    an empty report format.
 
     This is the check with the clearest claim on running before dispatch:
-    nothing downstream reports it at all. The failure surfaces as unparseable
-    output several minutes and one agent turn later, naming the report rather
-    than the missing instructions.
+    nothing downstream reports an empty contract at all. The failure surfaces as
+    unparseable output several minutes and one agent turn later, naming the
+    report rather than the missing instructions.
     """
     # Either audience proves the section is there and readable; OTHER is the one
     # most stages are dispatched with.
     agent_context_dir = resolve_agent_context_dir(workspace)
     contract = resolve_stage_report_contract(agent_context_dir, audience=ContractAudience.OTHER)
-    if contract.fallback:
+    if not contract.text.strip():
+        return DoctorFinding(
+            check=DoctorCheck.STAGE_REPORT_CONTRACT,
+            status=DoctorStatus.FAIL,
+            finding="The stage-report contract is empty, so agents are given no report format.",
+            remediation=(
+                f"Restore the '{STAGE_REPORT_SECTION_TITLE}' section of "
+                f"{settings.agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL}: every workspace's "
+                "agents are given that copy."
+            ),
+        )
+    if contract.ignored_copy is not None:
         # WARN, not FAIL: agents get a working contract, so parking every
-        # dispatch over a missing workspace copy would stop work for nothing.
+        # dispatch over a copy nobody reads would stop work for nothing.
         return DoctorFinding(
             check=DoctorCheck.STAGE_REPORT_CONTRACT,
             status=DoctorStatus.WARN,
             finding=(
-                f"This workspace's {WORKFLOW_ENFORCEMENT_DOC_REL} has no "
-                f"'{STAGE_REPORT_SECTION_TITLE}' section; agents get loregarden's "
-                f"copy from {contract.source}."
+                f"{contract.ignored_copy} has its own '{STAGE_REPORT_SECTION_TITLE}' section, "
+                f"which no agent is given: they get loregarden's, from {contract.source}."
             ),
             remediation=(
-                f"Add the '{STAGE_REPORT_SECTION_TITLE}' section to {WORKFLOW_ENFORCEMENT_DOC_REL} "
-                "under this workspace's agent_context to give it its own."
+                f"Delete the '{STAGE_REPORT_SECTION_TITLE}' section from {contract.ignored_copy}, "
+                "so nobody edits it expecting an effect."
             ),
         )
-    if contract.text.strip():
-        return _ok(
-            DoctorCheck.STAGE_REPORT_CONTRACT,
-            f"Stage-report contract is {len(contract.text)} characters.",
-        )
-    return DoctorFinding(
-        check=DoctorCheck.STAGE_REPORT_CONTRACT,
-        status=DoctorStatus.FAIL,
-        finding=("The stage-report contract is empty, so agents are given no report format."),
-        remediation=(
-            f"Check {WORKFLOW_ENFORCEMENT_DOC_REL} exists under this workspace's "
-            f"agent_context and still carries its '{STAGE_REPORT_SECTION_TITLE}' section."
-        ),
+    return _ok(
+        DoctorCheck.STAGE_REPORT_CONTRACT,
+        f"Stage-report contract is {len(contract.text)} characters, from {contract.source}.",
     )
 
 
@@ -414,7 +527,21 @@ def check_toolchain_installed(
     a tree that is working perfectly, and parking on it would stop every dispatch
     in this workspace. A human reading the finding knows which manifests matter;
     the preflight does not.
+
+    A tree loregarden provisioned (`worktree_environment`) answers first from its
+    own record, which names the command that failed and what it printed.
     """
+    provisioned = stamped_report(repo_root)
+    if provisioned is not None and not provisioned.ok:
+        return DoctorFinding(
+            check=DoctorCheck.TOOLCHAIN_INSTALLED,
+            status=DoctorStatus.FAIL,
+            finding=f"{repo_root}: {provisioned.describe_failure()}",
+            remediation=(
+                "Fix the cause and start the next stage, which installs again, or store "
+                "the commands this repository needs with loregarden_set_worktree_setup."
+            ),
+        )
     missing = [
         installed
         for manifest, installed in _TOOLCHAIN_REQUIREMENTS
@@ -477,7 +604,13 @@ def check_git_writable(session: Session, workspace: Workspace, repo_root: Path) 
 def check_gate_commands_resolve(
     session: Session, workspace: Workspace, repo_root: Path
 ) -> DoctorFinding:
-    """Every configured transition-gate command names something that resolves.
+    """Every command the orchestration profile configures can start.
+
+    Four profile fields are read: `gates.commands`, `gates.transition_script`,
+    `git.land_verify_commands` and `gates.criterion_test_commands`. The land
+    verifier does not run until a ticket is otherwise finished, so a missing
+    script there was found only after the whole pipeline had completed; this
+    moves that discovery to a doctor call.
 
     A path with a separator in it is resolved against `repo_root` — the tree the
     agent runs in, not the shared checkout, which is how three hooks reported a
@@ -485,9 +618,12 @@ def check_gate_commands_resolve(
     that is what a shell does with one; note this is the doctor process's PATH,
     which is not always the PATH the agent's shell will have.
 
-    Only the executable is resolved, not the arguments: the rest of the command
-    line is the gate's own business, and a check that tried to validate it would
-    be guessing at shell semantics it does not own.
+    An interpreter (`sh`, `bash`, `python3`, `node`) or `uv run` is resolved past
+    to the script it is given, since `sh missing.sh` starts fine and then exits
+    127. Arguments after the script, and the arguments of any other command, are
+    the command's own business and are not read. The full rules and the known
+    gaps (interpreter flags with a separate value, `env`/`cd &&` forms) are in
+    `services.doctor_gate_commands`.
 
     DELIBERATELY NOT IN `DISPATCH_PREFLIGHT_CHECKS`, for the reason that constant
     gives for excluding REPO_HAS_COMMIT: `gate_runner` already catches OSError at
@@ -503,38 +639,28 @@ def check_gate_commands_resolve(
     the executable resolved, and this check would have passed it. Catching that
     needs the gate to run, which a read-only preflight must not do.
     """
-    gates = resolve_orchestration_profile(workspace).gates
-    configured = [command for command in gates.commands if command.strip()]
-    if gates.transition_script.strip():
-        configured.append(gates.transition_script)
+    configured = configured_gate_commands(resolve_orchestration_profile(workspace))
     if not configured:
         return _ok(DoctorCheck.GATE_COMMANDS_RESOLVE, "No gate commands configured.")
 
-    unresolved: list[str] = []
-    for command in configured:
-        parts = shlex.split(command)
-        if not parts:
-            continue
-        executable = parts[0]
-        if "/" in executable:
-            if not (repo_root / executable).exists():
-                unresolved.append(executable)
-        elif shutil.which(executable, path=os.environ.get("PATH", "")) is None:
-            unresolved.append(executable)
-
+    unresolved = unresolved_gate_commands(configured, repo_root)
     if not unresolved:
         return _ok(
             DoctorCheck.GATE_COMMANDS_RESOLVE,
             f"All {len(configured)} gate command(s) resolve from {repo_root}.",
         )
+    fields = ", ".join(source.value for source in GateCommandSource)
     return DoctorFinding(
         check=DoctorCheck.GATE_COMMANDS_RESOLVE,
         status=DoctorStatus.FAIL,
-        finding=f"Gate command(s) do not resolve from {repo_root}: {', '.join(unresolved)}.",
+        finding=(
+            f"Gate command(s) do not resolve from {repo_root}: "
+            f"{'; '.join(command.describe() for command in unresolved)}."
+        ),
         remediation=(
-            "Point them at a path that exists in the tree the agent runs in, or install "
-            "the executable. A gate that cannot start reports a missing file that is "
-            "usually present somewhere else."
+            f"Point the named profile field ({fields}) at a path that exists in the tree "
+            "the agent runs in, or install the executable. A command that cannot start "
+            "reports a missing file that is usually present somewhere else."
         ),
     )
 
@@ -565,6 +691,9 @@ def check_studio_draft_drift(
                 f"{len(item.stages_changed)} stage(s) changed" if item.stages_changed else "",
                 (f"{item.draft_transition_count} vs {item.template_transition_count} transitions")
                 if item.draft_transition_count != item.template_transition_count
+                else "",
+                "workflow gate commands changed"
+                if item.draft_gate_commands != item.template_gate_commands
                 else "",
             )
             if part
@@ -728,9 +857,58 @@ def check_agent_detach_transport(
     )
 
 
+def check_threshold_audit(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
+    """Numbers an agent-facing document quotes that the code does not enforce.
+
+    DELIBERATELY NOT IN `DISPATCH_PREFLIGHT_CHECKS`, as `check_gate_commands_resolve`
+    is not, and for a sharper reason than that one: a preflight FAIL parks the
+    stage into the approval inbox (`park_for_environment` ->
+    `ApprovalCardStagePark`), so one prose number out of step with its constant
+    would halt every stage in every workspace behind a hand-cleared approval.
+    This check's whole subject is prose drift, which is worth reporting and
+    never worth stopping the control plane for. It earns its place on demand.
+
+    The corpus is loregarden's own `SOURCE_DOCS` plus the database bodies an
+    agent reads, so it is read from THIS checkout rather than from the workspace
+    under test: the registry's locators are paths in this tree. `repo_root` is
+    therefore IGNORED, and taken from `render.default_repo_root()` instead; the
+    argument stays in the signature because every entry in `CHECKS` has it.
+    Passing it through would scan another workspace's AGENTS.md against this
+    registry and name this checkout's corpus as unreadable there.
+
+    WHAT IT DOES NOT CATCH: a number in a document the table does not declare,
+    and a numeral inside a fenced block. Both are counted and published as
+    stated holes rather than left as a silence, because an exemption with no
+    number beside it reads as coverage.
+    """
+    del workspace, repo_root
+    try:
+        audit = run_audit(
+            default_repo_root(),
+            docs=SOURCE_DOCS,
+            thresholds=THRESHOLDS,
+            db_bodies=db_bodies(session),
+        )
+    except OSError as exc:
+        # A scan that died must never read as a clean audit: every count would
+        # be zero, which is exactly what a spotless tree looks like. `run_checks`
+        # would catch this too, but this check is also called directly.
+        return DoctorFinding(
+            check=DoctorCheck.THRESHOLD_AUDIT,
+            status=DoctorStatus.FAIL,
+            finding=f"The threshold scan could not run, so nothing was checked: {exc}",
+            remediation=(
+                "Fix the error above and re-run `loregarden_doctor`; until then no number in "
+                "any agent-facing document has been compared with the code."
+            ),
+        )
+    return audit_finding(audit)
+
+
 CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] = {
     DoctorCheck.GIT_CORE_BARE: check_git_core_bare,
     DoctorCheck.GIT_ENV_LEAK: check_git_env_leak,
+    DoctorCheck.GIT_SSH_KEEPALIVE: check_git_ssh_keepalive,
     DoctorCheck.REPO_HAS_COMMIT: check_repo_has_commit,
     DoctorCheck.DB_RESOLUTION: check_db_resolution,
     DoctorCheck.BACKEND_RELOAD_SENTINEL: check_backend_reload_sentinel,
@@ -753,6 +931,12 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
+    DoctorCheck.THRESHOLD_AUDIT: check_threshold_audit,
+    DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
+    DoctorCheck.PRIMARY_CHECKOUT_MIGRATIONS: check_primary_checkout_migrations,
+    DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
+    DoctorCheck.UNRUN_GATES: check_unrun_gates,
+    DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
 }
 
 
@@ -797,7 +981,7 @@ def park_for_environment(
     """Send a failed preflight to the approval inbox instead of blocking.
 
     A broken checkout is a fact about this machine, not about the ticket — see
-    `services.stage_parking`.
+    `services.stages.stage_parking`.
     """
     return park_stage(
         session,
@@ -838,6 +1022,17 @@ def run_checks(
 
     A check that raises becomes a FAIL naming the exception, and the rest still
     run. Reporting six results and one broken check beats reporting a traceback.
+
+    What it is reported *as* depends on whether the repository is there. Every
+    check but the first reads the workspace's tree, so on a workspace whose
+    repository does not exist yet they raise — and the old wording blamed each
+    of them. Measured on `tinkercg` before its repository existed, five of six
+    failures were a check raising `FileNotFoundError` and carrying "a bug in
+    the check itself, not in the workspace" (finding F-B on
+    lg-carry-product-817), which is false and is what an operator read five
+    times. A check that raises while `repo_root` is absent names the missing
+    repository; a check that raises with the repository there is still a bug in
+    the check.
     """
     selected = checks if checks is not None else tuple(CHECKS)
     findings: list[DoctorFinding] = []
@@ -845,12 +1040,26 @@ def run_checks(
         try:
             findings.append(CHECKS[check](session, workspace, repo_root))
         except Exception as exc:  # noqa: BLE001 - a broken check must not hide the others
-            findings.append(
-                DoctorFinding(
-                    check=check,
-                    status=DoctorStatus.FAIL,
-                    finding=f"Check raised {type(exc).__name__}: {exc}",
-                    remediation="This is a bug in the check itself, not in the workspace.",
-                )
-            )
+            findings.append(_raised(check, exc, workspace, repo_root))
     return findings
+
+
+def _raised(
+    check: DoctorCheck, exc: Exception, workspace: Workspace, repo_root: Path
+) -> DoctorFinding:
+    """A raising check as a finding, blaming the missing repository where that is the cause."""
+    if not repo_root.is_dir():
+        return DoctorFinding(
+            check=check,
+            status=DoctorStatus.FAIL,
+            finding=f"{check.value} could not run: workspace {workspace.slug}'s repository "
+            f"does not exist at {repo_root} ({type(exc).__name__}: {exc}).",
+            remediation="Create the repository at that path with "
+            "loregarden_bootstrap_workspace, or point the workspace at an existing checkout.",
+        )
+    return DoctorFinding(
+        check=check,
+        status=DoctorStatus.FAIL,
+        finding=f"Check raised {type(exc).__name__}: {exc}",
+        remediation="This is a bug in the check itself, not in the workspace.",
+    )

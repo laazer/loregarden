@@ -66,3 +66,161 @@ def test_no_auth_credential_reaches_the_agents_mcp_config(db_session: Session):
     assert "token" not in blob and "authorization" not in blob
     # keeps the fixture honest about which workspace this ran against
     assert db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+
+
+def test_a_rule_a_person_wrote_on_the_ticket_lifts_the_denial(db_session: Session):
+    """lg-carry-product-3293. The deny-list's own comment claims "nothing
+    legitimate breaks". Two tickets on the TinkerCG initiative falsified that —
+    lg-carry-product-2917 and lg-carry-product-898 both parked on a block whose
+    message named `start_orchestration` as the call a person had to make.
+
+    A rule a person wrote on the ticket naming that exact call is the decision
+    that this ticket is the exception; the denial no longer applies to it.
+    """
+    from loregarden.models.domain import Ticket
+    from loregarden.services.permission_allowlist import (
+        add_ticket_allow_rule,
+        ticket_allowlist_sanctions,
+    )
+
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+    assert workspace
+    ticket = Ticket(
+        external_id="lg-3293-sanctioned", title="sanctioned dispatch", workspace_id=workspace.id
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    tool = McpTool.START_ORCHESTRATION.value
+    call = {"ticket_id": "child-123", "driver": "builtin_autopilot"}
+
+    assert not ticket_allowlist_sanctions(
+        db_session, ticket_id=ticket.id, stage_key="", tool_name=tool, tool_input=call
+    )
+    assert add_ticket_allow_rule(db_session, ticket.id, tool, call)
+    assert ticket_allowlist_sanctions(
+        db_session, ticket_id=ticket.id, stage_key="", tool_name=tool, tool_input=call
+    )
+    # Only the call the rule names: a different child is still denied.
+    assert not ticket_allowlist_sanctions(
+        db_session,
+        ticket_id=ticket.id,
+        stage_key="",
+        tool_name=tool,
+        tool_input={"ticket_id": "other", "driver": "builtin_autopilot"},
+    )
+
+
+def test_a_workspace_wide_rule_does_not_lift_the_denial(db_session: Session):
+    """The other half of 3293. Lifting a pipeline-wide boundary for every ticket
+    in a workspace is not a decision anyone makes once, so workspace scope is
+    deliberately not consulted.
+    """
+    from loregarden.models.domain import Ticket
+    from loregarden.services.permission_allowlist import (
+        add_workspace_allow_rule,
+        ticket_allowlist_sanctions,
+    )
+
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+    assert workspace
+    ticket = Ticket(
+        external_id="lg-3293-workspace-only", title="workspace rule only", workspace_id=workspace.id
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    tool = McpTool.START_ORCHESTRATION.value
+    call = {"ticket_id": "child-456"}
+    add_workspace_allow_rule(db_session, workspace.id, tool, call)
+
+    assert not ticket_allowlist_sanctions(
+        db_session, ticket_id=ticket.id, stage_key="", tool_name=tool, tool_input=call
+    )
+
+
+def test_an_unsanctioned_orchestrated_call_is_still_refused():
+    """The guardrail the lift must not dissolve."""
+    import pytest
+    from loregarden.agents.executors.tool_auto_approve import reject_orchestrated_tool_denial
+
+    with pytest.raises(ValueError, match="not available to orchestrated"):
+        reject_orchestrated_tool_denial(McpTool.START_ORCHESTRATION.value, orchestrated=True)
+    reject_orchestrated_tool_denial(
+        McpTool.START_ORCHESTRATION.value, orchestrated=True, sanctioned=True
+    )
+
+
+def test_a_ticket_rule_naming_only_the_tool_sanctions_the_call_it_cannot_predict(
+    db_session: Session,
+):
+    """lg-carry-product-2917's shape. Its criteria have the run create a
+    disposable ticket and then dispatch it, so the `ticket_id` the sanctioned
+    call carries does not exist when the rule has to be written. An exact-argument
+    rule can never match it; a rule naming the tool alone covers the ticket.
+    """
+    from loregarden.models.domain import Ticket
+    from loregarden.services.permission_allowlist import (
+        add_ticket_allow_rule,
+        ticket_allowlist_sanctions,
+    )
+
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+    assert workspace
+    ticket = Ticket(
+        external_id="lg-3293-unpredictable", title="dispatch smoke", workspace_id=workspace.id
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    tool = McpTool.START_ORCHESTRATION.value
+
+    assert add_ticket_allow_rule(db_session, ticket.id, tool, {})
+    for unpredictable in ({"ticket_id": "created-at-runtime"}, {"ticket_id": "another", "x": 1}):
+        assert ticket_allowlist_sanctions(
+            db_session,
+            ticket_id=ticket.id,
+            stage_key="implement",
+            tool_name=tool,
+            tool_input=unpredictable,
+        ), unpredictable
+    # Still only the tool the rule names.
+    assert not ticket_allowlist_sanctions(
+        db_session,
+        ticket_id=ticket.id,
+        stage_key="implement",
+        tool_name=McpTool.BEGIN_EXTERNAL_STAGE.value,
+        tool_input={},
+    )
+
+
+def test_a_stage_scoped_rule_naming_only_the_tool_stays_on_its_stage(db_session: Session):
+    """The widening is still scoped: a rule written against one stage does not
+    sanction the same call from another."""
+    from loregarden.models.domain import Ticket
+    from loregarden.services.permission_allowlist import (
+        add_ticket_allow_rule,
+        ticket_allowlist_sanctions,
+    )
+
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+    assert workspace
+    ticket = Ticket(
+        external_id="lg-3293-stage-scoped", title="stage scoped", workspace_id=workspace.id
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    tool = McpTool.START_ORCHESTRATION.value
+    assert add_ticket_allow_rule(db_session, ticket.id, tool, {}, stage_key="implement")
+
+    assert ticket_allowlist_sanctions(
+        db_session,
+        ticket_id=ticket.id,
+        stage_key="implement",
+        tool_name=tool,
+        tool_input={"ticket_id": "runtime"},
+    )
+    assert not ticket_allowlist_sanctions(
+        db_session,
+        ticket_id=ticket.id,
+        stage_key="review",
+        tool_name=tool,
+        tool_input={"ticket_id": "runtime"},
+    )

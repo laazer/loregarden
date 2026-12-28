@@ -136,7 +136,7 @@ test("deletes each selected branch, removing worktrees, and closes when all succ
     entry({
       name: "feature/b",
       ahead: 0,
-      worktrees: [{ path: "/wt/b", label: "b", dirty: false, is_primary: false }],
+      worktrees: [{ path: "/wt/b", label: "b", dirty: false, is_primary: false, unresolved_reason: "", parked_at: "" }],
     }),
   ]);
 
@@ -733,7 +733,7 @@ test("a worktree the server keeps says why, from the server's own response", asy
       entry({
         name: "feature/b",
         ahead: 0,
-        worktrees: [{ path: "/wt/b", label: "b", dirty: false, is_primary: false }],
+        worktrees: [{ path: "/wt/b", label: "b", dirty: false, is_primary: false, unresolved_reason: "", parked_at: "" }],
       }),
     ]);
     await deleteSelected();

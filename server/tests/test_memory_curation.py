@@ -6,7 +6,7 @@ import pytest
 from loregarden.models.domain import LearningApplication, MemoryRelationType, RunStatus
 from loregarden.services import memory_curation as curation
 from loregarden.services.memory_curation import MergeConflictError, ProposalKind
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from sqlmodel import select
 from tests.factories import make_agent_run, make_workspace
 from tests.memory_helpers import frozen_clock
@@ -43,18 +43,23 @@ def test_proposals_find_each_kind_and_write_nothing(db_session, memory, tmp_path
     )
     with frozen_clock("2020-01-01T00:00:00+00:00"):
         cold = _node(memory, "Forgotten note", "zzz qqq")
-    before = graph.db_path.stat().st_mtime_ns
-
-    found = curation.proposals(db_session, memory, WS)
+    with graph.connection() as observer:
+        # data_version moves when another connection commits; a WAL checkpoint,
+        # which changes the file's bytes and mtime but no row, does not move it.
+        before = observer.execute("PRAGMA data_version").fetchone()[0]
+        found = curation.proposals(db_session, memory, WS)
+        after = observer.execute("PRAGMA data_version").fetchone()[0]
 
     kinds = _kinds(found)
     assert (ProposalKind.GENERIC_TITLE, (legacy,)) in kinds
-    assert (ProposalKind.NEAR_DUPLICATE, tuple(sorted((left, right)))) in kinds
+    assert [ids for kind, ids in kinds if kind is ProposalKind.NEAR_DUPLICATE] == [
+        tuple(sorted((left, right)))
+    ]
     assert (ProposalKind.CONTESTED, tuple(sorted((pro, con)))) in kinds
     assert (ProposalKind.COLD, (cold,)) in kinds
     generic = next(p for p in found if p.kind is ProposalKind.GENERIC_TITLE)
     assert generic.suggested_title == "Pin the retry budget"
-    assert graph.db_path.stat().st_mtime_ns == before
+    assert after == before
 
 
 def test_learnings_that_contradict_are_never_proposed_as_duplicates(db_session, memory):
@@ -137,8 +142,41 @@ def test_merge_keeps_every_claim_and_name_and_carries_the_evidence(db_session, m
     ).all()
     assert application.node_id == survivor
     # Withdrawn from recall; the survivor answers for both names.
-    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slug=WS)]
+    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slugs=[WS])]
     assert titles == ["Idempotent retries"]
+
+
+def test_merge_moves_edges_off_the_absorbed_node_and_drops_one_between_the_pair(db_session, memory):
+    """After a merge the absorbed node keeps only the supersedes edge; an edge
+    that joined the two would point the survivor at itself, so it goes."""
+    survivor = _node(memory, "Idempotent retries", "Retry only idempotent calls.")
+    absorbed = _node(memory, "Retry safety", "A retried POST double-charges.")
+    neighbour = _node(memory, "Payments")
+    for source, target in ((absorbed, neighbour), (survivor, absorbed)):
+        memory.create_relation(
+            source_id=source,
+            target_id=target,
+            relation_type=MemoryRelationType.PART_OF,
+            workspace_slug=WS,
+        )
+
+    result = curation.merge(
+        db_session,
+        memory,
+        survivor_id=survivor,
+        absorbed_id=absorbed,
+        workspace_slug=WS,
+        reason="same idea",
+        writer="op",
+    )
+
+    assert result["edges_moved"] == 1
+    left = memory.node_detail(node_id=absorbed, workspace_slug=WS)["relations"]
+    assert [(e["relation_type"], e["direction"], e["node_id"]) for e in left] == [
+        ("supersedes", "in", survivor)
+    ]
+    moved = memory.node_detail(node_id=survivor, workspace_slug=WS)["relations"]
+    assert survivor not in {e["node_id"] for e in moved}
 
 
 def test_merging_learnings_that_contradict_is_refused_and_changes_nothing(db_session, memory):
@@ -177,3 +215,21 @@ def test_merging_a_discredited_learning_is_refused(db_session, memory):
             reason="r",
             writer="op",
         )
+
+
+def test_near_duplicates_lead_with_the_closest_pair():
+    """Pairs are ranked by similarity, then id, whatever order the nodes came in."""
+    nodes = [
+        {"id": "n3", "title": "alpha bravo charlie echo", "body": ""},
+        {"id": "n1", "title": "alpha bravo charlie delta", "body": ""},
+        {"id": "n2", "title": "alpha bravo charlie delta", "body": ""},
+        {"id": "n4", "title": "kestrel falcon harrier osprey", "body": ""},
+    ]
+
+    found = curation._duplicates(nodes, [])
+
+    assert [(p.node_ids, p.similarity) for p in found] == [
+        (["n1", "n2"], 1.0),
+        (["n3", "n1"], 0.6),
+        (["n3", "n2"], 0.6),
+    ]

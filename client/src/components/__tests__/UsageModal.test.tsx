@@ -200,3 +200,100 @@ describe("the usage report's keyboard path", () => {
     expect(onClose).toHaveBeenCalled();
   });
 });
+
+/**
+ * lg-code-knowledge-1335, criterion 12. `share_percent` becomes
+ * `number | null`, and `UsageModal.tsx:122` calls `item.share_percent
+ * .toFixed(0)` — which throws on null. This arm is a crash, not a cosmetic
+ * choice, which is why it has its own block rather than one assertion.
+ */
+describe("a share nobody could measure", () => {
+  const UNMEASURED: UsageSnapshot = {
+    providers: [
+      provider({
+        provider: "claude",
+        plan: "Max 20x",
+        breakdown: [
+          { name: "claude-opus-5", amount: 0, unit: "tokens", share_percent: null },
+          { name: "claude-sonnet-5", amount: 12, unit: "tokens", share_percent: 100 },
+        ],
+      }),
+    ],
+    near_limit: false,
+    warnings: [],
+    fetched_at: "2026-11-24T13:00:00Z",
+  };
+
+  function renderUnmeasured() {
+    render(
+      <UsageModal
+        open
+        snapshot={UNMEASURED}
+        isLoading={false}
+        error={null}
+        onClose={() => {}}
+        onRefresh={() => {}}
+      />,
+    );
+    return screen.getByRole("dialog", { name: /usage/i });
+  }
+
+  it("renders at all", () => {
+    // The assertion that matters most and reads as the least: today this
+    // render throws `TypeError: Cannot read properties of null (reading
+    // 'toFixed')` and takes the whole modal with it.
+    const dialog = renderUnmeasured();
+
+    expect(within(dialog).getByText("claude-opus-5")).toBeInTheDocument();
+    expect(within(dialog).getByText("claude-sonnet-5")).toBeInTheDocument();
+  });
+
+  it("shows the same muted em-dash with its reason in place of '{n}% share'", () => {
+    const dialog = renderUnmeasured();
+
+    const dash = within(dialog).getByText("—");
+    expect(dash).toHaveClass("studio-index-muted");
+    expect(dash).toHaveAccessibleName(/share/i);
+    expect(within(dialog).queryByText("0% share")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("N/A")).not.toBeInTheDocument();
+  });
+
+  it("omits the meter fill rather than drawing it at the 4% floor", () => {
+    const dialog = renderUnmeasured();
+
+    // `Math.max(4, null)` is 4, so the old expression draws a visible sliver
+    // for a share that does not exist — and `Math.max` on null does not even
+    // throw, so this is the half of the bug that survives a crash fix.
+    const rows = within(dialog).getAllByText(/claude-/).map((n) => n.closest(".usage-breakdown-row")!);
+    expect(rows[0].querySelector(".usage-meter-fill")).toBeNull();
+    expect(rows[1].querySelector(".usage-meter-fill")).not.toBeNull();
+  });
+
+  it("still prints a measured share, including a measured zero", () => {
+    render(
+      <UsageModal
+        open
+        snapshot={{
+          ...UNMEASURED,
+          providers: [
+            provider({
+              provider: "claude",
+              breakdown: [{ name: "claude-haiku", amount: 1, unit: "tokens", share_percent: 0 }],
+            }),
+          ],
+        }}
+        isLoading={false}
+        error={null}
+        onClose={() => {}}
+        onRefresh={() => {}}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: /usage/i });
+
+    // A share that rounds to zero is a measurement. Collapsing it into the
+    // dash would erase a real number — the same mistake as coercing the null
+    // to 0, in the other direction.
+    expect(within(dialog).getByText("0% share")).toBeInTheDocument();
+    expect(within(dialog).queryByText("—")).not.toBeInTheDocument();
+  });
+});

@@ -10,11 +10,16 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StageFanoutReview } from "../StageFanoutReview";
+import { api } from "../../api/client";
 import { stageFanoutApi, type FanoutGroup } from "../../lib/stageFanoutApi";
+import { useToastStore } from "../../state/toastStore";
 
 jest.mock("../../lib/stageFanoutApi", () => ({
   stageFanoutApi: { promote: jest.fn(), decline: jest.fn(), fileDiff: jest.fn() },
 }));
+jest.mock("../../api/client", () => ({ api: { cancelRun: jest.fn() } }));
+
+const mockCancelRun = api.cancelRun as jest.MockedFunction<typeof api.cancelRun>;
 
 const mockPromote = stageFanoutApi.promote as jest.MockedFunction<typeof stageFanoutApi.promote>;
 const mockDecline = stageFanoutApi.decline as jest.MockedFunction<typeof stageFanoutApi.decline>;
@@ -56,6 +61,7 @@ function group(overrides: Partial<FanoutGroup> = {}): FanoutGroup {
         files_changed: 1,
         additions: 2,
         deletions: 1,
+        summary: "",
       },
       {
         attempt_id: "attempt-1",
@@ -67,6 +73,7 @@ function group(overrides: Partial<FanoutGroup> = {}): FanoutGroup {
         files_changed: 2,
         additions: 13,
         deletions: 2,
+        summary: "",
       },
     ],
     ...overrides,
@@ -75,6 +82,7 @@ function group(overrides: Partial<FanoutGroup> = {}): FanoutGroup {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  useToastStore.setState({ toasts: [] });
 });
 
 test("every attempt is on screen with its own totals", () => {
@@ -85,6 +93,35 @@ test("every attempt is on screen with its own totals", () => {
   expect(second).toHaveTextContent("2 file(s)");
   expect(second).toHaveTextContent("+13");
   expect(second).toHaveTextContent("−2");
+});
+
+test("an attempt that changed no file still shows what it reported", () => {
+  const empty = { files: [], files_changed: 0, additions: 0, deletions: 0 };
+  render(
+    <StageFanoutReview
+      group={group({
+        stage_key: "plan",
+        diffs: [
+          { attempt_id: "attempt-0", branch: "b0", ...empty, summary: "Plan A: split the parser." },
+          { attempt_id: "attempt-1", branch: "b1", ...empty, summary: "Plan B: keep one module." },
+        ],
+      })}
+      onSettled={() => {}}
+    />,
+  );
+
+  expect(screen.getByTestId("summary-0")).toHaveTextContent("Plan A: split the parser.");
+  expect(screen.getByTestId("summary-1")).toHaveTextContent("Plan B: keep one module.");
+  expect(screen.getByRole("group", { name: "What Attempt 1 reported" })).toHaveAttribute(
+    "tabindex",
+    "0",
+  );
+});
+
+test("an attempt with no summary shows no empty summary box", () => {
+  render(<StageFanoutReview group={group()} onSettled={() => {}} />);
+
+  expect(screen.queryByTestId("summary-0")).not.toBeInTheDocument();
 });
 
 test("a patch is fetched only when its file is opened", async () => {
@@ -174,7 +211,53 @@ test("an error from the settle call is shown, not swallowed", async () => {
   render(<StageFanoutReview group={group()} onSettled={() => {}} />);
   fireEvent.click(screen.getAllByRole("button", { name: "Promote this one" })[0]);
 
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("merge conflict in a.py"));
+  await waitFor(() =>
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ tone: "error", message: "merge conflict in a.py" }),
+    ]),
+  );
+  expect(screen.getAllByRole("button", { name: "Promote this one" })[0]).toBeEnabled();
+});
+
+test("a running attempt can be stopped, once, by its run", async () => {
+  let finish: (value: Awaited<ReturnType<typeof api.cancelRun>>) => void = () => {};
+  mockCancelRun.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const running = group({ attempts: [attempt(0), attempt(1, { status: "running" })] });
+
+  render(<StageFanoutReview group={running} onSettled={() => {}} />);
+  expect(screen.queryByRole("button", { name: "Stop Attempt 1" })).not.toBeInTheDocument();
+  const stop = screen.getByRole("button", { name: "Stop Attempt 2" });
+  await userEvent.click(stop);
+  await userEvent.click(stop);
+
+  expect(mockCancelRun).toHaveBeenCalledTimes(1);
+  expect(mockCancelRun).toHaveBeenCalledWith("run-1");
+  expect(stop).toBeDisabled();
+  finish({ id: "run-1", status: "running", cancel_requested_at: "now", refusal: "" });
+  await waitFor(() =>
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ tone: "info", title: "Stopping Attempt 2" }),
+    ]),
+  );
+});
+
+test("a refused stop says why", async () => {
+  mockCancelRun.mockResolvedValue({
+    id: "run-1",
+    status: "succeeded",
+    cancel_requested_at: null,
+    refusal: "run already finished",
+  });
+  const running = group({ attempts: [attempt(0), attempt(1, { status: "queued" })] });
+
+  render(<StageFanoutReview group={running} onSettled={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Stop Attempt 2" }));
+
+  await waitFor(() =>
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ tone: "warning", message: "run already finished" }),
+    ]),
+  );
 });
 
 /**

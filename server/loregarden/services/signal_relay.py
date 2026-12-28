@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import signal
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,13 @@ class Terminated(BaseException):
     def __init__(self, signum: int) -> None:
         super().__init__(signum)
         self.signum = signum
+
+
+#: What `SignalRelay.run` returns for a command stopped at its timeout: the
+#: status coreutils' `timeout` uses, so a hook reads it the way it reads that.
+EXIT_TIMED_OUT = 124
+#: How long a timed-out command has between SIGTERM and SIGKILL.
+TIMEOUT_GRACE_SECONDS = 10.0
 
 
 class SignalRelay:
@@ -44,6 +51,12 @@ class SignalRelay:
     def __init__(self) -> None:
         self._child: subprocess.Popen | None = None
         self._previous: dict[int, Any] = {}
+        #: The last signal this process forwarded to the command, if any. A
+        #: command that then dies of it was stopped by whoever sent it here,
+        #: not by the host running out of room.
+        self.forwarded: int | None = None
+        #: Whether `run` stopped the command for outliving its timeout.
+        self.timed_out = False
 
     def __enter__(self) -> SignalRelay:
         for sig in (*self._FORWARDED, signal.SIGINT):
@@ -59,10 +72,80 @@ class SignalRelay:
     def _on_signal(self, number: int, _frame: object) -> None:
         if self._child is None:
             raise Terminated(number)
+        self.forwarded = number
         self._child.send_signal(number)
 
-    def run(self, command: Sequence[str], env: Mapping[str, str], cwd: Path | None) -> int:
+    def run(
+        self,
+        command: Sequence[str],
+        env: Mapping[str, str],
+        cwd: Path | None,
+        *,
+        timeout: float | None = None,
+    ) -> int:
+        """The command's status (128+N for signal N).
+
+        `timeout` bounds how long it runs, not how long anything waited before
+        it: past it the command gets SIGTERM, then SIGKILL after
+        `TIMEOUT_GRACE_SECONDS`, and the status is `EXIT_TIMED_OUT`. Recorded as
+        forwarded, since it was this process that stopped it.
+        """
+        child = self._start(command, env, cwd)
+        try:
+            code = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.timed_out = True
+            self.forwarded = signal.SIGTERM
+            _stop(child)
+            return EXIT_TIMED_OUT
+        return _status(code)
+
+    def run_until(
+        self,
+        command: Sequence[str],
+        env: Mapping[str, str],
+        cwd: Path | None,
+        *,
+        restart_when: Callable[[], bool],
+        poll_seconds: float = 1.0,
+    ) -> int | None:
+        """Like `run` with no timeout, but stops the command and returns None
+        when `restart_when()` turns true, so the caller can start it again.
+
+        A signal already forwarded to the command wins over a restart: the
+        command is on its way out at someone's request, and its status is
+        returned when it exits.
+        """
+        child = self._start(command, env, cwd)
+        while True:
+            try:
+                return _status(child.wait(timeout=poll_seconds))
+            except subprocess.TimeoutExpired:
+                if self.forwarded is None and restart_when():
+                    _stop(child)
+                    # Until the next start, a signal raises `Terminated` rather
+                    # than being sent to a process that has already exited.
+                    self._child = None
+                    return None
+
+    def _start(
+        self, command: Sequence[str], env: Mapping[str, str], cwd: Path | None
+    ) -> subprocess.Popen:
         signal.signal(signal.SIGINT, lambda _number, _frame: None)
         self._child = subprocess.Popen(list(command), env=dict(env), cwd=cwd)  # noqa: S603 — the caller's command
-        code = self._child.wait()
-        return 128 - code if code < 0 else code
+        return self._child
+
+
+def _status(code: int) -> int:
+    """A command's status as a shell reports it: 128+N for signal N."""
+    return 128 - code if code < 0 else code
+
+
+def _stop(child: subprocess.Popen) -> None:
+    """SIGTERM, then SIGKILL after `TIMEOUT_GRACE_SECONDS`; returns once it has exited."""
+    child.terminate()
+    try:
+        child.wait(timeout=TIMEOUT_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()

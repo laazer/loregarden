@@ -35,6 +35,10 @@ from typing import Any
 
 from loregarden.models.domain import LearningApplication, MemoryRelationType, utcnow
 from loregarden.services import term_overlap
+from loregarden.services.memory_errors import (
+    MemoryNodeNotFoundError,
+    MemoryWriteNotAppliedError,
+)
 from loregarden.services.memory_export import export_node_to_vault
 from loregarden.services.memory_history import ChangeAttribution, NodeContent, record_superseded
 from loregarden.services.memory_links import (
@@ -42,14 +46,8 @@ from loregarden.services.memory_links import (
     is_generic_title,
     learning_title,
 )
-from loregarden.services.memory_store import (
-    RECALL_CANDIDATE_CAP,
-    AgentMemoryService,
-    MemoryGraphStore,
-    MemoryNodeNotFoundError,
-    MemoryWriteNotAppliedError,
-    clean_aliases,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import RECALL_CANDIDATE_CAP, MemoryGraphStore, clean_aliases
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

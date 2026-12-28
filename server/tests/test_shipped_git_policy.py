@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.git_automation_config import enabled_steps, resolve_git_automation
+from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
 from loregarden.services.publish_tree import tree_chain
 
 
@@ -72,9 +72,32 @@ def test_blobert_publishes_its_trees_and_opens_but_never_auto_merges_their_prs()
     assert config.tree_auto_merge is False and config.auto_merge is False
 
 
-@pytest.mark.parametrize("slug", ["lore-eden", "loremaker", "a-workspace-with-no-profile"])
+def test_loremaker_publishes_its_trees_with_a_pr_that_waits_for_a_person():
+    """Asked for on 2026-12-03, after two loremaker trees held 17 and 37 commits that
+    existed only locally. Its `master` cannot require checks, so nothing auto-merges."""
+    config = resolve_git_automation(_workspace("loremaker"))
+
+    assert enabled_steps(config) == ["commit", "push"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
+    assert config.auto_merge is False
+    assert config.worktree is True
+
+
+def test_lore_eden_publishes_its_trees_with_a_pr_that_merges_on_green():
+    """Asked for on 2026-12-02, after integration/lor-shared-groundwork-52 held 63
+    commits that existed only locally while its milestone read done. A tree's PR
+    merges on green: lore-eden's `main` requires checks. Chat turns never auto-merge."""
+    config = resolve_git_automation(_workspace("lore-eden"))
+
+    assert enabled_steps(config) == ["commit", "push"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
+    assert config.auto_merge is False
+
+
+@pytest.mark.parametrize("slug", ["a-workspace-with-no-profile"])
 def test_every_other_workspace_still_publishes_nothing(slug: str):
-    """The change was scoped to loregarden and blobert, and stays that way until asked.
+    """The change was scoped to loregarden, blobert, lore-eden and loremaker's commit,
+    and stays that way until asked.
 
     A workspace falling through to `default.yaml` writes into another repository
     on this machine. Turning commit on there is a separate decision, and this is
@@ -150,7 +173,7 @@ def test_a_chat_turns_work_is_committed_and_pushed_under_the_shipped_policy(tmp_
                 args, 0, stdout="https://github.com/o/r/pull/1\n" if opened else "", stderr=""
             )
 
-        with mock.patch("loregarden.services.git_automation._gh", side_effect=fake_gh):
+        with mock.patch("loregarden.services.git.git_automation._gh", side_effect=fake_gh):
             outcome = publish_chat_turn(session, run.id, chat, workspace)
 
     assert outcome is not None
@@ -216,7 +239,7 @@ def test_the_summary_for_a_commit_only_policy_does_not_claim_a_push():
     from pathlib import Path
 
     from loregarden.services.chat_publish import TurnPublishOutcome
-    from loregarden.services.git_automation import AutomationResult, StepResult
+    from loregarden.services.git.git_automation import AutomationResult, StepResult
 
     summary = TurnPublishOutcome(
         repo_root=Path("/tmp/tree"),

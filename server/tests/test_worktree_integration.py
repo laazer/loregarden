@@ -12,8 +12,8 @@ import textwrap
 import pytest
 from loregarden.models.domain import AgentRun, GitBoundary, RunStatus, Workspace
 from loregarden.services.artifact_service import capture_git_diff
-from loregarden.services.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
-from loregarden.services.git_commit_push_service import commit_paths
+from loregarden.services.gates.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
+from loregarden.services.git.git_commit_push_service import commit_paths
 from loregarden.services.handoff_store import (
     HANDOFF_FILENAME,
     HANDOFF_SCRATCH_SUBDIR,
@@ -22,7 +22,7 @@ from loregarden.services.handoff_store import (
 )
 from loregarden.services.handoff_writer import write_handoff
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from sqlmodel import Session
 from tests.worktree_helpers import make_repo, make_ticket
 

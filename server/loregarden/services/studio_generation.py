@@ -15,7 +15,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.cli_agent_runner import CliAgentProfile, run_cli_agent_turn, stub_response
-from loregarden.services.ticket_studio_service import extract_json_block
+from loregarden.services.json_reply import extract_json_block
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,6 @@ AGENT_GENERATE_JSON_SCHEMA = """```json
   "slug": "localization-reviewer",
   "description": "One line — when the orchestrator should reach for this agent",
   "role_body": "Detailed role instructions, constraints, and output expectations",
-  "adapter": "claude",
   "default_skill": "plan",
   "mcp_tools": ["loregarden_get_ticket", "loregarden_attach_artifact"]
 }
@@ -150,7 +149,6 @@ def build_agent_generate_prompt(
             "",
             "## Task",
             "Draft a custom agent definition from the operator description.",
-            "Choose adapter from: claude, cursor, lmstudio, local.",
             "Pick MCP tools appropriate to the role; prefer loregarden_get_ticket for stage agents.",
             "Write concrete role_body instructions with constraints and expected outputs.",
             "Do not include the Loregarden MCP/memory preamble — the studio adds that automatically.",
@@ -204,19 +202,28 @@ def invoke_studio_generate_model(session: Session, prompt: str) -> str:
     )
 
 
-def parse_agent_generate_payload(
-    text: str, *, skills: list[str] | None = None
-) -> StudioGeneratedAgent | None:
+def _named_payload(text: str) -> tuple[dict, str, str] | None:
+    """The reply's JSON block with its name and slug, or None when it names nothing.
+
+    Every generated thing is refused without a name; the slug falls back to one
+    made from the name.
+    """
     payload = extract_json_block(text)
     if not payload:
         return None
     name = str(payload.get("name") or "").strip()
     if not name:
         return None
-    slug = slugify(str(payload.get("slug") or name))
-    adapter = str(payload.get("adapter") or "claude").strip().lower()
-    if adapter not in {"claude", "cursor", "lmstudio", "local"}:
-        adapter = "claude"
+    return payload, name, slugify(str(payload.get("slug") or name))
+
+
+def parse_agent_generate_payload(
+    text: str, *, skills: list[str] | None = None
+) -> StudioGeneratedAgent | None:
+    named = _named_payload(text)
+    if named is None:
+        return None
+    payload, name, slug = named
     tools_raw = payload.get("mcp_tools") or []
     mcp_tools = [str(item).strip() for item in tools_raw if str(item).strip()]
     known_tools = set(tool_names())
@@ -231,7 +238,6 @@ def parse_agent_generate_payload(
         slug=slug,
         description=str(payload.get("description") or "").strip(),
         role_body=str(payload.get("role_body") or "").strip(),
-        adapter=adapter,
         default_skill=default_skill,
         mcp_tools=mcp_tools,
     )
@@ -331,13 +337,10 @@ def parse_workflow_generate_payload(
     agent_ids: list[str],
     skills: list[str],
 ) -> StudioGeneratedWorkflow | None:
-    payload = extract_json_block(text)
-    if not payload:
+    named = _named_payload(text)
+    if named is None:
         return None
-    name = str(payload.get("name") or "").strip()
-    if not name:
-        return None
-    slug = slugify(str(payload.get("slug") or name))
+    payload, name, slug = named
     agent_id_set = set(agent_ids)
     skill_set = set(skills)
     stages: list[StudioWorkflowStage] = []

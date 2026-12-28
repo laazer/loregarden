@@ -19,7 +19,7 @@ import threading
 from loregarden.models.domain import Artifact, RunLogLine, RunStatus, Ticket
 from loregarden.services.artifact_service import load_run_log
 from loregarden.services.log_storage import LOG_STORAGE_ROWS, read_log_lines
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.seed import seed_database
 from sqlalchemy import event
 from sqlmodel import Session, select

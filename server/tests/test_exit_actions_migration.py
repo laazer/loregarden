@@ -16,6 +16,7 @@ from loregarden.db.migrations_exit_actions import (
     m_runtime_exit_actions,
 )
 from loregarden.models.domain import WorkflowStageDef
+from loregarden.services.workflow_state import initial_stages_json
 from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -262,3 +263,62 @@ def test_reapplying_0138_to_migrated_stages_changes_nothing(fully_migrated_engin
         m_runtime_exit_actions(conn)
 
     assert _raw_rows(engine) == before
+
+
+#: A stage definition that *does* carry exit actions, so the emitter below is
+#: asked the question that can actually go wrong. Given only field-less stages,
+#: a writer that copied definition fields through would emit nothing to notice.
+GATED_STAGE_DEF = {
+    "key": "gate",
+    "name": "Quality Gate",
+    "order": 2,
+    "agent_id": "gatekeeper",
+    "exit_actions_enabled": True,
+    "exit_actions": [
+        {
+            "key": "legacy-stage-sign-off",
+            "label": "Approve Quality Gate completion",
+            "requirement": {
+                "kind": "operator_judgment",
+                "decision_prompt": "Approve completion of stage 'Quality Gate'.",
+            },
+        }
+    ],
+}
+
+
+def test_initial_stages_json_emits_only_key_and_status():
+    """An instance's `stages_json` is a per-instance status map, not a stage list.
+
+    0138 rewrote `workflow_instances.stages_json` as though it held stage
+    *definitions*, leaving the exit-action pair on every row that existed when
+    it ran. Nothing reads those keys back — `parse_stage_map` and
+    `parse_stage_notes` want `key`, `status` and `note` — so the thousands of
+    instance rows that lack them are correctly shaped rather than unmigrated.
+    That conclusion only holds while the writer keeps emitting this shape.
+    """
+    stages = [
+        WorkflowStageDef.model_validate(GATED_STAGE_DEF),
+        WorkflowStageDef.model_validate({"key": "implement", "name": "Implement", "order": 1}),
+    ]
+
+    emitted = json.loads(initial_stages_json(stages))
+
+    assert [entry["key"] for entry in emitted] == ["implement", "gate"]
+    for entry in emitted:
+        # The exact key set, not `"exit_actions" not in entry`: it also kills a
+        # writer that reintroduced the retired `gate_required`, which
+        # `parse_stage_map` would ignore and `WorkflowStageDef` would refuse.
+        assert set(entry) == {"key", "status"}, entry
+        # The literal every live row carries, not StageStatus.PENDING.value —
+        # against the enum this would pass even if the stored spelling changed.
+        assert entry["status"] == "pending"
+
+
+def test_initial_stages_json_on_no_stages_emits_a_parseable_empty_list():
+    """Empty in, empty JSON array out — not `""`, `"{}"` or None.
+
+    `parse_stage_map` falls back to `"[]"` only on a falsy value, so a `"{}"`
+    here would reach `json.loads` and crash on iteration instead.
+    """
+    assert json.loads(initial_stages_json([])) == []

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CHAT_PRIMITIVES_VERSION = 1
 
@@ -25,22 +25,35 @@ class ThinkingPart(BaseModel):
     collapsed: bool = True
 
 
-class TicketPart(BaseModel):
+class TicketRefPart(BaseModel):
+    """A card about exactly one ticket, named by ``ticket_id``; the resolver canonicalizes it."""
+
+    ticket_id: str
+    title: str | None = None
+
+
+class TicketPart(TicketRefPart):
     primitive: Literal["ticket"] = "ticket"
-    ticket_id: str
-    title: str | None = None
 
 
-class TicketWorkflowPart(BaseModel):
+class TicketWorkflowPart(TicketRefPart):
     primitive: Literal["ticket_workflow"] = "ticket_workflow"
-    ticket_id: str
-    title: str | None = None
 
 
-class ParentTicketPart(BaseModel):
+class TicketCriteriaPart(TicketRefPart):
+    """A ticket's acceptance criteria, with how each was answered for (the page's Criteria card)."""
+
+    primitive: Literal["ticket_criteria"] = "ticket_criteria"
+
+
+class TicketDonePart(TicketRefPart):
+    """Whether a ticket is finished: on main, every criterion answered for (`ticket_done_check`)."""
+
+    primitive: Literal["ticket_done"] = "ticket_done"
+
+
+class ParentTicketPart(TicketRefPart):
     primitive: Literal["parent_ticket"] = "parent_ticket"
-    ticket_id: str
-    title: str | None = None
 
 
 class _TicketSetPart(BaseModel):
@@ -121,8 +134,9 @@ class OperatorQuestionPart(BaseModel):
     """An agent's question to the operator, with the answer they gave in chat staged.
 
     The card is the inbox card itself: the operator presses Confirm or Override,
-    and only that press records the answer. Resolving an approval stays a
-    person's act, so a model emitting this card answers nothing.
+    and only that press records the answer, so a model emitting this card
+    answers nothing. An agent the operator told what to answer relays it
+    instead (`services.operator_relay`); this card is for when that is unclear.
     """
 
     primitive: Literal["operator_question"] = "operator_question"
@@ -166,7 +180,7 @@ class CalendarEventItem(BaseModel):
     title: str
     starts_at: str
     ends_at: str | None = None
-    kind: Literal["cron", "scheduled", "one_time", "plan", "run"] = "one_time"
+    kind: Literal["cron", "scheduled", "one_time", "plan", "run", "wake"] = "one_time"
     ticket_id: str | None = None
     description: str | None = None
 
@@ -222,10 +236,45 @@ class CommitPart(BaseModel):
     title: str | None = None
 
 
+#: A choice card offers this many options, or none. One option is not a choice,
+#: and past four the operator is reading a list, not picking from one.
+QA_MIN_OPTIONS = 2
+QA_MAX_OPTIONS = 4
+
+
+class QAOption(BaseModel):
+    """One answer the operator can pick with a click instead of typing it."""
+
+    label: str = Field(min_length=1, max_length=80)
+    description: str = ""
+
+
 class QAItem(BaseModel):
+    """One question. With `options` it is a choice the operator clicks; without, free text.
+
+    `allow_other` adds a free-text answer beside the options, for when none fits.
+    It means nothing without options, where the whole answer is free text already.
+    """
+
     id: str
     question: str
     answer: str = ""
+    options: list[QAOption] = Field(default_factory=list, max_length=QA_MAX_OPTIONS)
+    allow_other: bool = False
+
+    @model_validator(mode="after")
+    def _options_are_a_choice(self) -> QAItem:
+        if len(self.options) == 1:
+            raise ValueError(
+                f"a choice needs {QA_MIN_OPTIONS}-{QA_MAX_OPTIONS} options, got 1; "
+                "ask it as a free-text question instead"
+            )
+        labels = [option.label.strip() for option in self.options]
+        if any(not label for label in labels):
+            raise ValueError("an option label cannot be blank")
+        if len(set(labels)) != len(labels):
+            raise ValueError("option labels must be distinct")
+        return self
 
 
 class QAPart(BaseModel):
@@ -284,6 +333,44 @@ class GiphyPart(BaseModel):
     alt: str = "Animated GIF"
     title: str | None = None
     caption: str | None = None
+
+
+#: A stored review capture's file name — `review_kit._CAPTURE_ID`.
+_CAPTURE_ID_PATTERN = r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$"
+#: The ticket UUID the captures are filed under — `review_kit._TICKET_ID`.
+_CAPTURE_TICKET_PATTERN = r"^[0-9a-fA-F-]{8,64}$"
+
+
+class ReviewShot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capture_id: str = Field(pattern=_CAPTURE_ID_PATTERN)
+    caption: str = ""
+
+
+class ReviewShotsPart(BaseModel):
+    """Stored screenshots, shown to the operator in chat.
+
+    Names stored captures, never a path or URL, filed under exactly one owner:
+    a ticket (a stage attached them as evidence, ``loregarden_attach_evidence``)
+    or a chat session (a chat turn stored them, ``loregarden_attach_chat_image``).
+    Both copy the file in; a file the agent only reads with its own tools
+    reaches nobody else.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    primitive: Literal["review_shots"] = "review_shots"
+    ticket_id: str | None = Field(default=None, pattern=_CAPTURE_TICKET_PATTERN)
+    chat_session_id: str | None = Field(default=None, pattern=_CAPTURE_TICKET_PATTERN)
+    shots: list[ReviewShot] = Field(min_length=1, max_length=12)
+    title: str | None = None
+
+    @model_validator(mode="after")
+    def _one_owner(self) -> ReviewShotsPart:
+        if (self.ticket_id is None) == (self.chat_session_id is None):
+            raise ValueError("review_shots names exactly one of ticket_id or chat_session_id")
+        return self
 
 
 class ResearchCandidatesPart(BaseModel):
@@ -350,11 +437,25 @@ class PrCyclePart(BaseModel):
     title: str | None = None
 
 
+class TicketPlanPart(BaseModel):
+    """A ticket tree Baxter proposed, read from the plan by id for the operator to review.
+
+    Carries only the id: the card reads the draft as stored, the operator's edits
+    included, and creating it is the card's Create button.
+    """
+
+    primitive: Literal["ticket_plan"] = "ticket_plan"
+    plan_id: str = Field(min_length=1)
+    title: str | None = None
+
+
 ChatPart = Annotated[
     TextPart
     | ThinkingPart
     | TicketPart
     | TicketWorkflowPart
+    | TicketCriteriaPart
+    | TicketDonePart
     | ParentTicketPart
     | TicketListPart
     | StatusColumnPart
@@ -375,11 +476,13 @@ ChatPart = Annotated[
     | QAPart
     | BtwPart
     | GiphyPart
+    | ReviewShotsPart
     | ResearchCandidatesPart
     | ResearchClaimPart
     | ResearchProjectPart
     | ResearchDiffPart
-    | PrCyclePart,
+    | PrCyclePart
+    | TicketPlanPart,
     Field(discriminator="primitive"),
 ]
 
@@ -389,6 +492,8 @@ KNOWN_PRIMITIVES = frozenset(
         "thinking",
         "ticket",
         "ticket_workflow",
+        "ticket_criteria",
+        "ticket_done",
         "parent_ticket",
         "ticket_list",
         "status_column",
@@ -409,10 +514,12 @@ KNOWN_PRIMITIVES = frozenset(
         "qa",
         "btw",
         "giphy",
+        "review_shots",
         "research_candidates",
         "research_claim",
         "research_project",
         "research_diff",
         "pr_cycle",
+        "ticket_plan",
     }
 )

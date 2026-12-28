@@ -1,24 +1,30 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { reviewApi } from "../api/reviewApi";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
+import { navigateToReview } from "../lib/useAppNavigation";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
 import { PendingApprovalsSection } from "./PendingApprovalsSection";
-import { ChatArtifactsList } from "./chat/ChatArtifactsList";
+import { ChatArtifactsPanel } from "./chat/ChatArtifactsPanel";
+import { chatArtifactItems } from "./chat/chatVisuals";
 import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { showsChatWalker } from "../lib/chatSession";
+import { isTurnInFlight, sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
 import { showChatMessage } from "../lib/chatJump";
 import { quickPrompts as promptsFor } from "../lib/dockChatPrompts";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
-import { ChatWaitStatus } from "./chat/ChatWaitStatus";
+import { ChatWaitCard } from "./chat/ChatWaitCard";
 import { StudioChatMessages } from "./studio/StudioChat";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import "./CopilotDock.css";
@@ -35,6 +41,7 @@ export function CopilotDock() {
   const open = useUiStore((s) => s.copilotOpen);
   const height = useUiStore((s) => s.copilotHeight);
   const edge = useLayoutDockEdge();
+  const setCopilotOpen = useUiStore((s) => s.setCopilotOpen);
   const setDockPanelsVisible = useUiStore((s) => s.setDockPanelsVisible);
   const {
     session,
@@ -89,11 +96,30 @@ export function CopilotDock() {
   const setTab = (next: DockTab) => setTabFor({ conversation, tab: next });
   const chatRef = useRef<HTMLDivElement>(null);
   const messages = session?.messages;
-  const artifacts = useMemo(() => primitiveHistory(messages ?? []), [messages]);
+  const archiveScope = archive?.scope ?? "";
+  const archiveSessionId = archive?.sessionId ?? "";
+  const artifacts = useMemo(
+    () =>
+      chatArtifactItems(
+        messages ?? [],
+        primitiveHistory(messages ?? []),
+        archiveSessionId ? { scope: archiveScope, sessionId: archiveSessionId } : null,
+      ),
+    [messages, archiveScope, archiveSessionId],
+  );
 
   const showTerminal = terminalOpen && Boolean(keptSlug);
   const mountTerminal = Boolean(keptSlug);
   const showChat = open && Boolean(session);
+  // The pictures a ticket's stages attached as evidence: polled while the chat
+  // is showing, so one a stage attaches meanwhile appears without a reload.
+  const ticketVisuals = useQuery({
+    queryKey: ["ticket-visuals", ticketId],
+    queryFn: () => reviewApi.ticketVisuals(ticketId ?? ""),
+    enabled: Boolean(ticketId) && showChat,
+    refetchInterval: 30_000,
+  });
+  const evidenceCount = ticketId ? (ticketVisuals.data?.items.length ?? 0) : 0;
   const panelsVisible = showChat || showTerminal;
   // Published for the layout, which collapses a right-docked column to the bar
   // when nothing is showing. Before paint, so opening a panel never flashes
@@ -155,6 +181,11 @@ export function CopilotDock() {
           ...payload,
         })
       }
+      onOpenReview={(approval) => {
+        navigateToReview(approval);
+        // Along the bottom the dock lies over the page it just opened.
+        if (edge === "bottom") setCopilotOpen(false);
+      }}
     />
   ) : null;
 
@@ -169,12 +200,18 @@ export function CopilotDock() {
     !(approvalsInThread && pendingApprovals.length > 0);
 
   const sendQuick = (content: string) => {
-    if (!session || session.isBusy || session.loadError || composerBlocked) return;
+    if (!session || isTurnInFlight(session) || session.loadError || composerBlocked) return;
     void session.send(content, { autoApprove: false }).catch(() => {
       // silent-ok: send is a mutation carrying meta.errorTitle, so the global
       // MutationCache toast reports the failure and session.error renders it.
     });
   };
+
+  const answerCard: ThreadPrimitiveSubmit = (content, options) =>
+    sendCardAnswer(session, content, options?.answersQuestion, {
+      agentName: assistantLabel,
+      blocked: composerBlocked,
+    });
 
   return (
     <div
@@ -199,7 +236,7 @@ export function CopilotDock() {
             <DockTabs
               idPrefix={titleId}
               tab={tab}
-              artifactCount={artifacts.length}
+              artifactCount={artifacts.length + evidenceCount}
               onSelect={setTab}
             />
             <div
@@ -210,9 +247,11 @@ export function CopilotDock() {
               hidden={tab !== "artifacts"}
             >
               {tab === "artifacts" ? (
-                <ChatArtifactsList
-                  entries={artifacts}
-                  onSubmit={sendQuick}
+                <ChatArtifactsPanel
+                  items={artifacts}
+                  ticketId={ticketId ?? null}
+                  visuals={ticketVisuals}
+                  onSubmit={answerCard}
                   onShowInChat={(messageId) => {
                     setTab("chat");
                     // After the chat panel is shown again: a hidden turn cannot scroll into view.
@@ -256,7 +295,7 @@ export function CopilotDock() {
                   context={label}
                   promptKind={promptKind}
                   prompts={openers}
-                  promptsDisabled={session.isBusy}
+                  promptsDisabled={isTurnInFlight(session)}
                   blocked={composerBlocked}
                   loadError={Boolean(session.loadError)}
                   onPick={sendQuick}
@@ -265,15 +304,11 @@ export function CopilotDock() {
               ) : (
               <StudioChatMessages
                 messages={session.messages}
+                earlierHistory={session.earlierHistory}
                 emptyMessage={session.isLoading ? "" : (composerBlocked ?? undefined)}
                 isThinking={
                   showsChatWalker(session.isBusy, session.runStatus) &&
                   !(approvalsInThread && approvals)
-                }
-                trailingStatus={
-                  session.runStatus === "waiting" && session.wait ? (
-                    <ChatWaitStatus wait={session.wait} />
-                  ) : null
                 }
                 thinkingMessage="Baxter is looking…"
                 activeTurnId={session.activeTurnId}
@@ -288,12 +323,20 @@ export function CopilotDock() {
                 role="group"
                 aria-label="Conversation"
                 tabIndex={0}
-                onPrimitiveSubmit={(content) => sendQuick(content)}
+                onPrimitiveSubmit={answerCard}
                 // Agent questions arrive as approvals, not messages — show them
                 // as the agent's ask inside the thread, not as dock chrome.
                 trailingAsk={approvalsInThread ? approvals : null}
               />
               )}
+              {session.runStatus === "waiting" && session.wait ? (
+                // Pinned under the turns, not inside them: its Open log button
+                // would make the thread hold something focusable, and the
+                // thread is a tab stop only while it holds nothing.
+                <div className="copilot-dock-wait">
+                  <ChatWaitCard wait={session.wait} scope={archiveScope} />
+                </div>
+              ) : null}
             </div>
             {showHistory && archive && (
               // Beside the turns rather than over them: switching threads is a

@@ -28,14 +28,14 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType
-from loregarden.services import run_service
-from loregarden.services.run_lease import (
+from loregarden.services.runs import run_service
+from loregarden.services.runs.run_lease import (
     AGENT_RUN_LEASE,
     RunSettledBeforeStart,
     supervised,
 )
-from loregarden.services.run_service import settle_expired_agent_runs
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs.run_service import settle_expired_agent_runs
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session
 from tests.source_ast import parse_path
 
@@ -179,6 +179,7 @@ def _direct_capacity_entries(path: Path) -> list[int]:
     return lines
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_no_module_enters_run_capacity_outside_supervised() -> None:
     """Every writer, enumerated: the defect was one call site's ordering, and
     five call sites had copied it."""

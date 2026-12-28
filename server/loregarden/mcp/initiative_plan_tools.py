@@ -37,11 +37,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.GET_INITIATIVE_PLAN,
         "description": (
-            "Read an initiative's schedule: per milestone the open/total work items, "
-            "target date, forecast date (measured pace in plan order, never before the "
-            "agent run-time floor), earliest_date floor, drift and status; per "
-            "workspace the pace it was measured from; the plan mode; and any pending "
-            "proposal. Read-only."
+            "Read an initiative's schedule and its appetite: per milestone the open/total "
+            "work items, target date, forecast date (measured pace in plan order, never "
+            "before the agent run-time floor), earliest_date floor, drift and status; per "
+            "workspace the pace it was measured from; the plan mode; any pending proposal; "
+            "and the appetite in cycles you must shape the blueprint to (`appetite`, with "
+            "`original_cycles` — the number growth is judged against — null when none is "
+            "set), what has been spent (`cycles_spent`), the accepted baseline and its "
+            "estimate range against the appetite (`baseline`), and the same comparison over "
+            "today's scope (`baseline_preview`). Estimate totals are null whenever ANY "
+            "piece carries no estimate, which is every initiative today: read `comparable` "
+            "before believing a range, and never read a null total as zero. Read-only; "
+            "the appetite is written over HTTP or as appetite_cycles when the initiative "
+            "is created."
         ),
     },
     {

@@ -6,7 +6,7 @@ import json
 
 import pytest
 from loregarden.models.domain import Artifact
-from loregarden.services.ticket_detail_view import artifacts_grouped
+from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 from tests.factories import make_workspace_ticket
 
 STAGE_REPORT = {"title": "plan", "body": "the plan"}

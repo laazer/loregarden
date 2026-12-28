@@ -67,7 +67,13 @@ beforeEach(() => {
 
 it("offers navigation everywhere, and ticket writes only on a ticket route", async () => {
   const { unmount } = renderAt("/machine/lanes");
-  expect(uiActionRegistry.available()).toEqual(["navigate.page", "ticket.open", "workspace.set_runtime"]);
+  expect(uiActionRegistry.available()).toEqual([
+    "navigate.page",
+    "ticket.open",
+    "workspace.clear_adapter_unavailable",
+    "workspace.set_fallback_chain",
+    "workspace.set_runtime",
+  ]);
   unmount();
 
   const view = renderAt(`/tickets/${OPEN.id}/diff`);

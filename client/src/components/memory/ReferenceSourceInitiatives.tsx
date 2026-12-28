@@ -1,13 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import type { LibraryDetail, LinkResult, LinkedInitiative } from "../../api/referenceLibraryApi";
 import { initiativePath } from "../../lib/appNavigation";
 import { linkTargetsSummary } from "../../lib/referenceLibrary";
-import { describeError, pushToast } from "../../state/toastStore";
-import { Button } from "../ui/Button";
+import { InitiativeUnlink } from "./ReferenceInitiativeUnlink";
 import { ReferenceLinkButton } from "./ReferenceLinkModal";
 
 function plural(n: number, one: string, many = `${one}s`): string {
@@ -23,58 +20,13 @@ function LinkedRow({
   initiative: LinkedInitiative;
   onUnlinked: (message: string) => void;
 }) {
-  const queryClient = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
-  const unlink = useMutation({
-    mutationFn: () => api.unlinkSourceInitiative(sourceId, initiative.id),
-    onSuccess: (result) => {
-      setConfirming(false);
-      onUnlinked(
-        `Unlinked ${result.initiative}: ${plural(result.removed.length, "ticket")} left it` +
-          (result.kept.length > 0 ? `; ${result.kept.length} stayed, held by another source` : "") +
-          ".",
-      );
-      void queryClient.invalidateQueries({ queryKey: ["reference-source", sourceId] });
-    },
-    onError: (error) =>
-      pushToast({ tone: "error", title: "Could not unlink the initiative", message: describeError(error) }),
-  });
-
   return (
     <li className="rl-initiative">
       <Link className="rl-ticket-link" to={initiativePath(initiative.id)}>
         <span className="rl-ticket-id">{initiative.external_id}</span> {initiative.title}
       </Link>
       <span className="rl-tags">brought {plural(initiative.members_added, "ticket")}</span>
-      {confirming ? (
-        <span className="rl-confirm" role="group" aria-label={`Unlink ${initiative.external_id}?`}>
-          <span>
-            The {plural(initiative.members_added, "ticket")} this link added leave {initiative.external_id}; tickets
-            added by hand or by another source stay.
-          </span>
-          <Button
-            variant="secondary"
-            compact
-            disabled={unlink.isPending}
-            onClick={() => unlink.mutate()}
-          >
-            {unlink.isPending ? "Unlinking…" : "Unlink"}
-          </Button>
-          <Button variant="plain" compact disabled={unlink.isPending} onClick={() => setConfirming(false)}>
-            Cancel
-          </Button>
-        </span>
-      ) : (
-        <Button
-          variant="plain"
-          compact
-          className="rl-unlink"
-          aria-label={`Unlink ${initiative.external_id}`}
-          onClick={() => setConfirming(true)}
-        >
-          Unlink…
-        </Button>
-      )}
+      <InitiativeUnlink sourceId={sourceId} initiative={initiative} onUnlinked={onUnlinked} />
     </li>
   );
 }

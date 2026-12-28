@@ -25,6 +25,7 @@ import {
   type StudioSection,
 } from "./appNavigation";
 import { recordFocusIntent } from "./focusIntent";
+import { chatSessionPath } from "./homeBaxter";
 
 export type { AppPage, ArtifactTab, StudioSection } from "./appNavigation";
 export {
@@ -32,8 +33,11 @@ export {
   canonicalArtifactTab,
   DEFAULT_ARTIFACT_TAB,
   INITIATIVE_SUGGESTIONS_PATH,
+  initiativeDrivePath,
   initiativeIdFromPath,
   initiativePath,
+  isInitiativeDrivePath,
+  isTicketChatPath,
   isArtifactTab,
   isStudioNewResource,
   isStudioSection,
@@ -46,8 +50,6 @@ export {
   studioResourceFromPath,
   studioResourcePath,
   studioSectionFromPath,
-  studioTicketSessionNewPath,
-  studioTicketSessionPath,
   studioWorkflowNewPath,
   studioWorkflowPath,
   ticketIdFromPath,
@@ -72,6 +74,13 @@ export function navigateToReferenceSource(sourceId: string, replace = false) {
   // intent for whatever mounts next.
   recordFocusIntent(sourceId, document.activeElement as HTMLElement | null);
   navigate(memoryPath("library", sourceId), { replace });
+}
+
+/** One Baxter thread; the chat page looks up which archive it lives in from the id. */
+export function navigateToChatSession(sessionId: string, replace = false) {
+  const navigate = getRouterNavigate();
+  if (!navigate) return;
+  navigate(chatSessionPath(sessionId), { replace });
 }
 
 export function navigateToInitiative(initiativeId: string, replace = false) {
@@ -116,14 +125,6 @@ export function navigateToStudioWorkflow(slug: string, replace = false) {
 
 export function navigateToStudioWorkflowNew(replace = false) {
   navigateToStudioResource("workflows", "new", replace);
-}
-
-export function navigateToStudioTicketSession(sessionId: string, replace = false) {
-  navigateToStudioResource("tickets", sessionId, replace);
-}
-
-export function navigateToStudioTicketSessionNew(replace = false) {
-  navigateToStudioResource("tickets", "new", replace);
 }
 
 export function navigateToTicket(
@@ -207,8 +208,6 @@ export function useAppNavigation() {
     navigateToStudioAgentNew,
     navigateToStudioWorkflow,
     navigateToStudioWorkflowNew,
-    navigateToStudioTicketSession,
-    navigateToStudioTicketSessionNew,
     navigateToTicket,
     navigateToTicketTab,
   };

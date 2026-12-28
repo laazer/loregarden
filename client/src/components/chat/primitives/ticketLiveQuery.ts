@@ -2,7 +2,7 @@ import type { Query } from "@tanstack/react-query";
 
 import { ApiError } from "../../../api/client";
 import type { TicketDetail } from "../../../api/types";
-import { ticketIsRunning } from "./useRunControls";
+import { ticketIsRunning } from "../../../hooks/useTicketRunControls";
 
 /** Invented / deleted ticket ids must not keep hammering the API. */
 export function isTicketNotFound(error: unknown): boolean {

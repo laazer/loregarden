@@ -12,8 +12,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loregarden.db.session import get_session
-from loregarden.services.gate_equivalence import running_equivalents
-from loregarden.services.gate_presets import GateKind, ToolchainKey, ToolchainPreset, gate_presets
+from loregarden.services.gates.gate_equivalence import running_equivalents
+from loregarden.services.gates.gate_presets import (
+    GateKind,
+    ToolchainKey,
+    ToolchainPreset,
+    gate_presets,
+)
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.organization_gate_service import UnknownWorkspaceError, workspace_for_slug
 from loregarden.services.workspace_paths import resolve_repo_path, resolve_workspace_root

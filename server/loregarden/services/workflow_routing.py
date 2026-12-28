@@ -13,6 +13,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.services import stage_state
 from loregarden.services.studio_routing import (
     is_terminal_stage,
     resolve_classify_branch,
@@ -160,8 +161,10 @@ def _record_passed_over(
         )
         changed = True
     if changed:
-        instance.stages_json = serialize_stage_map(
-            stage_map, stages, notes=parse_stage_notes(instance)
+        stage_state.rewrite_stages(
+            instance,
+            serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance)),
+            caller="workflow_routing._record_passed_over",
         )
     return stage_map
 
@@ -295,8 +298,10 @@ def apply_stage_route(
             from_key=from_key,
             to_key=plan.to_key,
         )
-        instance.stages_json = serialize_stage_map(
-            stage_map, stages, notes=parse_stage_notes(instance)
+        stage_state.rewrite_stages(
+            instance,
+            serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance)),
+            caller="workflow_routing.apply_stage_route",
         )
         ticket.workflow_stage_key = plan.to_key
         ticket.workflow_stage_status = StageStatus.PENDING

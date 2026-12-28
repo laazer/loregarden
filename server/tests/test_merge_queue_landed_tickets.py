@@ -18,6 +18,7 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     TicketState,
 )
+from loregarden.services.delivered_by_trailer import TICKET_TRAILER
 from loregarden.services.merge_queue_landed_tickets import named_tickets
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE
 from sqlmodel import select
@@ -62,6 +63,21 @@ def _state_events(session, ticket) -> list[dict]:
 
 
 def test_the_staged_commit_carries_the_prs_title_and_body(session, workspace, authors, opened):
+    """The author's words are kept whole, and the tickets they name are readable.
+
+    ``Ticket: lg-landed-7.`` is the shape 6 of main's last 1200 trailer lines
+    carry, and the two readers used to disagree on it: this module stopped the
+    id at the period while `delivered_by_trailer.TICKET_TRAILER` took the
+    period into the id and read `lg-landed-7.`, which resolves to no ticket. C8
+    settled that — the reader returns the id and only the id — so the author's
+    own line now settles on its own and `merge_queue_squash_names.with_trailers`
+    adds nothing beside it. One ticket, one readable line
+    (lg-carry-product-3303).
+
+    This assertion used to read ``["lg-landed-7.", "lg-landed-7"]``: it pinned
+    the divergence as expected behaviour, and it is changed here with the
+    reader rather than worked around in the collector.
+    """
     authors.title = "fix(queue): land with the author's words"
     authors.body = "## Summary\nWhy it changed.\n\nTicket: lg-landed-7."
     entry = _enqueue(session, workspace, authors)
@@ -71,7 +87,11 @@ def test_the_staged_commit_carries_the_prs_title_and_body(session, workspace, au
 
     assert entry.state is MergeQueueState.TESTING, entry.detail
     message = git(authors.origin, "log", "-1", "--format=%B", entry.staged_sha).strip()
-    assert message == f"{authors.title}\n\n{authors.body}"
+    assert message.startswith(f"{authors.title}\n\n{authors.body}")
+    assert TICKET_TRAILER.findall(message) == ["lg-landed-7"]
+    # The author's line is still exactly as written: nothing is rewritten or
+    # reordered to make it readable, only read correctly.
+    assert "Ticket: lg-landed-7." in message
 
 
 def test_a_pr_that_cannot_be_read_before_staging_waits_and_counts_the_attempt(

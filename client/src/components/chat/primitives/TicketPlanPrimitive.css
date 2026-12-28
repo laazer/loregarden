@@ -1,0 +1,44 @@
+/*
+ * The `ticket_plan` chat card (TicketPlanPrimitive.tsx): the plan review table
+ * inside a chat message. The table is the review surface's own; this file only
+ * keeps it compact. A long plan scrolls inside the card rather than pushing the
+ * thread's next message a screen away.
+ */
+
+.ticket-plan-brief {
+  margin: 0 0 8px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+  overflow-wrap: anywhere;
+}
+
+.ticket-plan-refusal {
+  margin: 0 0 8px;
+  font-size: var(--fs-small);
+  color: var(--red);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.ticket-plan-table .plan-review-table-wrap {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.ticket-plan-settled {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ticket-plan-status {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--tx);
+}
+
+.ticket-plan-fold > summary {
+  cursor: pointer;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}

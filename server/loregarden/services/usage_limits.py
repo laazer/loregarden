@@ -37,6 +37,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from loregarden.models.domain import RunStatus
+
 #: Phrases that only appear when a plan/quota window is exhausted.
 #:
 #: The Claude entries are its own strings, read out of the CLI bundle rather than
@@ -188,6 +190,13 @@ _DATE_RESET = re.compile(
     r"resets?(?:\s+at)?\s+"
     r"(?P<month>[A-Z][a-z]{2,8})\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
     r"(?:\s+at\s+(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[AaPp]\.?[Mm]\.?)?)?",
+)
+
+# Cursor's monthly plan: "Your usage limits will reset when your monthly cycle
+# ends on 11/20/2026." A numeric US date with a year, and no time or zone.
+_NUMERIC_DATE_RESET = re.compile(
+    r"resets?\b[^.\n]{0,60}?\bon\s+(?P<month>\d{1,2})/(?P<day>\d{1,2})/(?P<year>\d{4})",
+    re.IGNORECASE,
 )
 
 # A bare clock time, no date: "resets 3pm", "resets at 3pm", "try again at 10:07 AM".
@@ -343,6 +352,31 @@ def _date_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
     return None, when
 
 
+def _numeric_date_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
+    """A cycle that ends on a dated day: resolved to the first instant it has ended everywhere.
+
+    The date has a year but no time and no zone, so "ends on 11/20/2026" is over
+    somewhere between 10:00 UTC on the 20th (UTC+14) and 12:00 UTC on the 21st
+    (UTC-12). The later bound is taken: resuming a few hours late costs nothing,
+    while resuming early spends a run on a quota that is still exhausted.
+    """
+    match = _NUMERIC_DATE_RESET.search(text)
+    if not match:
+        return None
+    try:
+        day = datetime(
+            int(match.group("year")),
+            int(match.group("month")),
+            int(match.group("day")),
+            tzinfo=timezone.utc,
+        )
+    # silent-ok: not a calendar date, so no instant; the limit itself is still reported
+    except ValueError:
+        return None
+    when = f"{match.group('month')}/{match.group('day')}/{match.group('year')}"
+    return day + timedelta(days=1, hours=12), when
+
+
 def _retry_after_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
     """A machine-readable wait, which is the only reset Cursor ever states."""
     ms_match = _RETRY_AFTER_MS.search(text)
@@ -369,6 +403,16 @@ def _relative_reset(text: str, now: datetime) -> tuple[datetime | None, str] | N
 
 
 def _clock_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
+    """A bare clock time: the next time this machine's clock reads it, after ``now``.
+
+    The CLI that printed it ran here and formats in this machine's local zone:
+    Codex's "try again at 5:10 PM" on 2026-12-03 came from runs ending at
+    16:17-16:21 New York time, and "2:20 PM" on 2026-12-05 from runs ending
+    10:25-11:59, each a few hours before the time it named. So the instant is
+    the next local occurrence, which is never more than a day away. Only a
+    time that cannot be misread resolves: "3" with no meridiem or minutes may
+    be a date or a count, and keeps no instant.
+    """
     match = _CLOCK_RESET.search(text)
     if not match:
         return None
@@ -377,7 +421,23 @@ def _clock_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None
     if not (0 <= hour < 24 and 0 <= minute < 60):
         return None
     # Echo the provider's own spacing ("3pm", not "3 pm").
-    return None, " ".join(match.group("when").split())
+    wording = " ".join(match.group("when").split())
+    if not (match.group("ampm") or match.group("minute")):
+        return None, wording
+    return _next_local(now, hour, minute), wording
+
+
+def _next_local(now: datetime, hour: int, minute: int) -> datetime:
+    """The first instant after ``now`` at which local wall-clock time reads hour:minute."""
+    # Stored timestamps are naive UTC; read one as UTC, never as local time.
+    aware = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    local_now = aware.astimezone().replace(tzinfo=None)
+    candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= local_now:
+        candidate += timedelta(days=1)
+    # A naive datetime's `astimezone` reads it as local time with that day's offset,
+    # so a reset across a daylight-saving change still lands on the stated clock time.
+    return candidate.astimezone(timezone.utc)
 
 
 #: Most specific wording first — a message carrying a full date should not be
@@ -386,6 +446,7 @@ _RESET_READERS = (
     _epoch_reset,
     _absolute_reset,
     _date_reset,
+    _numeric_date_reset,
     _retry_after_reset,
     _relative_reset,
     _clock_reset,
@@ -523,21 +584,67 @@ def format_usage_limit_hint(limit: UsageLimit) -> str:
     return "\n".join(lines)
 
 
-def usage_limit_blocking_issue(limit: UsageLimit) -> str:
-    """One-line form for ``ticket.blocking_issues`` — the workflow pane truncates."""
+def usage_limit_blocking_issue(limit: UsageLimit, *, resumes: bool = False) -> str:
+    """One-line form for ``ticket.blocking_issues`` — the workflow pane truncates.
+
+    ``resumes`` says the caller parked the stage behind a wait that resumes it at
+    the reset (`usage_limit_wait`). The line then names the absolute resume time
+    and says nobody needs to act, instead of asking a person to re-run it.
+    """
     window = limit.window_label
     headline = f"{window[0].upper()}{window[1:]} reached on {limit.provider_label}"
+    if resumes and limit.reset_at is not None and limit.clears_on_reset:
+        until = limit.reset_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        said = f" (resets {limit.reset_text})" if limit.reset_text else ""
+        # Lead with the resume: the workflow pane clamps this line.
+        return (
+            f"{headline} — paused, resumes on its own at {until}{said}. The stage did "
+            "not fail on its merits; switch adapter to resume sooner."
+        )
     if not limit.clears_on_reset:
         return (
             f"{headline}. The stage did not fail on its merits, and this cap does "
             "not lift on its own — raise it (or enable usage-based pricing), or "
             "switch adapter, before re-running."
         )
-    when = f" — resets {limit.reset_text}" if limit.reset_text else ""
-    if limit.reset_text and limit.reset_text[0].isdigit():
+    if not limit.reset_text:
+        # Nothing to wait for, so a person decides; the provider's own words are
+        # the only account of why, and they go first for the same clamp.
+        return (
+            f"{headline}: {limit.quote} No reset time was given, so it waits for a "
+            "person: re-run it once the provider allows, raise the plan limit, or "
+            "switch adapter."
+        )
+    when = f" — resets {limit.reset_text}"
+    if limit.reset_text[0].isdigit():
         when = f" — resets at {limit.reset_text}"
     return (
         f"{headline}{when}. "
         "The stage did not fail on its merits; re-run it after the window resets, "
         "raise the plan limit, or switch adapter."
     )
+
+
+def run_usage_limit(
+    status: RunStatus, stdout: str, stderr: str, *, now: datetime | None = None
+) -> UsageLimit | None:
+    """The provider limit that ended this run, or None.
+
+    stderr is trusted on any non-success: nothing an agent writes reaches it, so a
+    limit phrase there came from the CLI. stdout is the agent's own transcript —
+    an agent working on quota handling will say "usage limit" in prose — so it is
+    only read when the CLI also stated a reset window, which prose does not.
+
+    ``now`` anchors a relative reset ("resets in 6 days"); pass the run's end
+    when reading an old run, or the reset lands six days from today.
+    """
+    if status == RunStatus.CANCELLED:
+        return None
+    if status != RunStatus.SUCCEEDED:
+        from_stderr = detect_usage_limit(stderr, now=now)
+        if from_stderr:
+            return from_stderr
+    limit = detect_usage_limit(stdout, now=now)
+    if limit and limit.reset_text:
+        return limit
+    return None

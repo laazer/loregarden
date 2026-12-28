@@ -50,11 +50,13 @@ _UI_DESIGN_BRIEF = (
     "`loregarden_attach_artifact`. Never write a markdown file: nothing reads it, and the "
     "orchestrator sweeps it into an unrelated commit."
 )
-_IMPLEMENT_BRIEF = (
+#: Shared with the republication that rewrote it; see `product_tdd_visual_lane`.
+IMPLEMENT_BRIEF = (
     "Use the test and lint commands this repository defines (Taskfile, AGENTS.md), and say "
     "which ran with their counts. For `real_surface`, record what the running product "
-    "returned: a response body, a screenshot or a console trace. This repository may have no "
-    "`npm run visual-qa`; do not look for one."
+    "returned: a response body, a screenshot or a console trace. The visual lane resolves its "
+    "runner and instance from the workspace; do not look for a runner the workspace does not "
+    "declare."
 )
 
 _STAGES: list[dict] = [
@@ -144,7 +146,7 @@ _STAGES: list[dict] = [
             },
         ],
         "required_evidence": ["real_surface"],
-        "stage_brief": _IMPLEMENT_BRIEF,
+        "stage_brief": IMPLEMENT_BRIEF,
         "timeout_seconds": 2400,
     },
     {

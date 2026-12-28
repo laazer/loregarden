@@ -7,6 +7,7 @@ real worktree, a real local branch, and what the fake was asked to delete.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from unittest import mock
 
@@ -23,11 +24,18 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services import pull_request_merge, ticket_pull_request
+from loregarden.services import pull_request_merge
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.operations import OperationId
 from loregarden.services.publish_ref import publish_ref_for
-from loregarden.services.pull_request_merge import MergeFailed, MergeRefused, merge_and_clean_up
+from loregarden.services.pull_request_merge import (
+    MergeFailed,
+    MergeRefused,
+    MergeUnanswered,
+    merge_and_clean_up,
+    squash_merge,
+)
+from loregarden.services.tickets import ticket_pull_request
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo
 
@@ -221,6 +229,35 @@ def test_a_merge_gh_reports_but_github_does_not_show_is_a_failure(
     assert git(repo, "branch", "--list", BRANCH).stdout.strip(), "nothing cleaned up"
 
 
+@pytest.mark.parametrize(
+    ("answer", "unanswered"),
+    [
+        ("HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)", True),
+        ("HTTP 503 (https://api.github.com/graphql)", True),
+        ("non-200 OK status code: 504 Gateway Timeout body: ", True),
+        ("error connecting to api.github.com\ncheck your internet connection", True),
+        ('Post "https://api.github.com/graphql": read: connection reset by peer', True),
+        (subprocess.TimeoutExpired("gh", 120), True),
+        (FileNotFoundError("gh"), False),
+        ("HTTP 403: Resource not accessible (https://api.github.com/graphql)", False),
+        ("GraphQL: Pull Request is not mergeable (mergePullRequest)", False),
+        ("X Pull request o/r#502 is not mergeable: the base branch policy prohibits it", False),
+        ("", False),
+    ],
+)
+def test_only_a_call_github_never_judged_is_unanswered(tmp_path, answer, unanswered):
+    if isinstance(answer, str):
+        run_gh = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", answer))
+    else:
+        run_gh = mock.Mock(side_effect=answer)
+    with (
+        mock.patch.object(pull_request_merge, "run_gh", run_gh),
+        pytest.raises(MergeFailed) as failed,
+    ):
+        squash_merge(tmp_path, 7, SHA)
+    assert isinstance(failed.value, MergeUnanswered) is unanswered
+
+
 def test_a_refused_merge_cleans_up_nothing(session, workspace, ticket, repo, github):
     fake = github(FakeGitHub(_pr(), merge_exit=1))
     with pytest.raises(MergeFailed, match="merge refused by test"):
@@ -230,7 +267,7 @@ def test_a_refused_merge_cleans_up_nothing(session, workspace, ticket, repo, git
 
 
 def test_a_worktree_with_uncommitted_work_is_kept_and_said_so(
-    session, workspace, ticket, repo, github
+    session, workspace, ticket, repo, github, caplog
 ):
     tree = repo.parent / "lg-1-tree"
     git(repo, "worktree", "add", "-q", str(tree), BRANCH)
@@ -266,8 +303,12 @@ def test_a_worktree_with_uncommitted_work_is_kept_and_said_so(
     (tree / "unsaved.txt").write_text("work in progress\n")
     github(FakeGitHub(_pr()))
 
-    result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
+    with caplog.at_level(logging.WARNING, logger=pull_request_merge.__name__):
+        result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
 
+    failed = [step for step in result.steps if not step.ok]
+    warnings = [r for r in caplog.records if r.name == pull_request_merge.__name__]
+    assert [r.levelno for r in warnings] == [logging.WARNING] * len(failed)
     by_step = {step.step: step for step in result.steps}
     assert not by_step[f"worktree {tree}"].ok
     assert "uncommitted" in by_step[f"worktree {tree}"].detail
@@ -308,6 +349,25 @@ def test_a_published_pr_cleans_up_the_branch_it_publishes_and_its_remote_name(
     assert git(repo, "branch", "--list", BRANCH).stdout.strip() == ""
     remote = f"repos/{{owner}}/{{repo}}/git/refs/heads/{publish_ref_for(BRANCH)}"
     assert fake.did("api", "-X", "DELETE", remote)
+
+
+@pytest.mark.parametrize(
+    "pr",
+    [_pr(headRefName="main", baseRefName="release"), _pr(baseRefName=BRANCH)],
+    ids=["head-is-the-workspace-base", "head-is-the-prs-own-base"],
+)
+def test_a_pr_whose_head_is_a_base_is_merged_and_its_branch_kept(
+    session, workspace, ticket, repo, github, pr
+):
+    branch = pr["headRefName"]
+    fake = github(FakeGitHub(pr))
+
+    result = merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
+
+    assert result.merge_commit == "m" * 40
+    assert [(step.step, step.ok) for step in result.steps] == [("branch", False)]
+    assert not fake.did("api", "-X", "DELETE")
+    assert git(repo, "branch", "--list", branch).stdout.strip()
 
 
 def test_a_blocked_pr_names_its_unsigned_commits_and_a_clean_one_is_not_asked(

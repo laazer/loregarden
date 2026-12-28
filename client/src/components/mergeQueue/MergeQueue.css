@@ -179,24 +179,36 @@ a.mq-id:focus-visible {
   margin-top: 10px;
   padding: 8px 12px;
   border: 1px solid var(--bd);
-  border-left: 3px solid var(--blue);
   border-radius: 8px;
   background: var(--bg2);
   font-size: var(--fs-small);
 }
 
-.mq-strip--merged {
-  border-left-color: var(--grn);
+/* The state's tone is a tinted leaf on the lead (`--leaf`, the buttons' shape): no coloured edge. */
+.mq-strip-lead {
+  padding: 4px 12px;
+  border-radius: var(--leaf);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--bll);
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 
-.mq-strip--failed,
-.mq-strip--error {
-  border-left-color: var(--red);
+.mq-strip--merged .mq-strip-lead {
+  color: var(--grl);
+  background: color-mix(in srgb, var(--grn) 14%, transparent);
 }
 
-.mq-strip--timed_out,
-.mq-strip--withdrawn {
-  border-left-color: var(--amb);
+.mq-strip--failed .mq-strip-lead {
+  color: var(--rdl);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+
+.mq-strip--timed_out .mq-strip-lead,
+.mq-strip--withdrawn .mq-strip-lead {
+  color: var(--aml);
+  background: color-mix(in srgb, var(--amb) 14%, transparent);
 }
 
 .mq-strip--error {
@@ -211,11 +223,6 @@ a.mq-id:focus-visible {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
-}
-
-.mq-strip-lead {
-  font-weight: 600;
-  color: var(--tx);
 }
 
 .mq-strip-actions {

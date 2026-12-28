@@ -8,17 +8,25 @@ import { useLocalInstances, WORKSPACE_TEMPLATES_KEY } from "../../hooks/useLocal
 import { workspacesPath } from "../../lib/appNavigation";
 import { LocalInstanceLaunchForm } from "../LocalInstanceLaunchForm";
 import { LocalInstanceRow } from "../LocalInstanceRow";
+import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 
 const ALL = "";
 const STATES: LocalInstanceState[] = ["starting", "ready", "stalled", "exited"];
+
+function groupByProject(rows: LocalInstance[]): [string, LocalInstance[]][] {
+  const byProject = new Map<string, LocalInstance[]>();
+  for (const instance of rows) byProject.set(instance.project, [...(byProject.get(instance.project) ?? []), instance]);
+  return [...byProject.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
 
 /**
  * What is running, across every workspace, and launching more.
  *
  * Answers "what is up on this machine, and is it healthy?" — each row links to
  * the instance and stops it; the launch form starts another from a workspace's
- * templates, which are defined on the Workspaces tab.
+ * templates, which are defined on the Workspaces tab. Exited ones fold away:
+ * they are records with a log, and outnumbered what was running 16 to 2.
  */
 export function InstancesTab() {
   const workspaceFilterId = useId();
@@ -38,22 +46,47 @@ export function InstancesTab() {
       ),
     [instances.data, workspace, state],
   );
-  const groups = useMemo(() => {
-    const byProject = new Map<string, LocalInstance[]>();
-    for (const instance of shown) byProject.set(instance.project, [...(byProject.get(instance.project) ?? []), instance]);
-    return [...byProject.entries()].sort(([a], [b]) => a.localeCompare(b));
-  }, [shown]);
+  const live = useMemo(() => shown.filter((i) => i.state !== "exited"), [shown]);
+  const exited = useMemo(() => shown.filter((i) => i.state === "exited"), [shown]);
+  const [exitedOpen, setExitedOpen] = useState(false);
+  const dismissable = exited.filter((i) => i.managed);
+  const dismissing = dismissable.some((i) => stopping.has(i.id));
+  const dismissAll = () => {
+    const question =
+      `Dismiss ${dismissable.length} exited instances? This deletes their logs and their own copies of the ` +
+      "database, and cannot be undone. Nothing running is touched.";
+    if (!window.confirm(question)) return;
+    dismissable.forEach(stop);
+  };
 
   const selected = workspaces.data?.find((w) => w.slug === workspace);
   const launchable = (templates.data ?? []).filter((t) => workspace === ALL || t.name.startsWith(`${workspace}/`));
   const total = instances.data?.instances.length ?? 0;
+  const running = (instances.data?.instances ?? []).filter((i) => i.state !== "exited").length;
+  const list = (rows: LocalInstance[]) =>
+    groupByProject(rows).map(([project, members]) => (
+      <div key={project} className="instances-group">
+        <h3>{project}</h3>
+        <ul className="local-instances-list">
+          {members.map((instance) => (
+            <LocalInstanceRow
+              key={instance.id}
+              instance={instance}
+              targetName={targetName(instance)}
+              stopping={stopping.has(instance.id)}
+              onStop={stop}
+            />
+          ))}
+        </ul>
+      </div>
+    ));
 
   return (
     <div className="instances-top">
       <section className="instances-running" aria-labelledby="instances-running-title" aria-busy={instances.isPending}>
         <header className="instances-running-head">
           <h2 id="instances-running-title">
-            Running <span className="instances-count">{total}</span>
+            Running <span className="instances-count">{running}</span>
           </h2>
           <div className="instances-filters">
             <label className="visually-hidden" htmlFor={workspaceFilterId}>
@@ -101,37 +134,38 @@ export function InstancesTab() {
             <div className="local-instances-skeleton" />
             <div className="local-instances-skeleton" />
           </div>
-        ) : groups.length === 0 && instances.data ? (
+        ) : live.length === 0 && instances.data ? (
           <p className="modal-hint">
-            {total === 0
+            {total === 0 || (exited.length > 0 && state === ALL)
               ? "Nothing is running. Main servers appear once started with `task server`; launch anything else with “Launch an instance”."
-              : "No instance matches these filters."}
+              : exited.length > 0
+                ? "Only exited instances match, below."
+                : "No instance matches these filters."}
           </p>
         ) : (
-          groups.map(([project, rows]) => (
-            <div key={project} className="instances-group">
-              <h3>{project}</h3>
-              <ul className="local-instances-list">
-                {rows.map((instance) => (
-                  <LocalInstanceRow
-                    key={instance.id}
-                    instance={instance}
-                    targetName={targetName(instance)}
-                    stopping={stopping.has(instance.id)}
-                    onStop={stop}
-                  />
-                ))}
-              </ul>
-            </div>
-          ))
+          list(live)
+        )}
+        {exited.length > 0 && (
+          <details
+            className="workspaces-archived"
+            open={exitedOpen || state === "exited"}
+            onToggle={(event) => setExitedOpen(event.currentTarget.open)}
+          >
+            <summary>
+              Exited <span className="instances-count">{exited.length}</span>
+            </summary>
+            {dismissable.length > 1 && (
+              <Button variant="secondary" compact disabled={dismissing} aria-busy={dismissing} onClick={dismissAll}>
+                {dismissing ? "Dismissing…" : `Dismiss all ${dismissable.length}`}
+              </Button>
+            )}
+            {list(exited)}
+          </details>
         )}
       </section>
 
       <section className="instances-launch" aria-labelledby="instances-launch-title">
         <h2 id="instances-launch-title">Launch an instance</h2>
-        <p className="instances-meta">
-          A server or client on its own port, from a worktree — for trying a branch without touching main.
-        </p>
         {templates.error ? (
           <p className="instances-error" role="alert">
             Could not load templates: {templates.error.message}

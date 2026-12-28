@@ -1,4 +1,5 @@
 import json
+import os
 
 from loregarden.agents.executors.permission_bridge import (
     ApprovalResolution,
@@ -49,6 +50,10 @@ class _FakeStdin:
 
 
 class _FakeProc:
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
+
     returncode = 0
 
     def __init__(self, lines):
@@ -136,7 +141,7 @@ def test_resolve_cli_permission_with_always_allow(isolated_db):
 
 
 def test_permission_bridge_auto_approves_workspace_allowlist(tmp_path, isolated_db):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
 
     with Session(isolated_db) as session:
         seed_database(session)

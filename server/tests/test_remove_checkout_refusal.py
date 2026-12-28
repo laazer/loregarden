@@ -47,7 +47,7 @@ from loregarden.models.domain import (
 from loregarden.services import directory_release as directory_release_module
 from loregarden.services import worktree_service as worktree_service_module
 from loregarden.services.directory_release import DirectoryReleaseFailed
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT

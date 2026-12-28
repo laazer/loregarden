@@ -395,3 +395,44 @@ def test_a_failed_turn_keeps_its_prose_beside_the_folded_plan(db_session: Sessio
 
     assert parts[0] == {"primitive": "text", "content": "Interrupted."}
     assert _checked(parts[1]) == [True, False]
+
+
+def _frame_after(db_session: Session, turn_id: str, *lines: str) -> dict:
+    """Each line is ingested and flushed on its own, as the stream would deliver it."""
+    sink = ChatTurnThinkingSink(turn_id)
+    for line in lines:
+        sink.append_stream_line(line)
+        sink.close()
+    return read_chat_turn_thinking(db_session, turn_id)
+
+
+def test_without_deltas_reasoning_sets_the_activity_to_thinking(db_session: Session):
+    frame = _frame_after(
+        db_session, "turn-thinks", _assistant({"type": "thinking", "thinking": "Hm."})
+    )
+
+    assert (frame["content"], frame["activity"]) == ("Hm.", "Thinking")
+
+
+def test_empty_reasoning_and_unknown_blocks_change_nothing(db_session: Session):
+    frame = _frame_after(
+        db_session,
+        "turn-nothing",
+        _assistant(
+            {"type": "thinking", "thinking": ""}, {"type": "redacted_thinking", "data": "x"}
+        ),
+    )
+
+    assert (frame["content"], frame["answer"], frame["activity"]) == ("", "", "")
+
+
+def test_a_later_reply_replaces_the_earlier_one_and_an_empty_one_does_not(db_session: Session):
+    frame = _frame_after(
+        db_session,
+        "turn-two-replies",
+        _assistant({"type": "text", "text": "First."}),
+        _assistant({"type": "text", "text": "Second."}),
+        _assistant({"type": "text", "text": ""}),
+    )
+
+    assert (frame["answer"], frame["activity"]) == ("Second.", "Writing the reply")

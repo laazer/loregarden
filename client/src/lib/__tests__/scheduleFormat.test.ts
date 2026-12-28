@@ -70,6 +70,40 @@ function plan(milestones: MilestoneSchedule[]): InitiativePlan {
       stops_at: null,
       next_start: null,
     },
+    done_ledger: {
+      on_base: [],
+      landed_not_on_base: [],
+      done_not_landed: [],
+      dropped: [],
+      open_by_status: {},
+      total: 0,
+      open_count: 0,
+      finished: false,
+    },
+    drive: { enabled: false, stopped_reason: "", has_thread: false, available: true, last_wake: null },
+    friction: { groups: [], incomplete: [], total_loops: 0 },
+    // lg-carry-product-896: the outcome roll-up is REQUIRED on the payload, so
+    // no caller can read the friction count without the reading beside it. The
+    // empty one is the real shipping state (0 wrong results in both windows).
+    outcome: {
+      groups: [],
+      total_results: 0,
+      uncovered_by_any_criterion: 0,
+      window_days: 21,
+      current: {
+        friction_records: 0,
+        wrong_results: 0,
+        uncovered_by_any_criterion: 0,
+        abandoned: 0,
+      },
+      previous: {
+        friction_records: 0,
+        wrong_results: 0,
+        uncovered_by_any_criterion: 0,
+        abandoned: 0,
+      },
+      reading: "not_enough_data",
+    },
     generated_at: "2026-10-01T12:00:00Z",
   };
 }

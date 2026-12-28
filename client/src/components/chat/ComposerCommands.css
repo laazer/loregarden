@@ -1,4 +1,4 @@
-/* `/` command menu, `@` path picker, `/note` post-its, `/queue` chips. */
+/* `/` command menu, `@` path picker, `/help` list, `/queue` chips. */
 
 .lg-composer-commands {
   position: relative;
@@ -110,66 +110,14 @@
   letter-spacing: 0.05em;
 }
 
-.lg-composer-notes {
+.lg-composer-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   padding: 0 0 6px;
 }
 
-.lg-composer-note {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 200px;
-  padding: 9px 10px;
-  border-radius: 3px 12px 3px 3px;
-  /* Paper, not panel: a post-it should read as something stuck onto the UI
-     rather than another card of it. */
-  background: linear-gradient(160deg, #f5e9a8, #ecd97f);
-  color: #2b2712;
-  box-shadow: 0 6px 14px rgb(0 0 0 / 35%);
-  transform: rotate(-0.6deg);
-}
-
-.lg-composer-note.is-sent {
-  opacity: 0.72;
-}
-
-.lg-composer-note-body {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  font-size: var(--fs-small);
-  line-height: 1.35;
-  color: inherit;
-  text-align: left;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  cursor: text;
-}
-
-.lg-composer-note-input {
-  width: 100%;
-  resize: vertical;
-  border: 1px solid rgb(0 0 0 / 18%);
-  border-radius: 4px;
-  background: rgb(255 255 255 / 45%);
-  color: inherit;
-  font: inherit;
-  font-size: var(--fs-small);
-  padding: 5px 6px;
-}
-
-.lg-composer-note-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: center;
-}
-
-.lg-composer-note-btn {
+.lg-composer-strip-btn {
   padding: 3px 8px;
   border: 1px solid rgb(0 0 0 / 22%);
   border-radius: 999px;
@@ -180,18 +128,7 @@
   cursor: pointer;
 }
 
-.lg-composer-note-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.lg-composer-note-btn--primary {
-  background: #2b2712;
-  border-color: #2b2712;
-  color: #f5e9a8;
-}
-
-.lg-composer-note-btn--quiet {
+.lg-composer-strip-btn--quiet {
   margin-left: auto;
   border-color: transparent;
   background: transparent;
@@ -228,7 +165,7 @@
   color: var(--tx);
 }
 
-.lg-composer-queued .lg-composer-note-btn {
+.lg-composer-queued .lg-composer-strip-btn {
   border-color: var(--bd2);
   background: transparent;
   color: var(--txm);

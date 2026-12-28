@@ -14,17 +14,10 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     AgentRun,
-    Approval,
-    ApprovalKind,
-    ApprovalStatus,
     Artifact,
     ArtifactKind,
     BlockKind,
     RunStatus,
-    Ticket,
-    TicketState,
-    WorkItemType,
-    Workspace,
 )
 from loregarden.services import integration_merge_agent
 from loregarden.services.cli_agent_runner import CliTurnTimeout
@@ -33,14 +26,12 @@ from loregarden.services.integration_merge_budget import (
     HARNESS_RETRY_CAP,
     INTEGRATION_MERGE_STAGE,
     harness_retry_at,
-    merge_turn_refusal,
     refused_turns,
 )
-from loregarden.services.target_branch import IntegrationConflictError, resolve_target_branch
-from sqlmodel import Session, select
-from tests.worktree_helpers import commit_on, git, make_repo
-
-BRANCH = "integration/ms-budget"
+from loregarden.services.target_branch import IntegrationConflictError
+from sqlmodel import select
+from tests.integration_merge_tree import BRANCH, Tree, build_merge_tree
+from tests.worktree_helpers import git
 
 #: What the repair agent's CLI said on 2026-10-13, word for word.
 CURSOR_QUOTA = (
@@ -50,81 +41,9 @@ CURSOR_QUOTA = (
 )
 
 
-class Tree:
-    def __init__(self, session: Session, workspace: Workspace, repo: Path, root: Ticket, child):
-        self.session, self.workspace, self.repo, self.root, self.child = (
-            session,
-            workspace,
-            repo,
-            root,
-            child,
-        )
-
-    @property
-    def tip(self) -> str:
-        return git(self.repo, "rev-parse", BRANCH).stdout.strip()
-
-    def resolve(self) -> str:
-        return resolve_target_branch(self.session, self.child, self.workspace, repo_root=self.repo)
-
-    def runs(self) -> list[AgentRun]:
-        self.session.expire_all()
-        return list(
-            self.session.exec(
-                select(AgentRun)
-                .where(
-                    AgentRun.ticket_id == self.root.id,
-                    AgentRun.stage_key == INTEGRATION_MERGE_STAGE,
-                )
-                .order_by(AgentRun.started_at)
-            ).all()
-        )
-
-    def card(self) -> Approval:
-        [card] = self.session.exec(
-            select(Approval).where(
-                Approval.ticket_id == self.root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-            )
-        ).all()
-        return card
-
-    def refusal(self) -> str:
-        return merge_turn_refusal(self.session, self.workspace, self.root, branch_sha=self.tip)
-
-
 @pytest.fixture
 def tree(isolated_db, tmp_path: Path):
-    """Milestone `ms-budget` whose integration branch and `main` both rewrote one line."""
-    repo = make_repo(tmp_path)
-    with Session(isolated_db) as session:
-        workspace = Workspace(slug="budget", name="budget", repo_path=str(repo))
-        session.add(workspace)
-        session.commit()
-        session.refresh(workspace)
-        tickets: dict[str, Ticket] = {}
-        for external_id, kind, parent in (
-            ("ms-budget", WorkItemType.MILESTONE, None),
-            ("tk-budget", WorkItemType.TASK, "ms-budget"),
-        ):
-            ticket = Ticket(
-                external_id=external_id,
-                workspace_id=workspace.id,
-                title=external_id,
-                state=TicketState.IN_PROGRESS,
-                work_item_type=kind,
-                parent_ticket_id=tickets[parent].id if parent else None,
-            )
-            session.add(ticket)
-            session.commit()
-            session.refresh(ticket)
-            tickets[external_id] = ticket
-        built = Tree(session, workspace, repo, tickets["ms-budget"], tickets["tk-budget"])
-        assert built.resolve() == BRANCH
-        commit_on(repo, BRANCH, "shared.txt", "branch side\n")
-        commit_on(repo, "main", "shared.txt", "main side\n")
-        yield built
+    yield from build_merge_tree(isolated_db, tmp_path)
 
 
 def _quota(*_args, **_kwargs) -> str:
@@ -162,16 +81,16 @@ def test_a_usage_limited_turn_spends_no_attempt(tree: Tree):
     assert refused_turns(tree.session, tree.root, branch_sha=tree.tip) == []
 
 
-def test_the_card_says_when_the_next_turn_runs_and_no_turn_runs_before_then(tree: Tree):
+def test_a_backoff_holds_the_next_turn_and_files_no_card(tree: Tree):
     with mock.patch.object(integration_merge_agent, "_run_agent", side_effect=_quota) as turn:
         for _ in range(3):
             with pytest.raises(IntegrationConflictError):
                 tree.resolve()
 
     assert turn.call_count == 1, "the backoff holds the next turn"
-    impact = tree.card().impact
-    assert "could not attempt the merge" in impact
-    assert "next turn runs after" in impact
+    assert tree.cards() == [], "a backoff is a wait, not a person's decision"
+    assert "could not attempt the merge" in tree.refusal()
+    assert "next turn runs after" in tree.refusal()
     assert "0 of 2 attempts used" in tree.refusal()
 
 
@@ -353,6 +272,24 @@ def test_a_usage_limit_that_names_its_reset_is_waited_out(tree: Tree):
         stderr=f"the merge turn failed (Claude AI usage limit reached|{resets.timestamp():.0f})",
     )
     assert _retry_at(tree) == resets
+
+
+def test_a_harness_failure_with_no_time_on_it_sets_no_retry(tree: Tree):
+    tree.session.add(
+        AgentRun(
+            run_code="run_untimed",
+            ticket_id=tree.root.id,
+            workspace_id=tree.workspace.id,
+            agent_id="repair",
+            stage_key=INTEGRATION_MERGE_STAGE,
+            status=RunStatus.FAILED,
+            failure_kind=BlockKind.HARNESS,
+            start_head_sha=tree.tip,
+        )
+    )
+    tree.session.commit()
+
+    assert _retry_at(tree) is None
 
 
 def test_runs_from_before_the_kind_existed_count_as_neither(tree: Tree):

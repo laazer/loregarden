@@ -12,20 +12,24 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
 from loregarden.models.domain import (
     Approval,
     Artifact,
     MonitorArtifactKind,
     MonitorCondition,
     Ticket,
+    WorkflowTemplate,
     WorkItemType,
+    Workspace,
 )
 from loregarden.models.domain.enums import AUTO_FIXABLE_CONDITIONS, MonitorMode
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services.orchestration_profile import MonitorConfig
-from loregarden.services.ticket_ids import resolve as resolve_ticket_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_ticket_id
 from loregarden.services.workflow_monitor import AUTO_FIXABLE, _finding_title
-from sqlmodel import Session, col, select
+from sqlmodel import Session, SQLModel, col, create_engine, select
+from sqlmodel.pool import StaticPool
 from tests.factories import make_ticket, make_workspace, make_workspace_ticket
 
 MILESTONE_LEGACY_ID = "monitor-escalations"
@@ -425,7 +429,7 @@ def test_stale_only_title_does_not_refresh_existing_escalation(db_session: Sessi
 
 def test_concurrent_create_valueerror_reresolves_and_refreshes(db_session: Session):
     """IDEM-2. ValueError('external_id already exists…') → re-resolve + refresh."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-race-a")
     b = make_workspace_ticket(db_session, "esc-race-b")
@@ -657,7 +661,7 @@ def test_escalate_never_dispatches_orchestration_or_approvals(db_session: Sessio
 
 def test_concurrent_milestone_create_valueerror_reresolves(db_session: Session):
     """IDEM-2 race on the Milestone key, not only the Bug — re-resolve + continue."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-ms-race-a")
     b = make_workspace_ticket(db_session, "esc-ms-race-b")
@@ -801,7 +805,7 @@ def test_non_finding_artifact_kind_does_not_count(db_session: Session):
 
 def test_unrelated_create_valueerror_is_not_swallowed_as_race(db_session: Session):
     """IDEM-2 is narrow: only 'external_id already exists…' re-resolves; other ValueErrors propagate."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     a = make_workspace_ticket(db_session, "esc-ve-a")
     b = make_workspace_ticket(db_session, "esc-ve-b")
@@ -1152,3 +1156,77 @@ def test_all_workspace_scoped_conditions_never_escalate(db_session: Session):
     assert upserted == 0
     assert _escalation_bugs(db_session, tickets[0].workspace_id) == []
     assert _milestone(db_session, tickets[0].workspace_id) is None
+
+
+# --- binding a template to a bare workspace before escalating --------------------
+
+
+def _bare_db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    return engine
+
+
+def _bare_workspace(session: Session, template_id: str | None = None) -> Workspace:
+    workspace = Workspace(
+        slug="bare", name="bare", repo_path="/tmp/bare", workflow_template_id=template_id
+    )
+    session.add(workspace)
+    session.commit()
+    session.refresh(workspace)
+    return workspace
+
+
+def test_a_bare_workspace_is_bound_to_the_default_template_and_it_is_committed():
+    engine = _bare_db()
+    with Session(engine) as session:
+        session.add(WorkflowTemplate(slug="other", name="other"))
+        default = WorkflowTemplate(slug=_escalation()._DEFAULT_TEMPLATE_SLUG, name="default")
+        session.add(default)
+        session.commit()
+        default_id = default.id
+        workspace = _bare_workspace(session)
+        workspace_id = workspace.id
+
+        _escalation()._ensure_workspace_template(session, workspace)
+
+    with Session(engine) as other:
+        assert other.get(Workspace, workspace_id).workflow_template_id == default_id
+
+
+def test_with_no_default_template_a_bare_workspace_takes_any_template():
+    engine = _bare_db()
+    with Session(engine) as session:
+        only = WorkflowTemplate(slug="only", name="only")
+        session.add(only)
+        session.commit()
+        workspace = _bare_workspace(session)
+
+        _escalation()._ensure_workspace_template(session, workspace)
+
+        assert workspace.workflow_template_id == only.id
+
+
+def test_a_workspace_with_a_template_keeps_it():
+    engine = _bare_db()
+    with Session(engine) as session:
+        session.add(WorkflowTemplate(slug=_escalation()._DEFAULT_TEMPLATE_SLUG, name="default"))
+        kept = WorkflowTemplate(slug="kept", name="kept")
+        session.add(kept)
+        session.commit()
+        workspace = _bare_workspace(session, template_id=kept.id)
+
+        _escalation()._ensure_workspace_template(session, workspace)
+
+        assert workspace.workflow_template_id == kept.id
+
+
+def test_a_bare_workspace_with_no_template_anywhere_is_refused():
+    engine = _bare_db()
+    with Session(engine) as session:
+        workspace = _bare_workspace(session)
+        with pytest.raises(ValueError):
+            _escalation()._ensure_workspace_template(session, workspace)
+        assert workspace.workflow_template_id is None

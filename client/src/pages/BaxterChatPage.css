@@ -242,7 +242,7 @@
 }
 
 .baxter-chat-hero .lg-chat-composer-wrap,
-.baxter-chat-hero .ticket-studio-composer-wrap {
+.baxter-chat-hero .studio-chat-composer-wrap {
   margin: 0;
   padding: 0;
   border: none;
@@ -759,6 +759,38 @@
   color: var(--tx);
   font-size: var(--fs-small);
   line-height: 1.45;
+}
+
+/*
+ * The Home hand-off's failure: the message is the page's, not a composer's, so
+ * the region says what failed and offers the two things to do with it.
+ */
+.baxter-chat-error--kept {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* Two lines tall, right above the composer, which the one-line form clears
+     on its own. */
+  margin-bottom: 8px;
+  flex: none;
+}
+
+.baxter-chat-error-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.baxter-chat-error-actions button {
+  padding: 4px 11px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+  color: var(--tx);
+  font-size: var(--fs-small);
+}
+
+.baxter-chat-error-actions button:disabled {
+  opacity: 0.55;
 }
 
 /*

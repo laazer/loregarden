@@ -1,6 +1,6 @@
 import { request } from "./http";
 
-/** Mirrors `services/ticket_pull_request.py`. */
+/** Mirrors `services/tickets/ticket_pull_request.py`. */
 export type PullRequestLookup = "found" | "none" | "failed";
 export type PullRequestState = "open" | "merged" | "closed";
 export type PullRequestCheckOutcome = "passing" | "failing" | "pending" | "skipped";

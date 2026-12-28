@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import HumanActionTier
+from loregarden.services import prepared_action
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.prepared_action import (
     PreparedAction,
@@ -180,12 +186,43 @@ def test_a_script_without_its_execute_bit_reports_rather_than_raising(tmp_path):
     assert result.error
 
 
+def _run_expiring_once_started(started: Path, budgets: list[int]):
+    """`prepared_action`'s `subprocess.run`, whose deadline passes once the script has started.
+
+    The script runs for real and writes `started`; then it is killed and the
+    run raises as a passed deadline does. Nothing waits on the wall clock, so a
+    loaded host cannot make the deadline pass early or late. Each deadline the
+    runner asked for is appended to `budgets`.
+    """
+
+    def run(argv, *, cwd, env, timeout, **_):
+        budgets.append(timeout)
+        with subprocess.Popen(
+            argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as proc:
+            give_up = time.monotonic() + 60
+            while not started.exists():
+                assert time.monotonic() < give_up, "the slow script never started"
+                time.sleep(0.01)
+            proc.kill()
+            proc.communicate()
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    return SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+
+
 def test_a_slow_action_times_out_instead_of_holding_the_request(tmp_path):
-    _script(tmp_path, "sleep 30")
+    _script(tmp_path, ": > started; exec sleep 60")
     action = PreparedAction(tier=HumanActionTier.ONE_CLICK, attempted="x", script_path="capture.sh")
-    result = run_prepared_action(repo_path=str(tmp_path), action=action, timeout_seconds=1)
+    budget = 1
+    asked: list[int] = []
+    with mock.patch.object(
+        prepared_action, "subprocess", _run_expiring_once_started(tmp_path / "started", asked)
+    ):
+        result = run_prepared_action(repo_path=str(tmp_path), action=action, timeout_seconds=budget)
+    assert asked == [budget], "the script is held to the budget the caller gave"
     assert result.ok is False
-    assert "timed out" in result.error
+    assert f"timed out after {budget}s" in result.error
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
@@ -206,7 +243,9 @@ def test_arguments_from_the_command_reach_the_script(tmp_path):
 # --- the whole path ----------------------------------------------------------
 
 
-def _blocked_with(db_session, tmp_path, action: PreparedAction | None, message: str):
+def _blocked_with(
+    db_session, tmp_path, action: PreparedAction | None, message: str, *, branch: str = ""
+):
     """Block a ticket the way an agent does, and return (ticket, approval)."""
     from loregarden.models.domain import (
         Approval,
@@ -233,6 +272,7 @@ def _blocked_with(db_session, tmp_path, action: PreparedAction | None, message: 
         state=TicketState.IN_PROGRESS,
         work_item_type=WorkItemType.TASK,
         workflow_stage_key="implement",
+        branch=branch,
     )
     db_session.add(ticket)
     db_session.commit()
@@ -407,3 +447,45 @@ def test_a_card_naming_no_stage_is_refused_before_its_script_runs(client, db_ses
 
     assert res.status_code == 400
     assert not marker.exists()
+
+
+def test_a_script_left_in_the_tickets_worktree_runs_from_the_inbox(client, db_session, tmp_path):
+    """A stage agent does not commit, so its script is only in the ticket's tree.
+
+    The inbox ran it from the workspace's primary checkout, where that script
+    never exists, so ONE_CLICK could not be reached from a worktree run.
+    """
+    from loregarden.models.domain import AgentRun, RunStatus, Workspace
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
+    from tests.worktree_helpers import make_repo
+
+    repo = make_repo(tmp_path, name="repo")
+    action = PreparedAction(
+        tier=HumanActionTier.ONE_CLICK,
+        attempted="Headless probe reports no GPU counters.",
+        command="capture.sh",
+        script_path="capture.sh",
+    )
+    ticket, approval = _blocked_with(
+        db_session, repo, action, "Needs a display.", branch="loregarden/pa-1"
+    )
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    run = AgentRun(
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        run_code="pa-tree",
+        agent_id="backend_implementer",
+        stage_key="implement",
+        status=RunStatus.SUCCEEDED,
+    )
+    db_session.add(run)
+    db_session.commit()
+    tree = resolve_execution_root(db_session, run, ticket, workspace)
+    assert tree != repo
+    _script(tree, "echo 'from the ticket tree'")
+
+    res = client.post(f"/api/inbox/approvals/{approval.id}/run")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is True, res.json()
+    assert "from the ticket tree" in res.json()["output"]

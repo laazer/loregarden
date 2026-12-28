@@ -4,7 +4,7 @@ import type { TicketTreeNode } from "../api/client";
 import { blockedOnStateLabel, stuckTicketTone } from "../utils/blockKinds";
 import { STATUS_TONE_COLORS } from "../lib/statusTone";
 import { TreeExpandChevron } from "./icons/TicketTreeIcons";
-import { PrioBars } from "./PrioBars";
+import { PriorityTag } from "./PriorityTag";
 import { Button } from "./ui/Button";
 import { WaitingOnLinks } from "./waiting/WaitingOnLinks";
 import "./TicketTreeCompactRow.css";
@@ -47,7 +47,7 @@ export function TicketTreeCompactRowBody({
       ) : (
         <span className="tree-compact-spacer" aria-hidden />
       )}
-      <PrioBars priority={node.priority} />
+      <PriorityTag priority={node.priority} />
       <span className="tree-compact-title">{node.title}</span>
       {node.waiting_on?.length ? (
         <WaitingOnLinks

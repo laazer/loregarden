@@ -15,7 +15,6 @@ from loregarden.models.domain.survey_enums import (
     SurveySourceKind,
 )
 from loregarden.models.domain.survey_tables import (
-    SurveyFinding,
     SurveyPass,
     SurveyPassTicket,
     SurveySource,
@@ -31,6 +30,7 @@ from loregarden.services.reference_survey.record import (
     finding_evidence,
     open_unknowns,
     render_finding,
+    source_findings,
     unknown_evidence,
 )
 from loregarden.services.reference_survey.research_context import source_research
@@ -172,11 +172,7 @@ def source_status(session: Session, source_id: str) -> dict:
         .join(Ticket, col(Ticket.id) == SurveyPassTicket.ticket_id, isouter=True)
         .where(col(SurveyPassTicket.pass_id).in_(pass_ids))
     ).all()
-    findings = session.exec(
-        select(SurveyFinding)
-        .where(SurveyFinding.source_id == source.id)
-        .order_by(col(SurveyFinding.created_at))
-    ).all()
+    findings = source_findings(session, source.id)
     unknowns = session.exec(select(SurveyUnknown).where(SurveyUnknown.source_id == source.id)).all()
     return {
         "source": _source_view(source),

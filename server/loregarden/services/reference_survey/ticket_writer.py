@@ -10,10 +10,12 @@ wrong by hand:
   `loregarden_update_ticket` uses. `PATCH /api/tickets` once dropped them and
   answered 2xx.
 - Every write is read back and compared byte-exact; a success code proves nothing.
-- At the criteria cap the finding goes to a new sibling related to the target,
-  never a 13th criterion and never a rewrite (`MAX_ACCEPTANCE_CRITERIA`).
-- A done ticket's criteria are frozen, so the finding goes to a new ticket
-  related to it.
+- Criteria past the cap (`MAX_ACCEPTANCE_CRITERIA`), or aimed at a done
+  ticket, are refused before anything is written: never a 13th criterion, a
+  rewrite, or a "— continued" sibling (`_refuse_criteria`). The block alone
+  still lands.
+- Surveys never write more of a ticket than its author did, and never a bug's
+  criteria (`scope_share`).
 - Hierarchy is checked before creating, and creating while a similar open ticket
   exists needs a stated reason: appending beats creating about half the time.
 - Each block names what it rests on, rendered so observed, inferred, absent and
@@ -26,8 +28,9 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from loregarden.models.domain import Artifact, Ticket, TicketState, UpdateTicketRequest, Workspace
+from loregarden.models.domain import Artifact, Ticket, UpdateTicketRequest, Workspace
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_enums import (
     LicenceUse,
     SurveyCardKind,
@@ -65,11 +68,11 @@ from loregarden.services.reference_survey.initiatives import follow_new_tickets
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schemas import NewTicketIn, TicketWriteIn
-from loregarden.services.ticket_documents import write_document
-from loregarden.services.ticket_growth_guard import would_grow_past
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.reference_survey.scope_share import added_by_pass, why_no_criteria
+from loregarden.services.tickets.ticket_documents import write_document
+from loregarden.services.tickets.ticket_growth_guard import would_grow_past
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, col, select
 
 DOCUMENT_TITLE = "Prior art — reference survey"
@@ -77,7 +80,6 @@ DOCUMENT_KIND = "finding"
 POINTER_HEADER = "## Prior art — moved to a document"
 SELF_DEFECT_TAG = "survey-self-defect"
 
-_CLOSED = (TicketState.DONE, TicketState.WONT_DO)
 _TERM_RE = re.compile(r"[a-z0-9]{4,}")
 #: Share of a new title's terms an open ticket must carry to count as a candidate.
 SIMILARITY_THRESHOLD = 0.5
@@ -121,7 +123,9 @@ def similar_open_tickets(
         return []
     scored = []
     for ticket in session.exec(
-        select(Ticket).where(Ticket.workspace_id == workspace_id, col(Ticket.state).not_in(_CLOSED))
+        select(Ticket).where(
+            Ticket.workspace_id == workspace_id, col(Ticket.state).not_in(CLOSED_TICKET_STATES)
+        )
     ).all():
         share = len(wanted & _terms(ticket.title)) / len(wanted)
         if share >= SIMILARITY_THRESHOLD:
@@ -272,10 +276,6 @@ def _write_pointer(
         )
 
 
-def _relate(session: Session, a: Ticket, b: Ticket) -> None:
-    TicketRelationService(session).add_relation(a.id, b.id, created_by="reference-survey")
-
-
 def _create(
     session: Session,
     workspace: Workspace,
@@ -319,23 +319,20 @@ def _create(
     return created
 
 
-def _overflow_spec(
-    session: Session, target: Ticket, source: SurveySource, reason: str
-) -> NewTicketIn:
-    parent = session.get(Ticket, target.parent_ticket_id) if target.parent_ticket_id else None
-    if parent is None:
-        raise SurveyError(
-            f"{target.external_id} has no parent to file a sibling under; name a target with one"
-        )
-    return NewTicketIn(
-        title=f"{target.title} — continued ({source.name})",
-        parent=parent.external_id,
-        work_item_type=target.work_item_type,
-        description=(
-            f"Continues {target.external_id}: {reason} Findings from the reference survey of "
-            f"{source.url} that answer that ticket land here instead."
-        ),
-        priority=target.priority,
+def _refuse_criteria(target: Ticket, why: str) -> SurveyError:
+    """Criteria the target cannot take, and the routes that keep the finding where it is read.
+
+    This used to file a "<target> — continued (<source>)" sibling. 630 were filed
+    by 2026-12-17, 4 were ever done, and a later pass aimed at a sibling made the
+    next one ("— continued (a) — continued (b) — continued (c)"): scope nobody
+    asked for, on tickets nobody read.
+    """
+    return SurveyError(
+        f"{target.external_id} {why}, so it takes no criteria from a survey. Land the "
+        "finding without criteria (the block goes on its prior-art document, beside the "
+        "criteria it bears on), aim it at an unstarted child that implements the part it "
+        "answers, or file it with create if it is new work, saying why in force_new_reason "
+        "when a similar ticket is open."
     )
 
 
@@ -427,29 +424,22 @@ def _choose_target(
         return _create(session, workspace, body.create, [], source), action, None, notes
     target = _resolve_across(session, body.ticket or "", targets)
     workspace = next(w for w in targets if w.id == target.workspace_id)
-    if target.state in _CLOSED and body.criteria:
+    if target.state in CLOSED_TICKET_STATES and body.criteria:
         # Only the criteria are frozen: a finding with none still lands on the
         # done ticket's document, where its history is.
-        spec = _overflow_spec(
-            session, target, source, f"it is {target.state.value}, so its criteria are frozen."
-        )
-        new = _create(session, workspace, spec, [])
-        _relate(session, new, target)
-        return new, SurveyTicketAction.ROUTED_FROM_DONE, target, notes
+        raise _refuse_criteria(target, f"is {target.state.value}")
     stored = load_criteria(target.acceptance_criteria_json)
     merged = merge_criteria(stored, body.criteria, "append")
-    # The guard's own predicate, so the overflow route opens on exactly the
-    # writes `update_ticket_manual` would refuse — never one more, never one less.
+    # The guard's own predicate, so the refusal fires on exactly the writes
+    # `update_ticket_manual` would refuse — never one more, never one less.
     if would_grow_past(len(stored), len(merged), MAX_ACCEPTANCE_CRITERIA):
-        spec = _overflow_spec(
-            session,
+        raise _refuse_criteria(
             target,
-            source,
-            f"it holds {len(stored)} acceptance criteria, at or past the cap of {MAX_ACCEPTANCE_CRITERIA}.",
+            f"holds {len(stored)} acceptance criteria and this would take it past the cap "
+            f"of {MAX_ACCEPTANCE_CRITERIA}",
         )
-        new = _create(session, workspace, spec, [])
-        _relate(session, new, target)
-        return new, SurveyTicketAction.SPLIT, target, notes
+    if why := why_no_criteria(session, target, len(merged) - len(stored)):
+        raise _refuse_criteria(target, why)
     return target, SurveyTicketAction.APPENDED, None, notes
 
 
@@ -485,6 +475,8 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
             detail=f"{exc}\n\nSource {source.url}, pass {survey_pass.ordinal}. Nothing was retried.",
         )
         raise
+    # The pass's running total for this ticket, not this write's: see `survey_share`.
+    pass_total = added_by_pass(session, ticket.id, survey_pass.id) + len(added)
     for finding in findings:
         session.add(
             SurveyPassTicket(
@@ -493,7 +485,7 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
                 action=action,
                 finding_id=finding.id,
                 aimed_at_ticket_id=aimed_at.id if aimed_at else None,
-                criteria_added=len(added),
+                criteria_added=pass_total,
                 verified=True,
             )
         )

@@ -148,7 +148,7 @@ def m_stage_park_approvals(conn: Connection) -> None:
     """Columns for the one-shot waiver, and a re-kind of the parks already parked.
 
     A stage whose pre-dispatch check fails is parked on an approval
-    (``services.stage_parking``). That approval was raised as a WORKFLOW_GATE, so
+    (``services.stages.stage_parking``). That approval was raised as a WORKFLOW_GATE, so
     approving it ran the gate resolution and marked the stage DONE *without
     running it* — the ticket then advanced past a skipped ``implement``. The fix
     gives parks their own ApprovalKind; these columns carry the waiver that lets

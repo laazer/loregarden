@@ -1,0 +1,111 @@
+/* The dev floor case page (lg-hive-office-2783, D13). Tokens only, on the gallery's
+   precedent: a literal colour here would not reach a theme. */
+
+.hive-floor-cases {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  color: var(--tx);
+  background: var(--bg);
+}
+
+.hive-floor-cases__top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hive-floor-cases__empty {
+  color: var(--txm);
+  font-size: var(--fs-sm);
+  margin: 0;
+  max-width: 60ch;
+}
+
+.hive-floor-cases__lede,
+.hive-floor-cases__held,
+.hive-floor-cases__pending,
+.hive-floor-cases__sub {
+  color: var(--txm);
+  font-size: var(--fs-sm);
+  margin: 0;
+}
+
+.hive-floor-cases__index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hive-floor-cases__table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.hive-floor-cases__table caption {
+  text-align: left;
+  padding-bottom: 8px;
+  color: var(--txm);
+}
+
+.hive-floor-cases__table th,
+.hive-floor-cases__table td {
+  border: 1px solid var(--bd);
+  padding: 8px;
+  vertical-align: top;
+  text-align: left;
+}
+
+/* `.hive-sprite__cell` takes its height from its box and its width from the frame's
+   aspect, so the box has to carry one: without a height the cell renders at zero and
+   the page draws nothing at all. 60x84 is the example's 120x168 frame, halved. */
+.hive-floor-cases__body {
+  width: 60px;
+  height: 84px;
+}
+
+.hive-floor-cases__readout {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 0;
+}
+
+.hive-floor-cases__readout dt {
+  color: var(--txm);
+}
+
+.hive-floor-cases__readout dd {
+  margin: 0;
+}
+
+.hive-floor-cases__controls {
+  display: flex;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.hive-floor-cases__alert {
+  color: var(--red);
+  margin: 0;
+}
+
+/* `.hive-css` is `position: absolute; inset: 0` and reads its host as its CSS
+   container, so without a sized, relatively-positioned, `container-type: size` host
+   every sprite falls into document flow — the same host `.machine-floor__office`
+   gives it on the live page, copied rather than guessed at. */
+.hive-floor-cases__volume {
+  position: relative;
+  width: min(1200px, 100%);
+  height: clamp(360px, 46vh, 620px);
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg0);
+  container-type: size;
+}

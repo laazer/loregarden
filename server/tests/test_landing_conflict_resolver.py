@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+from unittest import mock
+from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import (
+    OrchestrationRunStatus,
     StageStatus,
     Ticket,
     TicketState,
@@ -29,7 +32,8 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session
-from tests.history_helpers import decision_kinds
+from tests.factories import make_orchestration_run
+from tests.history_helpers import decision_kinds, decision_payloads
 from tests.worktree_helpers import at_terminal_stage, blocking_text, commit_on, git, make_repo
 
 
@@ -94,14 +98,31 @@ def conflicted_fixture(session, workspace, repo, milestone):
     return ticket
 
 
-def _land(session, ticket):
+def _land(session, ticket, *, in_orchestration: bool = True):
+    """Land as the loop does: from inside a RUNNING orchestration
+    (`_handle_agentless_stage`), which then ends, so a test that starts its own
+    orchestration afterwards is not refused as a second one."""
+    live = None
+    if in_orchestration:
+        live = make_orchestration_run(
+            session,
+            workspace_id=ticket.workspace_id,
+            ticket_id=ticket.id,
+            run_code=f"ORCH-{uuid4().hex[:8]}",
+        )
+        live.status = OrchestrationRunStatus.RUNNING
+        session.add(live)
+        session.commit()
     orch = OrchestrationService(session)
     instance, stages = orch._resolve_stages(ticket)
-    return (
-        land_before_done(session, ticket, instance, stages, stage_key=ticket.workflow_stage_key),
-        instance,
-        stages,
+    derived = land_before_done(
+        session, ticket, instance, stages, stage_key=ticket.workflow_stage_key
     )
+    if live is not None:
+        live.status = OrchestrationRunStatus.SUCCEEDED
+        session.add(live)
+        session.commit()
+    return derived, instance, stages
 
 
 def test_a_conflict_arms_the_resolver_instead_of_blocking(session, conflicted):
@@ -214,8 +235,8 @@ def test_a_passing_run_never_marks_the_terminal_stage_done(session, conflicted):
     marks its stage DONE, and `set_stage_status` on the terminal stage derives
     `done` on the ticket — finishing it with the work unlanded."""
     from loregarden.models.domain import RunStatus
-    from loregarden.services.run_completion import _advance_clean_exit
-    from loregarden.services.stage_report import parse_stage_report
+    from loregarden.services.runs.run_completion import _advance_clean_exit
+    from loregarden.services.stages.stage_report import parse_stage_report
     from tests.factories import make_agent_run
 
     run = make_agent_run(
@@ -472,6 +493,39 @@ def test_the_sweep_finishes_a_ticket_whose_conflict_was_resolved(
     assert conflicted.state is TicketState.DONE
     assert git(repo, "merge-base", "--is-ancestor", conflicted.branch, target).returncode == 0
     assert "finished_cleared_landing" in decision_kinds(session, conflicted.id)
+
+
+def test_a_cleared_landing_whose_finish_blocks_again_says_so_and_is_not_counted(
+    session, conflicted, workspace, repo
+):
+    """Git predicted a clean landing; the landing itself still failed (a push, a
+    verification). 160 of the first 195 decision rows said "the landing now
+    succeeds" about exactly this."""
+    from loregarden.services import landing
+    from loregarden.services.land_ticket import LandResult
+    from loregarden.services.terminal_stage_sweep import finish_tickets_whose_landing_cleared
+
+    _blocked_on_landing(session, conflicted)
+    target = resolve_target_branch(session, conflicted, workspace, repo_root=repo)
+    _resolve_by_hand(repo, conflicted, target)
+    refused = LandResult(
+        ok=False, branch=conflicted.branch, target=target, detail="git push was rejected"
+    )
+
+    with mock.patch.object(landing, "land_ticket", return_value=refused):
+        finished = finish_tickets_whose_landing_cleared(session, ticket_id=conflicted.id)
+
+    session.refresh(conflicted)
+    assert conflicted.state is TicketState.BLOCKED, "setup: the finish must block again"
+    assert finished == []
+    [payload] = [
+        p
+        for p in decision_payloads(session, conflicted.id)
+        if p["decision"] == "finished_cleared_landing"
+    ]
+    assert "now succeeds" not in payload["reason"]
+    assert "did not complete" in payload["reason"]
+    assert payload["state"] == "blocked"
 
 
 def test_the_sweep_leaves_a_conflict_that_is_still_there(session, conflicted):

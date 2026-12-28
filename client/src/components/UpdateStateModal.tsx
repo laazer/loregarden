@@ -9,6 +9,9 @@ import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { ModalShell } from "./ui/ModalShell";
 import { stageStatusChoices } from "../lib/stageStatusChoices";
+import { isParking, type StatePatchDraft } from "../lib/stateUpdatePatch";
+import { PULL_REQUEST_PLACEHOLDER } from "../lib/waitEdits";
+import { Textarea } from "./ui/Textarea";
 
 export const TICKET_STATES: TicketState[] = [
   "backlog",
@@ -23,13 +26,7 @@ export const STATE_COLORS = TICKET_STATE_COLORS;
 
 export const STATE_LABELS = TICKET_STATE_LABELS;
 
-export interface StateUpdateDraft {
-  state: TicketState;
-  stateLocked: boolean;
-  workflowStageKey: string;
-  workflowStageStatus: StageStatus;
-  stageStatuses: Record<string, StageStatus>;
-}
+export type StateUpdateDraft = StatePatchDraft;
 
 interface WorkflowStageOption {
   key: string;
@@ -52,7 +49,19 @@ function draftFromTicket(ticket: TicketDetail): StateUpdateDraft {
     workflowStageKey: ticket.workflow_stage_key,
     workflowStageStatus: ticket.workflow_stage_status,
     stageStatuses: Object.fromEntries(ticket.stages.map((s) => [s.key, s.status])),
+    waitReason: "",
+    wakeAt: "",
+    waitsForPr: "",
   };
+}
+
+/** Tomorrow in the operator's zone, as yyyy-mm-dd: the earliest wake date the server takes. */
+function tomorrow(): string {
+  const day = new Date();
+  day.setDate(day.getDate() + 1);
+  const month = String(day.getMonth() + 1).padStart(2, "0");
+  const date = String(day.getDate()).padStart(2, "0");
+  return `${day.getFullYear()}-${month}-${date}`;
 }
 
 function draftsEqual(a: StateUpdateDraft, b: StateUpdateDraft): boolean {
@@ -61,6 +70,9 @@ function draftsEqual(a: StateUpdateDraft, b: StateUpdateDraft): boolean {
     a.stateLocked === b.stateLocked &&
     a.workflowStageKey === b.workflowStageKey &&
     a.workflowStageStatus === b.workflowStageStatus &&
+    a.waitReason === b.waitReason &&
+    a.wakeAt === b.wakeAt &&
+    a.waitsForPr === b.waitsForPr &&
     JSON.stringify(a.stageStatuses) === JSON.stringify(b.stageStatuses)
   );
 }
@@ -130,6 +142,8 @@ export function UpdateStateModal({
 
   const orderedStageKeys = ticket.stages.map((s) => s.key);
   const dirty = !draftsEqual(draft, original);
+  const parking = isParking(draft, original);
+  const missingReason = parking && !draft.waitReason.trim();
 
   const applyStageStatuses = (stageStatuses: Record<string, StageStatus>) => {
     setDraft((d) => d && { ...d, stageStatuses });
@@ -222,6 +236,45 @@ export function UpdateStateModal({
               <span className="modal-hint"> — always locked for won't do</span>
             )}
           </label>
+          {parking && (
+            <div className="modal-wait-fields">
+              <label className="modal-field">
+                <span className="modal-field-label">What is it waiting for?</span>
+                <Textarea
+                  required
+                  rows={2}
+                  value={draft.waitReason}
+                  disabled={isSaving}
+                  aria-describedby="park-wait-hint"
+                  onChange={(e) => setDraft((d) => d && { ...d, waitReason: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span className="modal-field-label">Until this pull request merges (optional)</span>
+                <Input
+                  value={draft.waitsForPr}
+                  disabled={isSaving}
+                  placeholder={PULL_REQUEST_PLACEHOLDER}
+                  onChange={(e) => setDraft((d) => d && { ...d, waitsForPr: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
+                <span className="modal-field-label">Look again on (optional)</span>
+                <Input
+                  type="date"
+                  min={tomorrow()}
+                  value={draft.wakeAt}
+                  disabled={isSaving}
+                  onChange={(e) => setDraft((d) => d && { ...d, wakeAt: e.target.value })}
+                />
+              </label>
+              <p id="park-wait-hint" className="modal-hint">
+                Parking keeps the rest of the subtree moving. Say what this ticket waits for, so
+                whoever looks next knows when it can move. Name a pull request in any repository and
+                the ticket resumes by itself when it merges.
+              </p>
+            </div>
+          )}
         </section>
 
         <section >
@@ -413,7 +466,8 @@ export function UpdateStateModal({
         </Button>
         <Button
           variant="primary"
-          disabled={isSaving || !dirty}
+          disabled={isSaving || !dirty || missingReason}
+          title={missingReason ? "Say what it is waiting for to park it" : undefined}
           onClick={() => onSave(draft, original)}
         >
           {isSaving ? "Saving…" : "Save changes"}

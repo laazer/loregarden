@@ -95,7 +95,7 @@ def test_concurrent_creates_with_the_same_explicit_external_id_never_duplicate(c
     assert "external_id already exists" in loser_message, loser_message
 
     with Session(isolated_db) as verify_session:
-        # A supplied id lands in legacy_external_id (services.ticket_ids spells the
+        # A supplied id lands in legacy_external_id (services.tickets.ticket_ids spells the
         # ticket's own), so that is where a duplicate would show up.
         rows = verify_session.exec(
             select(Ticket).where(Ticket.legacy_external_id == "racer-shared-slug")

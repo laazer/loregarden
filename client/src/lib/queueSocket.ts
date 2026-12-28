@@ -33,7 +33,7 @@ export interface RunLabels {
   /**
    * Whether an agent is actually on the ticket. The queue knows who holds a
    * slot, not whether the work behind it is still moving — see
-   * services/ticket_activity.py.
+   * services/tickets/ticket_activity.py.
    */
   ticket_activity?: string;
   /**
@@ -94,6 +94,17 @@ export interface ActiveRun extends RunLabels, RunEstimates {
   run_id: string;
   ticket_id: string;
   /**
+   * When the run took its slot, and when it last renewed its lease.
+   *
+   * REQUIRED and nullable rather than optional, deliberately: an absent key and
+   * a null are not the same thing, and the Hive floor turns the second into
+   * "the feed said nothing" rather than "the run is quiet"
+   * (`lg-hive-workplace-900`, R3). `get_active_runs` orders its cards by
+   * `assigned_at`, so the feed promises the order the floor draws.
+   */
+  assigned_at: string | null;
+  last_seen_at: string | null;
+  /**
    * Set when a whole ticket's pipeline holds the slot, rather than one stage.
    * The card's status is then the pipeline's — a lane keeps the slot between
    * stages, so the last stage's "succeeded" is not what the lane is doing.
@@ -115,9 +126,19 @@ export interface ActiveRun extends RunLabels, RunEstimates {
    */
   repair_route?: string;
   repair_attempts?: number;
+  /** The run's latest line worth reading (its own words, a tool call); empty before it writes one. */
+  activity_text?: string;
+  /** Seconds since the run wrote any log line, reasoning included; null before its first. */
+  activity_quiet_seconds?: number | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
+  /**
+   * The queue entry's own id, which it has from the moment it joins the line.
+   * `run_id` is "" until a lane reaches an orchestration entry, so this is the
+   * only identity every queued entry has (lg-carry-product-3508).
+   */
+  entry_id: string;
   run_id: string;
   ticket_id: string;
   position: number;
@@ -241,7 +262,7 @@ export interface QueueStatusSnapshot {
  * alongside each snapshot — see NOTIFIABLE_EVENTS in `queue_events.py`.
  */
 export interface QueueEvent {
-  type: "queue_promoted" | "run_completed" | "error";
+  type: "queue_promoted" | "run_completed" | "provider_switched" | "error";
   timestamp?: string;
   data?: {
     runId?: string;
@@ -253,6 +274,10 @@ export interface QueueEvent {
     ticketTitle?: string;
     stageKey?: string;
     agentId?: string;
+    /** `provider_switched` only: the provider the stage moved off, onto, and why. */
+    fromAdapter?: string;
+    toAdapter?: string;
+    cause?: string;
   };
 }
 
@@ -305,3 +330,7 @@ export class QueueSocket extends ReconnectingSocket<QueueSocketHandlers> {
     }
   }
 }
+
+/** How a queued entry is addressed: its run while it has one, else its own id. */
+export const queuedEntryId = (run: Pick<QueuedRun, 'run_id' | 'entry_id'>): string =>
+  run.run_id || run.entry_id;

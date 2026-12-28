@@ -72,6 +72,20 @@ export interface MemoryNodeVersion {
   /** Null when the writer did not say — not the same as an empty string. */
   superseded_by: string | null;
   change_note: string | null;
+  /**
+   * Who made the change, in words, resolved server-side from `superseded_by`.
+   * Exactly three forms: `"<agent_id> · <run_code>"` for a supervised run,
+   * `"an operator"`, or `"an unrecorded writer"`. Always present, because the
+   * raw `superseded_by` is an `agent_runs.id` and a 36-character uuid in a
+   * sentence is a dead end — see `services.memory_browser.node_record`.
+   */
+  writer_label: string;
+  /**
+   * The `agent_runs.id` behind `writer_label`, when there is a run to open.
+   * Null for an operator, for an unrecorded writer, and for a run that no
+   * longer exists.
+   */
+  writer_run_id: string | null;
 }
 
 /** The server's `MemoryOriginKind`. A null origin is "unknown", not any of these. */

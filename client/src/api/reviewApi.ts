@@ -94,8 +94,13 @@ export interface TicketReviewKit {
 /** Mirrors `ReviewCriterion` in `services/criterion_review.py`. */
 export interface ReviewCriterion {
   text: string;
-  /** Null when nobody recorded how it was answered for. */
-  disposition: "met" | "delegated" | "person" | null;
+  /** The criterion's stable id. */
+  id: string;
+  /** Set when no proof answers for it but one proved an earlier wording: that wording. */
+  proven_wording: string;
+  /** Null when nobody recorded how it was answered for; "waived" when a close
+   * delivered the work elsewhere, and `reason` says where. */
+  disposition: "met" | "delegated" | "person" | "waived" | null;
   ask: string;
   judges: PersonJudgment | null;
   reason: string;
@@ -182,7 +187,27 @@ export interface TryResult {
   error: string;
 }
 
+/** Mirrors `EvidenceShots` in `services/review_kit.py`: one evidence artifact's pictures. */
+export interface EvidenceShots {
+  artifact_id: string;
+  title: string;
+  /** Naive UTC, as artifact rows store it. */
+  created_at: string;
+  screenshots: ReviewScreenshot[];
+}
+
+/** Mirrors `TicketVisuals`: every picture agents attached to one ticket, newest first. */
+export interface TicketVisuals {
+  /** The UUID its captures are filed under. */
+  ticket_id: string;
+  items: EvidenceShots[];
+  /** Evidence artifacts whose kit no longer parses, by id. */
+  unreadable: string[];
+}
+
 export const reviewApi = {
+  ticketVisuals: (ticketId: string): Promise<TicketVisuals> =>
+    request<TicketVisuals>(`/api/tickets/${encodeURIComponent(ticketId)}/visuals`),
   queue: (workspaceSlug?: string): Promise<ReviewQueue> =>
     request<ReviewQueue>(
       workspaceSlug ? `/api/review/queue?workspace_slug=${encodeURIComponent(workspaceSlug)}` : "/api/review/queue",

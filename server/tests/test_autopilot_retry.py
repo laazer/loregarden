@@ -34,16 +34,17 @@ from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile, RetryBudgetConfig
 from loregarden.services.queue_repair import unblock_for_rerun
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     record_stage_retry_block,
     resolve_stage_retry_budget,
     stage_retry_budget_state,
 )
-from loregarden.services.ticket_rollup import reconcile_ancestors
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
     IMPLEMENT,
     REVIEWER,
@@ -215,6 +216,24 @@ def test_a_failed_stage_run_with_budget_left_is_retried(db_session, ticket, monk
     assert ticket.state is not TicketState.BLOCKED
 
 
+def test_a_block_whose_repair_turn_failed_is_not_retried(db_session, ticket, monkeypatch):
+    """settle_block escalated it to a person; the autopilot used to re-run it anyway,
+    because the stage-retry route answered before the spent repair turn was read
+    (lg-workflow-integrity-3043)."""
+    _script(
+        monkeypatch,
+        {
+            WORKER: (RunStatus.FAILED, "", "the tests are red and I could not see why"),
+            REPAIR_AGENT_ID: (RunStatus.FAILED, "", "still red; the fixture is wrong"),
+        },
+    )
+    BuiltinOrchestrator(db_session).execute(ticket, PROFILE, max_stages=10)
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+
+    assert retry_reason(db_session, ticket) is None
+
+
 # ---- the autopilot's side --------------------------------------------------
 
 
@@ -230,6 +249,9 @@ def _plan_root(session: Session, ticket: Ticket) -> Ticket:
     ticket.parent_ticket_id = root.id
     session.add(ticket)
     session.commit()
+    # The retried ticket is runnable work: a criteria-less leaf is never picked
+    # (lg-work-model-2853 AC1), and this suite is about the retry, not the hold.
+    make_runnable(session, ticket)
     set_autopilot(session, root.id, AutopilotUpdate(enabled=True), actor="t")
     return root
 
@@ -301,6 +323,9 @@ def _blocked_children(session: Session, workspace: Workspace) -> tuple[Ticket, l
         session.add(child)
         children.append(child)
     session.commit()
+    # Runnable work, so the breaker counts blocks and not the start hold
+    # (lg-work-model-2853 AC1): a criteria-less leaf is never picked at all.
+    make_runnable(session, *children)
     set_autopilot(session, root.id, AutopilotUpdate(enabled=True), actor="t")
     return root, children
 

@@ -9,8 +9,6 @@ export type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef };
 // Shared API type definitions for the Loregarden client.
 // Split out of client.ts so the module boundary separates data shapes from calls.
 
-import type { ChatPart } from "../components/chat/primitives/types";
-
 export type TicketState =
   | "backlog"
   | "in_progress"
@@ -22,11 +20,44 @@ export type TicketState =
 /**
  * What is executing on a ticket, which `state` does not say: most of the
  * in-progress pile is idle between stages. Derived server-side from the run
- * tables — see services/ticket_activity.py.
+ * tables — see services/tickets/ticket_activity.py.
  */
 export type TicketActivity = "running" | "awaiting" | "queued" | "idle";
 export type StageStatus = "pending" | "running" | "blocked" | "awaiting" | "done" | "wont_do";
 export type WorkItemType = "initiative" | "milestone" | "feature" | "capability" | "task" | "bug";
+
+/**
+ * Why a leaf piece will not be dispatched, and the one action that clears it.
+ *
+ * Runnable is derived, never stored: a leaf (no owned children) runs when it is
+ * not conceptual and has success criteria. A piece that fails either test gets
+ * a named start hold instead of silently never being picked. A hold is a
+ * refusal plus a history record — it is never a block, a `BlockKind` or a
+ * `WaitingOnRef` — so no surface renders it in the tone of a failure.
+ *
+ * Null for a runnable piece, and for every non-leaf: an assembly's own hold is
+ * `subtree_start_hold`, which is a different fact with a different owner.
+ */
+export type StartHoldCode = "conceptual" | "no_criteria";
+/** The single control offered: resolve_conceptual wins when both codes hold. */
+export type StartHoldClearAction = "resolve_conceptual" | "add_criteria";
+
+export interface StartHold {
+  /** Ordered `conceptual` then `no_criteria`; never empty on a real hold. */
+  codes: StartHoldCode[];
+  /** One short sentence per held code. */
+  reasons: Partial<Record<StartHoldCode, string>>;
+  clear_action: StartHoldClearAction;
+}
+
+/**
+ * What a piece points at to show its approach was tried or built, not only
+ * reasoned — required before its conceptual flag can be cleared. Discriminated,
+ * because the server refuses any other shape; empty means unset.
+ */
+export type ValidationReference =
+  | { kind: "ticket"; ticket_id: string }
+  | { kind: "artifact"; artifact_id: string };
 
 export interface TicketSummary {
   id: string;
@@ -67,6 +98,8 @@ export interface TicketSummary {
   /** The bottom of each unmet-prerequisite chain under it: what has to move
    *  first. Equal to the direct prerequisites when no chain is deeper than one. */
   root_blockers?: WaitingOnRef[];
+  /** Why this leaf will not be dispatched; null when it is runnable or is not a leaf. */
+  start_hold?: StartHold | null;
 }
 
 /** Board-wide counts: tickets per state, and how many are actually moving. */
@@ -90,7 +123,7 @@ export interface CalendarEventView {
   title: string;
   starts_at: string;
   ends_at: string | null;
-  kind: "cron" | "scheduled" | "one_time" | "plan" | "run";
+  kind: "cron" | "scheduled" | "one_time" | "plan" | "run" | "wake";
   ticket_id: string | null;
   description: string | null;
 }
@@ -176,10 +209,27 @@ export interface TicketDetail extends TicketSummary {
   } | null;
   description: string;
   acceptance_criteria: string[];
+  /** Each criterion's stable id, in the same order; sent back with an edit. */
+  acceptance_criterion_ids?: string[];
   /** The subset of `acceptance_criteria` an operator has checked off. */
   checked_acceptance_criteria: string[];
   /** What the spec ruled out of scope, each entry with its reason. */
   out_of_scope?: string[];
+  /**
+   * Work-model fields (design 2.1); the server has sent these since the
+   * work-model migration — see services/piece_model.py.
+   *
+   * `is_conceptual` plus an empty `acceptance_criteria` are what `start_hold`
+   * is derived from, and the estimate bounds are the range a baseline must sit
+   * inside. They are optional here because a fixture need not name them.
+   */
+  is_conceptual?: boolean;
+  estimate_low_cycles?: number | null;
+  estimate_high_cycles?: number | null;
+  /** Snapshotted when the conceptual flag was cleared; actual cycles are compared against it. */
+  baseline_estimate_cycles?: number | null;
+  /** What showed the approach was tried or built; null while unset. */
+  validation_reference?: ValidationReference | null;
   /** Tickets this one waits for (its prerequisites). */
   dependencies?: TicketDependencyRef[];
   /** Tickets waiting on this one. */
@@ -325,6 +375,11 @@ export interface LedgerAttempt {
   duration_seconds: number | null;
   /** The end of a failed run's stderr, where its error is; "" for any other run. */
   error_tail: string;
+  /** A run moved onto a fallback provider: the one it moved off, the one it ran
+   *  on, and why (a `ProviderUnavailableCause`). All "" on a run that did not switch. */
+  switched_from?: string;
+  ran_on?: string;
+  switch_cause?: string;
 }
 
 /** One contiguous stretch of work on a stage. */
@@ -385,8 +440,17 @@ export interface TicketArtifactItem {
   evidence_kind: string;
   commit_sha: string;
   created_at: string | null;
+  /** The FULL stored size, even when `content` below is only the head of it. */
   content_bytes: number;
   content: unknown;
+  /**
+   * Present, and only present, when the feed shortened this row's `content` to
+   * stay under its per-row bound. The single-artifact read path
+   * (`api.ticketArtifact`) returns the whole of it, unmarked.
+   */
+  content_truncated?: boolean;
+  /** UTF-8 size of the shortened `content`, beside `content_bytes` for the whole. */
+  content_shown_bytes?: number;
 }
 
 export interface TicketArtifactsFeed {
@@ -421,6 +485,9 @@ export interface HandoffEntry {
   from_agent: string;
   to_agent: string;
   required_items_met: number | null;
+  /** Required items whose claim still stands; null on a handoff from before the
+   * count had its own field, when `required_items_met` was that count. */
+  required_items_proven: number | null;
   total_required_items: number | null;
   checklist: HandoffItem[];
   note: string;
@@ -454,6 +521,19 @@ export interface McpServerView {
   rate_limit_per_min: number;
   /** Empty means never checked — not the same as checked and failing. */
   last_checked_at: string;
+  /**
+   * Why the last check ended the way it did, as a closed value rather than a
+   * sentence: one of `answered`, `http_error`, `not_json_rpc`,
+   * `refused_initialize`, `timed_out`, `not_configured`,
+   * `command_not_found`, `credential_missing`, `transport_error`, or
+   * `not_recorded` (nobody recorded one — never a guessed cause).
+   *
+   * This, and never `last_health_error` prose, is what the health badge reads.
+   * Kept a `string` like `transport` and `tool_policy` beside it, so a value
+   * this client has not met yet arrives rather than failing to parse.
+   */
+  last_health_outcome: string;
+  /** Derived server-side from the outcome: true only for `answered`. */
   last_health_ok: boolean;
   last_health_latency_ms: number;
   last_health_error: string;
@@ -593,6 +673,8 @@ export interface RuntimeOptions {
   claude_models: RuntimeOption[];
   cursor_models: RuntimeOption[];
   codex_models?: RuntimeOption[];
+  /** Models Codex runs but hides from its own picker; offered only when already pinned. */
+  codex_unlisted_models?: RuntimeOption[];
   lmstudio_models?: RuntimeOption[];
   opencode_models?: RuntimeOption[];
   claude_efforts?: RuntimeOption[];
@@ -742,10 +824,7 @@ export interface WorkspaceWorkflow {
 }
 
 // The approval and conversation shapes live in ./chatTypes, re-exported here so
-// existing importers keep resolving them from `api/types`. `TriageRunStatus` is
-// imported as well: a re-export does not bring a name into local scope, and the
-// studio session below is typed against it.
-import type { TriageRunStatus } from "./chatTypes";
+// existing importers keep resolving them from `api/types`.
 
 export type {
   AdapterCapabilities,
@@ -754,6 +833,7 @@ export type {
   Approval,
   BaxterChatSessionSummary,
   IgnoreEffect,
+  BaxterChatMessagePage,
   BaxterChatSnapshot,
   ChatAdvisoryCause,
   ChatAttachment,
@@ -820,44 +900,6 @@ export interface CreateTicketRequest {
   external_id?: string;
 }
 
-export interface TicketImportFile {
-  name: string;
-  content: string;
-}
-
-export interface TicketImportItem {
-  title: string;
-  work_item_type: WorkItemType;
-  description?: string;
-  acceptance_criteria?: string[];
-  priority?: number;
-  milestone?: string;
-  external_id?: string;
-  parent_external_id?: string;
-  parent_ticket_id?: string | null;
-  source_format?: string;
-  source_label?: string;
-  preview_markdown?: string;
-}
-
-export interface TicketImportPreviewResponse {
-  tickets: TicketImportItem[];
-  errors: string[];
-  warnings: string[];
-  total: number;
-  by_type: Record<string, number>;
-  formats: string[];
-  show_preview: boolean;
-  mode?: string;
-  studio_context?: Record<string, unknown> | null;
-}
-
-export interface TicketImportResult {
-  created_count: number;
-  ticket_ids: string[];
-  errors: string[];
-}
-
 export type {
   UsageBreakdownItem,
   UsageMeter,
@@ -876,7 +918,7 @@ export interface ImportedTicket {
   source_workspace?: string;
 }
 
-export interface TicketStudioDraftItem {
+export interface TicketPlanDraftItem {
   ref: string;
   work_item_type: WorkItemType;
   parent_ref: string | null;
@@ -886,77 +928,42 @@ export interface TicketStudioDraftItem {
   priority: number;
   /** Workflow this item commits onto; "" or absent inherits the workspace default. */
   workflow_template_slug?: string;
+  /**
+   * Workspace this item commits into; "" means the session's own workspace, and
+   * an `initiative` item commits into none. Validated against the session's plan
+   * workspaces.
+   */
+  workspace_slug: string;
+  /** Draft refs or existing external ids this item waits on. */
+  depends_on: string[];
+  /** Draft refs or existing external ids this item relates to. */
+  related_to: string[];
   selected: boolean;
 }
 
-export interface TicketStudioMessage {
-  id: string;
-  role: string;
-  content: string;
-  display_content?: string;
-  /** Resolved at write time and stored, so cards survive a reload. */
-  parts?: ChatPart[];
-  created_at: string;
-}
-
-export interface ReferenceRepo {
-  id: string;
-  workspace_slug: string;
-  url: string;
-  slug: string;
-  name: string;
-  local_path: string;
-  default_branch: string;
-  head_sha: string;
-  notes: string;
-  cloned: boolean;
-  last_synced_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export type SurveyVerdict = "adopt" | "adapt" | "inspire" | "skip";
-
-export interface TicketStudioSurveyFinding {
+/** One row of the approved planning-document index; bodies are written after commit. */
+export interface TicketPlanDocument {
   ref: string;
+  ticket_ref: string;
+  kind: string;
   title: string;
-  repo_slug: string;
-  source_paths: string[];
-  what_it_gives: string;
-  fit: string;
-  risks: string;
-  verdict: SurveyVerdict;
-  effort: string;
-  selected: boolean;
-}
-
-export interface TicketStudioSession {
-  id: string;
-  workspace_slug: string;
-  title: string;
-  brief: string;
-  parent_ticket_id: string | null;
-  parent_ticket_title: string;
-  status: "draft" | "committed";
   summary: string;
-  clarifying_questions: string[];
-  clarifying_answers: string[];
-  clarifying_resolved: boolean;
-  draft: TicketStudioDraftItem[];
-  messages: TicketStudioMessage[];
-  runtime: WorkspaceRuntimeSettings;
-  is_preview: boolean;
-  imported_tickets: ImportedTicket[];
-  /** Server-derived, so a reload mid-turn still shows the scoper working. */
-  run_status: TriageRunStatus;
-  active_turn_id: string | null;
-  reference_repos: ReferenceRepo[];
-  survey: TicketStudioSurveyFinding[];
-  created_at: string;
-  updated_at: string;
 }
 
-export interface TicketStudioCommitResult {
+/**
+ * The commit ledger, readable from the session read WHILE a commit runs, which
+ * is where the in-flight and half-commit copy reads its counts from.
+ */
+export interface TicketPlanCommitLedger {
+  /** Draft ref to the external id created for it. */
+  items: Record<string, string>;
+  /** Edges already written, as opaque keys. */
+  edges: string[];
+  total_items: number;
+  total_edges: number;
+}
+
+export interface TicketPlanCommitResult {
   session_id: string;
   created_ticket_ids: string[];
   created_count: number;
@@ -997,6 +1004,8 @@ export interface AutoFixAttempt {
 export interface CIStatusResponse {
   ci_status: CIRunResult | null;
   auto_fix_history: AutoFixAttempt[];
+  /** Why the loop is not fixing a failing result (`CIService.withheld`); null when it would or nothing fails. */
+  auto_fix_withheld: string | null;
 }
 
 /** Where a ticket's landed work stands against the base (`services/base_delivery.py`). */
@@ -1015,6 +1024,8 @@ export interface Delivery {
   /** The root's pending "Publish failed" card, and what it says, when there is one. */
   publish_card_id: string;
   publish_failure: string;
+  /** What loregarden is doing about a failed landing before it asks a person; "" for nothing. */
+  landing_repair: string;
 }
 
 /** Why a done ticket's ship is not green. `pr_number`/`pr_url` are null iff never_reached_remote. */
@@ -1070,5 +1081,44 @@ export interface WorkflowReassignmentPreview {
 }
 
 export type * from "./gateTypes";
+export type * from "./ticketImportTypes";
 export type * from "./editorTypes";
 export type * from "./studioTypes";
+
+/** Why a provider is refusing work (server `ProviderUnavailableCause`). */
+export type ProviderUnavailableCause =
+  | "usage_limit"
+  | "binary_missing"
+  | "auth_failure"
+  | "transient_budget_exhausted"
+  | "harness_blocked"
+  | "provider_error"
+  | "model_unavailable";
+
+/** One entry of a workspace's provider fallback order, as saved. */
+export interface FallbackChainEntry {
+  adapter: string;
+  model: string;
+  effort: string;
+}
+
+/** A saved entry with what this machine can see about it. */
+export interface FallbackChainEntryStatus extends FallbackChainEntry {
+  installed: boolean;
+  /** null: this process has no credential source to read for that provider. */
+  sign_in_detected: boolean | null;
+}
+
+/** A live mark that a provider is refusing work in the workspace. */
+export interface ProviderUnavailabilityView {
+  adapter: string;
+  cause: ProviderUnavailableCause;
+  reset_at: string | null;
+  detail: string;
+  recorded_at: string;
+}
+
+export interface FallbackChainState {
+  entries: FallbackChainEntryStatus[];
+  unavailable: ProviderUnavailabilityView[];
+}

@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { mergeQueueApi, type MergeQueueEntry, type PrCycleView } from "../../../../api/mergeQueueApi";
 import type { PullRequestCheck, PullRequestStatus } from "../../../../api/ticketPullRequestApi";
 import { PrCyclePrimitive } from "../PrCyclePrimitive";
 import { planPrCycle } from "../prCycle";
-import type { PrCyclePart } from "../types";
+import { SupersededPrCycles, supersededPrCycleParts } from "../prCycleThread";
+import { useToastStore } from "../../../../state/toastStore";
+import type { PrCyclePart, PrimitiveSubmit } from "../types";
 
 jest.mock("../../../../api/mergeQueueApi", () => {
   const actual = jest.requireActual("../../../../api/mergeQueueApi");
@@ -108,12 +110,18 @@ describe("planPrCycle", () => {
   });
 });
 
-function renderCard(part: PrCyclePart, onSubmit?: (content: string) => void) {
+function renderCard(
+  part: PrCyclePart,
+  onSubmit?: PrimitiveSubmit,
+  superseded: ReadonlySet<object> = new Set(),
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <PrCyclePrimitive part={part} onSubmit={onSubmit} />
+        <SupersededPrCycles.Provider value={superseded as ReadonlySet<PrCyclePart>}>
+          <PrCyclePrimitive part={part} onSubmit={onSubmit} />
+        </SupersededPrCycles.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -132,6 +140,38 @@ describe("PrCyclePrimitive", () => {
     expect(onSubmit.mock.calls[0][0]).toContain("client-tests: 3 failed");
     expect(screen.getByRole("button", { name: "Repair requested" })).toBeDisabled();
     expect(mockApi.prCycle).not.toHaveBeenCalled();
+  });
+
+  it("says Repair requested only once the thread took the message", async () => {
+    let accept: (value: unknown) => void = () => undefined;
+    const onSubmit = jest.fn(() => new Promise((resolve) => (accept = resolve)));
+    renderCard({ ...PART, pre_push: "failed", pre_push_detail: "client-tests: 3 failed" }, onSubmit);
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+    expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Sending…" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => accept(undefined));
+    expect(screen.getByRole("button", { name: "Repair requested" })).toBeDisabled();
+  });
+
+  it("toasts a refused repair and offers Repair again", async () => {
+    useToastStore.setState({ toasts: [] });
+    const onSubmit = jest
+      .fn()
+      .mockRejectedValue(new Error("Message b9e6 is not a question in this conversation, so there is nothing to answer."));
+    renderCard({ ...PART, pre_push: "failed", pre_push_detail: "client-tests: 3 failed" }, onSubmit);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+    });
+
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast).toMatchObject({ tone: "error", title: "Send message failed" });
+    expect(toast.message).toContain("not a question");
+    expect(screen.queryByRole("button", { name: "Repair requested" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Repair" })).toBeEnabled();
   });
 
   it("offers no repair outside a thread", () => {
@@ -180,5 +220,77 @@ describe("PrCyclePrimitive", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("HTTP 502: bad gateway"));
     expect(screen.getByRole("button", { name: "Can't read PR" })).toBeDisabled();
+  });
+});
+
+describe("supersededPrCycleParts", () => {
+  it("marks every card for a branch but the newest, and leaves other branches alone", () => {
+    const first = { ...PART, pre_push: "failed" as const };
+    const second = { ...PART };
+    const other = { ...PART, branch: "chat/other" };
+    const otherWorkspace = { ...PART, workspace_slug: "loremaker" };
+    const text = { primitive: "text" as const, content: "pushed again" };
+    const messages = [
+      { id: "m1", role: "assistant", content: "", parts: [first, other] },
+      { id: "m2", role: "assistant", content: "", parts: [text, second, otherWorkspace] },
+    ] as unknown as Parameters<typeof supersededPrCycleParts>[0];
+
+    const superseded = supersededPrCycleParts(messages);
+
+    expect([...superseded]).toEqual([first]);
+  });
+});
+
+describe("PrCyclePrimitive, abandoned", () => {
+  beforeEach(() => jest.resetAllMocks());
+
+  it("collapses a card a later push replaced, without asking GitHub or offering Repair", () => {
+    const part = { ...PART, pre_push: "failed" as const };
+    renderCard(part, jest.fn(), new Set([part]));
+
+    expect(screen.getByText("Superseded")).toBeInTheDocument();
+    expect(screen.getByText("A later push of this branch replaced this card")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Way to the base" })).toBeNull();
+  });
+
+  it("asks GitHub nothing for a replaced card nobody opened", () => {
+    const part = { ...PART };
+    renderCard(part, undefined, new Set([part]));
+
+    expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(mockApi.prCycle).not.toHaveBeenCalled();
+  });
+
+  it("opens a replaced card on Show, and reads GitHub only then", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr()));
+    const part = { ...PART };
+    renderCard(part, undefined, new Set([part]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    expect(await screen.findByRole("button", { name: "Enqueue PR" })).toBeInTheDocument();
+    expect(mockApi.prCycle).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("list", { name: "Way to the base" })).toBeInTheDocument();
+  });
+
+  it("collapses a card whose PR was closed without merging", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr({ state: "closed" })));
+    renderCard(PART);
+
+    expect(await screen.findByText("PR #42 was closed without merging")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Way to the base" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    expect(screen.getByRole("list", { name: "Way to the base" })).toBeInTheDocument();
+  });
+
+  it("keeps the newest card for a branch open", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr()));
+    renderCard(PART, undefined, new Set([{ ...PART }]));
+
+    expect(await screen.findByRole("button", { name: "Enqueue PR" })).toBeInTheDocument();
+    expect(screen.queryByText("Superseded")).toBeNull();
   });
 });

@@ -49,7 +49,7 @@ _APPEND_ATTEMPTS = 10
 #: megabyte. The stored column is returned whole by ``GET /views``, so the byte
 #: cap is what stops one write from making every later read of that workspace
 #: expensive. Generous against any real layout: 256 panes leave a kilobyte of
-#: settings each.  Same shape as ``composer_note_service.MAX_NOTE_BYTES``.
+#: settings each.
 MAX_LAYOUT_BYTES = 256_000
 
 #: A page key names a built-in page from the client's ``AppPage`` union — a

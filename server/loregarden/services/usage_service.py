@@ -7,16 +7,27 @@ import platform
 import re
 import sqlite3
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 from loregarden.config import settings
-from loregarden.services import claude_session_usage, codex_usage
+from loregarden.core.timestamps import iso_from_text
+from loregarden.services import (
+    claude_header_usage,
+    claude_rate_limit_events,
+    claude_session_usage,
+    codex_usage,
+)
 from loregarden.services.cli_settings import resolve_effective_adapter, resolve_model_for_adapter
 from loregarden.services.transcript_token_index import TranscriptRow, scan_tokens_by_model
+from loregarden.services.usage_breakdown import (
+    UsageBreakdownItem,
+    cached_share,
+    share_percent,
+)
 from loregarden.services.usage_rate_limit import (
     credential_fingerprint,
     provider_label,
@@ -43,22 +54,6 @@ CLAUDE_REFRESH_URL = "https://platform.claude.com/v1/oauth/token"
 CURSOR_USAGE_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
 CURSOR_PLAN_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo"
 CURSOR_ACCESS_KEY = "cursorAuth/accessToken"
-
-
-@dataclass
-class UsageBreakdownItem:
-    name: str
-    amount: float
-    unit: str
-    share_percent: float
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "amount": round(self.amount, 2),
-            "unit": self.unit,
-            "share_percent": round(self.share_percent, 1),
-        }
 
 
 @dataclass
@@ -143,15 +138,6 @@ def _iso_from_epoch_ms(value: Any) -> str | None:
         return None
     seconds = number / 1000 if abs(number) >= 1e10 else number
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
-
-
-def _iso_from_text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat()
-    except ValueError:
-        return None
 
 
 def _as_number(value: Any) -> float | None:
@@ -413,7 +399,7 @@ def _append_claude_window(
             limit=100.0,
             unit="percent",
             percent_used=used,
-            resets_at=_iso_from_text(window.get("resets_at"))
+            resets_at=iso_from_text(window.get("resets_at"))
             or _iso_from_epoch_ms(window.get("resets_at")),
             status=_meter_status(used),
         )
@@ -448,7 +434,7 @@ def _append_claude_scoped_limit(
                 limit=100.0,
                 unit="percent",
                 percent_used=used,
-                resets_at=_iso_from_text(entry.get("resets_at"))
+                resets_at=iso_from_text(entry.get("resets_at"))
                 or _iso_from_epoch_ms(entry.get("resets_at")),
                 status=_meter_status(used),
             )
@@ -530,6 +516,28 @@ def _row_model(row: dict[str, Any]) -> str:
     return str(model or "unknown").strip() or "unknown"
 
 
+def _row_key(row: dict[str, Any]) -> str:
+    """The identity of the API request a transcript row belongs to.
+
+    Claude Code writes one ``assistant`` row per content block of a single
+    response and stamps every one of them with the same ``requestId``, so that
+    is the unit the breakdown counts. ``message.id`` and the row's own ``uuid``
+    are fallbacks for writers that omit it; a row carrying none of the three is
+    returned keyless, and the index gives it an identity of its own rather than
+    letting it collapse with another unnamed row.
+    """
+    message = row.get("message")
+    # The envelope is another tool's payload, not our schema, and `_transcript_row`
+    # waives the same check one frame up for the same reason: a row that is not
+    # an object is not ours to model, it is one we decline to name.
+    nested = message if isinstance(message, dict) else {}  # py-org: allow-isinstance
+    for candidate in (row.get("requestId"), nested.get("id"), row.get("uuid")):
+        named = str(candidate or "").strip()
+        if named:
+            return named
+    return ""
+
+
 def _transcript_row(line: str) -> TranscriptRow | None:
     """One transcript line as an accounted row, or ``None`` if it spends nothing."""
     if '"usage"' not in line:
@@ -537,8 +545,9 @@ def _transcript_row(line: str) -> TranscriptRow | None:
     try:
         row = json.loads(line)
     except json.JSONDecodeError:
-        # silent-ok: one half-flushed JSONL row out of millions; every
-        # other row in the transcript is still counted
+        # The scanner hands over complete lines only, so this is a corrupt row
+        # whose tokens go missing from the breakdown; every other row counts.
+        logger.warning("unparseable transcript row left out of usage: %.120s", line)
         return None
     # A transcript row is a foreign payload written by another tool, and a line
     # that is not an object is not ours to model.
@@ -559,6 +568,7 @@ def _transcript_row(line: str) -> TranscriptRow | None:
         timestamp=_row_timestamp(row),
         model=_row_model(row),
         tokens=tokens,
+        key=_row_key(row),
     )
 
 
@@ -581,7 +591,7 @@ def _scan_claude_logs(days_back: int = 7) -> list[UsageBreakdownItem]:
             name=name,
             amount=amount,
             unit="tokens",
-            share_percent=amount / grand_total * 100 if grand_total else 0,
+            share_percent=share_percent(amount, grand_total),
         )
         for name, amount in totals.items()
     ]
@@ -820,31 +830,72 @@ def _claude_usage_from_session_key(
     )
 
 
+def _claude_usage_from_headers(
+    client: httpx.Client,
+    oauth_result: ProviderUsage,
+) -> ProviderUsage | None:
+    """Second attempt at live meters: the rate-limit headers of a one-token call.
+
+    Works with the inference-scoped setup token the OAuth route refuses. Returns
+    None with no credential at all, leaving the OAuth result's login diagnosis
+    in place. A failed probe returns its own error, since once a token exists
+    the probe's failure is the actionable one. Rate-limit bookkeeping is carried
+    over from the OAuth attempt, as in the session-key route.
+    """
+    oauth = _claude_oauth()
+    access_token = str((oauth or {}).get("accessToken") or "").strip()
+    if not access_token:
+        return None
+    carried = {
+        "provider": "claude",
+        "plan": oauth_result.plan,
+        "logged_in": True,
+        "breakdown": oauth_result.breakdown or _scan_claude_logs(),
+        "rate_limited_until": oauth_result.rate_limited_until,
+        "rate_limit_streak": oauth_result.rate_limit_streak,
+        "rate_limited_credential": oauth_result.rate_limited_credential,
+    }
+    try:
+        body = claude_header_usage.fetch_usage_body(client, access_token)
+    except claude_header_usage.HeaderUsageUnavailable as exc:
+        return ProviderUsage(**carried, error=exc.message)
+    return ProviderUsage(**carried, meters=_claude_meters_from_body(body))
+
+
 def _fetch_claude_usage(
     client: httpx.Client,
     cache_entry: dict[str, Any] | None = None,
 ) -> ProviderUsage:
-    """Live Claude usage, preferring OAuth and falling back to the session key.
+    """Live Claude usage: OAuth, then the header probe, then the session key.
 
     The OAuth route is tried first because it's the official one. It can fail
     with no usable credential at all, or succeed at the HTTP level yet yield no
     meters if the payload shape moves — both are treated as "no live data" and
-    hand off to the fallback.
+    hand off to the fallbacks. The header probe comes before the session key
+    because it needs only the credential the OAuth route already read.
     """
     oauth_result = _fetch_claude_usage_oauth(client, cache_entry)
     if oauth_result.meters:
         return oauth_result
-    return _claude_usage_from_session_key(client, oauth_result) or oauth_result
+    header_result = _claude_usage_from_headers(client, oauth_result)
+    if header_result is not None and header_result.meters:
+        return header_result
+    fallback = header_result or oauth_result
+    live = _claude_usage_from_session_key(client, fallback) or fallback
+    return live if live.meters else _claude_usage_from_run_events(live)
 
 
-def _cursor_state_db() -> Path:
-    home = Path.home()
-    if platform.system() == "Darwin":
-        return home / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA", "")
-        return Path(appdata) / "Cursor/User/globalStorage/state.vscdb"
-    return home / ".config/Cursor/User/globalStorage/state.vscdb"
+def _claude_usage_from_run_events(live: ProviderUsage) -> ProviderUsage:
+    """Last resort: the limits our own runs' ``rate_limit_event`` lines reported.
+
+    Keeps the live routes' error beside the meters, and stamps ``observed_at``
+    so the modal says how old the reading is.
+    """
+    body, observed_at = claude_rate_limit_events.observed_body()
+    meters = _claude_meters_from_body(body)
+    if not meters:
+        return live
+    return replace(live, meters=meters, observed_at=observed_at)
 
 
 def _read_cursor_access_token() -> str | None:
@@ -957,7 +1008,7 @@ def _scan_cursor_activity(days_back: int = 7) -> list[UsageBreakdownItem]:
             name=name,
             amount=float(count),
             unit="events",
-            share_percent=count / grand_total * 100 if grand_total else 0,
+            share_percent=share_percent(count, grand_total),
         )
         for name, count in sorted(totals.items(), key=lambda item: item[1], reverse=True)
     ][:8]
@@ -1191,7 +1242,11 @@ def _breakdown_from_cache(rows: Any) -> list[UsageBreakdownItem]:
                 name=str(row.get("name") or ""),
                 amount=float(row.get("amount") or 0),
                 unit=str(row.get("unit") or ""),
-                share_percent=float(row.get("share_percent") or 0),
+                # Not `or 0`: a null written by the producer above, or a row
+                # cached before this change carried the key at all, is
+                # not-applicable. Coercing it here would reintroduce the
+                # defect one layer down, after the fix.
+                share_percent=cached_share(row.get("share_percent")),
             )
         )
     return items
@@ -1205,7 +1260,9 @@ def _provider_from_cache_entry(data: dict[str, Any]) -> ProviderUsage:
         error=None,
         meters=_meters_from_cache(data.get("meters")),
         breakdown=_breakdown_from_cache(data.get("breakdown")),
-        cached_at=data.get("cached_at"),
+        # A local fallback reading (Codex transcripts) can be days older than the
+        # write that cached it; its own time is the age of the numbers.
+        cached_at=data.get("observed_at") or data.get("cached_at"),
     )
 
 
@@ -1369,7 +1426,7 @@ def get_usage_snapshot() -> dict[str, Any]:
             _fetch_codex_usage(client, cache.get("codex")),
         ]
 
-    active_adapter = resolve_effective_adapter(agent_adapter="", workspace=None)
+    active_adapter = resolve_effective_adapter(workspace=None)
 
     updated_cache = dict(cache)
     resolved_providers: list[ProviderUsage] = []
@@ -1414,7 +1471,7 @@ def snapshot_from_stored_cache() -> dict[str, Any] | None:
     ]
     if not providers:
         return None
-    active_adapter = resolve_effective_adapter(agent_adapter="", workspace=None)
+    active_adapter = resolve_effective_adapter(workspace=None)
     for provider in providers:
         provider.from_cache = True
         _apply_configured_model(provider, active_adapter)

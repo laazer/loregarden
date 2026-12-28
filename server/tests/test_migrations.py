@@ -5,6 +5,7 @@ from loregarden.db.migrations import MIGRATIONS, apply_migrations
 from loregarden.models.domain import BoundaryVerdict
 from sqlalchemy import text
 from sqlmodel import SQLModel, create_engine
+from tests.role_refresh_helpers import seed_body
 
 
 def _columns(engine, table: str) -> set[str]:
@@ -1108,7 +1109,6 @@ def test_a_sentinel_less_design_agent_is_repaired(tmp_path):
             name="UI Design Decision Maker",
             description="",
             role_body="You are a UI/UX design agent. Output a design document.",
-            adapter="claude",
             timeout=600,
             default_skill="autopilot",
             mcp_enabled=True,
@@ -1175,7 +1175,6 @@ def test_an_operator_edited_design_agent_is_left_alone(tmp_path, caplog):
                 name="UI Design Decision Maker",
                 description="",
                 role_body="Hand-written by the operator.",
-                adapter="claude",
                 timeout=600,
                 default_skill="",
                 mcp_enabled=True,
@@ -1389,7 +1388,6 @@ def test_the_design_agent_can_use_the_tools_its_brief_names(tmp_path):
                 name="UI Design Decision Maker",
                 description="",
                 role_body="LOREGARDEN_STAGE_REPORT",
-                adapter="claude",
                 timeout=600,
                 default_skill="",
                 mcp_enabled=True,
@@ -1560,13 +1558,11 @@ def test_implement_must_show_the_change_working(tmp_path):
 def test_implementer_roles_explain_how_to_show_it_working():
     """A stage required to produce evidence with a role that never mentions it
     blocks an agent that was never told."""
-    from loregarden.config import settings
-
     for role in (
         "agents/5_backend_implementer/backend_implementer_v1.md",
         "agents/6_frontend_implementer/frontend_implementer_v1.md",
     ):
-        body = (settings.agent_context_dir / role).read_text(encoding="utf-8")
+        body = seed_body(role)
         assert "loregarden_attach_evidence" in body
         assert "real_surface" in body
 
@@ -1576,7 +1572,7 @@ def test_a_database_migrated_by_newer_code_is_called_out(tmp_path, caplog):
     import logging
 
     from loregarden.db.migrations import MIGRATIONS
-    from loregarden.db.migrations_runner import _warn_if_database_is_ahead
+    from loregarden.db.migrations_runner import _build_checkout, _warn_if_database_is_ahead
 
     engine = create_engine(f"sqlite:///{tmp_path / 'ahead.db'}")
     SQLModel.metadata.create_all(engine)
@@ -1592,6 +1588,12 @@ def test_a_database_migrated_by_newer_code_is_called_out(tmp_path, caplog):
 
     assert unknown == ["9999_from_the_future"]
     assert "9999_from_the_future" in caplog.text
+    # lg-carry-product-3368: a reader could not tell the dev server's build from
+    # the CLI's from the chat worktree the turn ran in, because the refusal named
+    # no checkout. It names the one this build was imported from.
+    build_checkout = str(_build_checkout())
+    assert build_checkout in caplog.text
+    assert "merge --ff-only" in caplog.text
 
 
 def test_a_current_database_is_not_flagged_as_ahead(tmp_path):

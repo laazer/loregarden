@@ -3,7 +3,7 @@ import json
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Ticket
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_discovery import (
+from loregarden.services.tickets.ticket_discovery import (
     list_tickets_mcp,
     looks_like_ticket_uuid,
     ticket_neighbors_mcp,

@@ -16,7 +16,7 @@ interface DashboardSectionProps {
   id: string;
   title: string;
   /** Shown beside the title, e.g. "8 open". Omitted while the count is unknown. */
-  count?: string;
+  count?: ReactNode;
   /** The section's own controls (a filter, a link), right of the title. */
   actions?: ReactNode;
   /** The read(s) this section renders; their loading and error states are drawn here. */
@@ -78,7 +78,8 @@ export function DashboardSection({
   return (
     <section className="wsd-section" aria-labelledby={headingId}>
       <header className="wsd-section-header">
-        <h2 id={headingId}>
+        {/* Focusable by script only: where focus goes when a control in the body removes itself. */}
+        <h2 id={headingId} tabIndex={-1}>
           {title}
           {count !== undefined && !pending && !failed ? <span className="wsd-section-count"> {count}</span> : null}
         </h2>

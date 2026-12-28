@@ -31,6 +31,16 @@ interface Created {
   gatesError: unknown;
 }
 
+/** The folder most of these repositories sit in, or undefined when there are none. */
+function commonParent(roots: string[]): string | undefined {
+  const counts = new Map<string, number>();
+  for (const root of roots) {
+    const parent = root.slice(0, root.lastIndexOf("/"));
+    if (parent) counts.set(parent, (counts.get(parent) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort(([, a], [, b]) => b - a)[0]?.[0];
+}
+
 /** Run a step after the workspace exists; its failure is reported, never thrown past the add. */
 async function afterAdd(step: () => Promise<unknown>): Promise<unknown> {
   try {
@@ -65,6 +75,7 @@ export function refreshAfterWorkspaceAdded(queryClient: QueryClient): void {
 
 export function AddWorkspaceFlow({ existingSlugs, onClose, onCreated }: AddWorkspaceFlowProps) {
   const queryClient = useQueryClient();
+  const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: api.workspaces });
   const workflowTemplates = useQuery({ queryKey: ["workflow-templates"], queryFn: api.workflowTemplates });
   const create = useMutation({
     meta: { errorTitle: "Create workspace" },
@@ -106,6 +117,7 @@ export function AddWorkspaceFlow({ existingSlugs, onClose, onCreated }: AddWorks
       open
       templates={workflowTemplates.data ?? []}
       existingSlugs={existingSlugs}
+      browseFrom={commonParent((workspaces.data ?? []).filter((w) => !w.archived_at).map((w) => w.repo_root))}
       isSaving={create.isPending}
       errorMessage={
         create.error

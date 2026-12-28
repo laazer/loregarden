@@ -93,6 +93,12 @@ export interface ChatBranch {
   branch: string;
   parent_branch: string;
   worktree_path: string;
+  /** The thread's workspace, for reading the branch's pull request; "" for none. */
+  workspace_slug: string;
+  /** Commits on the branch that the base does not have; null when git could not count. */
+  commits_ahead: number | null;
+  /** Of those, commits no remote has either; null when git could not count. */
+  unpushed_commits: number | null;
 }
 
 export interface FeatureLoopStartRequest {

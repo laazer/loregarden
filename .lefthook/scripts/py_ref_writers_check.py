@@ -40,7 +40,6 @@ Usage: py_ref_writers_check.py [--repo R --scope S [--base B]] [files...]
 
 import ast
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
 _LEFTHOOK_SCRIPTS = Path(__file__).resolve().parent
@@ -53,16 +52,15 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    LineGate,
+)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
-    GateInvocation,
-    UnexaminableError,
     UnexaminableFileError,
-    parse_gate_argv,
     parse_python_source,
     read_source_text,
-    resolve_gate_scope,
 )
-from py_organization_check import python_files_in_scope  # noqa: E402 - path set above
+from py_organization_check import python_files_except  # noqa: E402 - path set above
 
 #: The module that owns branch moves: the only one allowed to write refs bare.
 _OWNER_SUFFIX = ("loregarden", "services", "integration_branch_moves.py")
@@ -199,55 +197,21 @@ def violations_in(path: Path, *, repo: Path | None) -> list[tuple[int, int, str]
     return sorted(found)
 
 
-def _graded_files(repo: Path | None, candidates: Sequence[Path], discovered: bool) -> list[Path]:
-    in_scope = python_files_in_scope(repo, candidates, discovered)
-    return [path for path in in_scope if not _is_exempt(path)]
+_graded_files = python_files_except(_is_exempt)
+
+
+GATE = LineGate(
+    select=_graded_files,
+    located=lambda path, repo: violations_in(path, repo=repo),
+    passed="ref writer check passed.",
+    headline="Branch moved outside its owner:",
+    why="A bare ref write can drop a landing no base holds, and leaves no record of who did it.",
+    help_text=_HELP,
+)
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
-
-
-def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
-    if not run.files:
-        return 0
-
-    failures: list[str] = []
-    for path in run.files:
-        touched = run.touched_lines(path)
-        for lineno, end, message in violations_in(path, repo=run.repo):
-            # A call is this change's when any of its lines is: a moved argument
-            # or a new waiver line is an edit to the call.
-            if touched is not None and not touched & set(range(lineno, end + 1)):
-                continue
-            failures.append(f"   {path}:{lineno}: {message}")
-
-    if not failures:
-        print(f"{invocation.label}: ref writer check passed.")
-        return 0
-
-    print(f"{invocation.label}: ❌ Branch moved outside its owner:")
-    print(
-        "   A bare ref write can drop a landing no base holds, and leaves no record of who did it."
-    )
-    print()
-    for failure in failures:
-        print(failure)
-    print(_HELP)
-    return 1
+    return GATE.main(argv)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,235 @@
+/**
+ * The Machine Floor — the office, its question, and the list beside it.
+ *
+ * `lg-hive-workplace-900`. The row is a list item with a name and three short
+ * tags, never a table row: the elapsed time and the staleness are in its
+ * `aria-label`, and a fifth visible field would make it one.
+ */
+
+.machine-floor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 24px;
+  overflow: auto;
+}
+
+.machine-floor__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.machine-floor__question {
+  margin: 0;
+  font-family: var(--ui);
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.machine-floor__stale {
+  font-size: var(--fs-small);
+  color: var(--aml);
+}
+
+.machine-floor__cold {
+  margin: 0;
+  padding: 24px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg2);
+  color: var(--rdl);
+  font-size: var(--fs-body);
+}
+
+.machine-floor__summary {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  font-size: var(--fs-body);
+  color: var(--txm);
+}
+
+.machine-floor__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-floor__sep {
+  color: var(--txl);
+}
+
+.machine-floor__awaiting {
+  font-size: var(--fs-body);
+  color: var(--aml);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.machine-floor__awaiting:disabled {
+  color: var(--txl);
+  text-decoration: none;
+}
+
+.machine-floor__surplus {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--aml);
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-floor__empty {
+  margin: 0;
+  padding: 16px 0;
+  font-size: var(--fs-body);
+  color: var(--txm);
+}
+
+/*
+ * The office's host.
+ *
+ * `.hive-css` is `position: absolute; inset: 0` and letterboxes itself to the
+ * map's aspect inside this box, so it needs a relatively-positioned container
+ * of a known size — the job `.hive-panel__floor` used to do before the
+ * per-ticket panel was retired. The height must stay DEFINITE: a size
+ * container whose block axis is indefinite resolves every `cqh` inside it to
+ * 0 (lg-hive-office-3537), which is why `height: auto; aspect-ratio: ...` is
+ * not used here even though it would hug the floor by itself.
+ */
+.machine-floor__office {
+  position: relative;
+  flex: none;
+  height: clamp(360px, 46vh, 620px);
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg0);
+  container-type: size;
+}
+
+/*
+ * Narrow viewports: reserve the height the floor will actually use, instead of
+ * a viewport-HEIGHT-derived clamp that leaves ~199px of empty band under a
+ * 189px floor at 390 CSS px (lg-hive-office-3537, decision D2).
+ *
+ * The floor is width-bound here, so its height follows the viewport's WIDTH:
+ *
+ *   host content width = 100vw - 60 (.app-sidebar, AppSidebar.css:28 -- a
+ *                                    constant 60px box at every width)
+ *                              - 40 (.machine-floor's 20px padding each side)
+ *                              -  2 (this rule's own 1px border)
+ *   floor height       = host content width / (998 / 656)
+ *                      = (100vw - 102px) / 1.5213 = 65.73vw - 67.05px
+ *   declared height    = that + 2px (the border this box is measured with)
+ *                             + ~8-12px of slack = 65.7vw - 57px
+ *
+ * 998 x 656 is the officeplace scenery's own size (officeplaceLayout.ts), read
+ * at runtime from the Image and published as `--hive-map-aspect`; CSS cannot
+ * see it, so it is baked here. Move the sidebar, change the page padding or
+ * swap the scenery art and this constant is what goes stale -- the floor is
+ * never clipped by that (it letterboxes inside whatever it gets), only the
+ * empty band grows back.
+ *
+ * `min-height: 0` is not optional: the 360px min-height above would otherwise
+ * swallow the whole thing. No transition on the height, by decision D6.
+ */
+@media (max-width: 640px) {
+  .machine-floor__office {
+    height: calc(65.7vw - 57px);
+    min-height: 0;
+  }
+}
+
+/* ── The list twin ── */
+
+.floor-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.floor-list__item {
+  margin: 0;
+}
+
+.floor-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
+  text-align: left;
+  font-size: var(--fs-body);
+  color: var(--tx);
+}
+
+.floor-row:hover:not(:disabled) {
+  border-color: var(--ac);
+}
+
+.floor-row:disabled {
+  color: var(--txm);
+}
+
+.floor-row__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floor-row__tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg3);
+  color: var(--txm);
+  font-size: var(--fs-micro);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+/* ── The three readings that are never each other (R21) ── */
+
+.floor-activity {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.floor-activity--live {
+  background: var(--bg3);
+  color: var(--txm);
+  font-style: normal;
+}
+
+.floor-activity--stale {
+  background: transparent;
+  color: var(--txl);
+  font-style: normal;
+}
+
+/* The feed has no value: an em-dash in muted italic, never a zero. */
+.floor-activity--unknown {
+  background: transparent;
+  color: var(--txm);
+  font-style: italic;
+}

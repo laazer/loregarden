@@ -37,6 +37,15 @@ what we reimplement on our own components.
 Record what you could not establish. A survey that names its limits is reusable;
 one that reads as complete gets trusted past its evidence.
 
+## When a finding becomes a criterion
+
+Only when the ticket's own stated goal fails without it. A finding that would merely
+improve the ticket is a block in its document; one that is work of its own is its own
+ticket. Surveys may not write more of a ticket than its author did, so
+`loregarden_survey_write` refuses criteria on a bug, on a done ticket, past the cap of
+12, and once surveys' criteria would outnumber the ticket's own. The rule is the same
+when you write by hand with `loregarden_update_ticket`.
+
 ## The write path
 
 Two writes per ticket, document first.

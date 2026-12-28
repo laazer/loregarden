@@ -13,6 +13,11 @@ Nov 18 (23 rounds across 18 tickets):
   the round after reached the backend. Each such reject cost two rounds.
   `owner_of_finding` pins the implementer whose scope holds every file the
   finding names, the same pin a reject naming `reroute_to_agent` sets.
+- **A rework back into the same stage, naming nobody.** The agent that just ran
+  is the one holding the work. Re-scoring by keyword swapped it out on
+  lg-work-model-2945: backend_implementer passed, a handoff item sent the stage
+  back to itself, and the rework went to frontend_implementer, whose scope held
+  none of it. `same_stage_agent` keeps it.
 """
 
 from __future__ import annotations
@@ -65,3 +70,15 @@ def owner_of_finding(stage: WorkflowStageDef | None, context: str) -> str:
         return ""
     (owner,) = owners
     return owner if stage_offers_agent(stage, owner) is not None else ""
+
+
+def same_stage_agent(stage: WorkflowStageDef | None, *, agent_id: str, target_stage: str) -> str:
+    """The agent that just ran ``stage``, when a rework sends the work back into it.
+
+    Only for a classify stage, where keyword routing could otherwise pick a
+    different route; any other stage re-resolves its own agent the same way
+    every time. "" when the rework goes elsewhere or ``stage`` cannot run it.
+    """
+    if stage is None or target_stage != stage.key or stage.stage_type != "classify":
+        return ""
+    return agent_id if stage_offers_agent(stage, agent_id) is not None else ""

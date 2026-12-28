@@ -24,7 +24,7 @@ from loregarden.models.domain.enums_capacity import (
     DockerFootprint,
     DockerProbeOutcome,
 )
-from loregarden.services.docker_capacity import (
+from loregarden.services.capacity.docker_capacity import (
     Ceiling,
     ClaimTooVague,
     clear_probe_cache,
@@ -173,7 +173,7 @@ def test_ceiling_is_headroom_of_the_machine_less_the_reserved_baseline() -> None
 def test_config_override_wins_without_probing() -> None:
     invoke = mock.Mock()
     with mock.patch.multiple(
-        "loregarden.services.docker_capacity.settings",
+        "loregarden.services.capacity.docker_capacity.settings",
         docker_capacity_cpus=3.0,
         docker_capacity_memory_mb=6000,
     ):

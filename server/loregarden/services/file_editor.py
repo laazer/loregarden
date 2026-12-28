@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import logging
-import os
 import subprocess
 from pathlib import Path
 
 from loregarden.models.domain import Workspace
 from loregarden.services.branch_names import validate_branch_name
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.path_browser import (
     assert_browse_allowed,
     parent_browse_path,
+    scan_entries,
     to_workspace_repo_path,
 )
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -225,6 +225,12 @@ def checkout_editor_branch(workspace: Workspace, branch: str) -> dict:
     return list_editor_refs(workspace, context_root=".")
 
 
+def _editable(name: str, is_dir: bool, is_file: bool) -> bool:
+    if name in BLOCKED_DIR_NAMES:
+        return False
+    return is_dir or (is_file and _is_text_file(name))
+
+
 def list_editor_browse(
     workspace: Workspace, path: str | None = None, *, context_root: str | None = None
 ) -> dict:
@@ -239,39 +245,16 @@ def list_editor_browse(
         raise ValueError("Not a directory")
 
     entries: list[dict[str, str]] = []
-    try:
-        with os.scandir(current) as scan:
-            for entry in scan:
-                if entry.name.startswith("."):
-                    continue
-                if entry.name in BLOCKED_DIR_NAMES:
-                    continue
-                try:
-                    is_dir = entry.is_dir(follow_symlinks=False)
-                    is_file = entry.is_file(follow_symlinks=False)
-                except OSError as exc:
-                    logger.warning(
-                        "editor listing of %s is incomplete; %s could not be stat'd: %s",
-                        current,
-                        entry.path,
-                        exc,
-                        exc_info=True,
-                    )
-                    continue
-                if not is_dir and not (is_file and _is_text_file(entry.name)):
-                    continue
-                child = Path(entry.path).resolve()
-                assert_browse_allowed(child)
-                entries.append(
-                    {
-                        "name": entry.name,
-                        "path": str(child),
-                        "repo_path": to_workspace_repo_path(child, repo_root=editor_root),
-                        "kind": "directory" if is_dir else "file",
-                    }
-                )
-    except PermissionError as exc:
-        raise ValueError(f"Permission denied: {current}") from exc
+    for entry in scan_entries(current, listing="editor", keep=_editable):
+        assert_browse_allowed(entry.path)
+        entries.append(
+            {
+                "name": entry.name,
+                "path": str(entry.path),
+                "repo_path": to_workspace_repo_path(entry.path, repo_root=editor_root),
+                "kind": "directory" if entry.is_dir else "file",
+            }
+        )
 
     entries.sort(key=lambda item: (item["kind"] != "directory", item["name"].lower()))
     parent_repo_path = None

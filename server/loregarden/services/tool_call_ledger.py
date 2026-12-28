@@ -28,10 +28,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from loregarden.mcp.caller import current_chat_run_id, current_client
 from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket
-from loregarden.services.run_concurrency import find_active_run
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.runs.run_concurrency import find_active_run
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from loregarden.services.tool_policy import LOREGARDEN_SERVER
 from loregarden.services.tool_telemetry import record_tool_call
 from sqlmodel import Session
@@ -59,6 +60,20 @@ def _ticket_named_by(session: Session, arguments: dict[str, Any]) -> Ticket | No
     return None
 
 
+#: The longest User-Agent kept in a caller label.
+_AGENT_CHARS = 80
+
+
+def caller_of(run: AgentRun | None) -> tuple[str, str]:
+    """Who made the call being handled, and the id that traces it back to them."""
+    if run is not None:
+        return "run", f"run:{run.id}"
+    if chat := current_chat_run_id():
+        return "chat", f"chat-run:{chat}"
+    label, ref = current_client()
+    return label[:_AGENT_CHARS] or "unknown", ref
+
+
 def record_dispatch(
     session: Session,
     *,
@@ -82,6 +97,7 @@ def record_dispatch(
     except Exception:  # noqa: BLE001 - attribution is best effort; the row still lands
         logger.warning("Could not attribute tool call %s", name, exc_info=True)
         ticket, run = None, None
+    caller, caller_ref = caller_of(run)
     record_tool_call(
         session,
         run_id=run.id if run is not None else "",
@@ -90,4 +106,6 @@ def record_dispatch(
         tool_name=f"mcp__{LOREGARDEN_SERVER}__{name}",
         decision=decision,
         decision_ms=decision_ms,
+        caller=caller,
+        caller_ref=caller_ref,
     )

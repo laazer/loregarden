@@ -1,10 +1,10 @@
 """Static import reading, shared by the suites that assert a package's seams.
 
-`services/code_signals/` and `services/symbol_map/` both ship an import
-boundary as an acceptance criterion — the reducers know nothing about a
-database, the dispatcher knows nothing about the filesystem, no module in the
-package can reach the orchestrator. Both asked the same question of a module's
-source, so the walk lives here rather than once per suite.
+`services/symbol_map/` ships an import boundary as an acceptance criterion —
+the reducers know nothing about a database, the dispatcher knows nothing about
+the filesystem, no module in the package can reach the orchestrator. The walk
+that answers that question of a module's source lives here, so the next package
+with a boundary asks it the same way.
 """
 
 from __future__ import annotations

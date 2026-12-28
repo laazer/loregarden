@@ -20,14 +20,14 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.discovered_work import undecided
-from loregarden.services.gate_runner import (
+from loregarden.services.gates.gate_runner import (
     dry_run_gate_commands,
     gates_can_run,
     resolved_transition_script,
     sample_gate_context,
     transition_name,
 )
-from loregarden.services.git_automation_config import profile_git
+from loregarden.services.git.git_automation_config import profile_git
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import (
@@ -138,16 +138,18 @@ def update_workspace_gates(
 def test_workspace_gates(
     slug: str, body: GateTestRequest, session: Session = Depends(get_session)
 ) -> GateTestReport:
-    """Run draft gate commands against the workspace's shared checkout, with
-    sample ticket values, and report every command's verdict. Nothing is saved."""
+    """Run draft gate commands on a clean copy of the workspace's HEAD, with
+    sample ticket values, and report every command's verdict. Nothing is saved,
+    and the shared checkout is never touched (`gate_dry_run_checkout`)."""
     ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
-    runs = dry_run_gate_commands(
+    report = dry_run_gate_commands(
         ws, body.commands, from_stage=body.from_stage, to_stage=body.to_stage
     )
     return GateTestReport(
         repo_root=sample_gate_context(ws)["workspace_root"],
+        head=report.head,
         transition=transition_name(body.from_stage, body.to_stage),
         results=[
             GateTestCommandResult(
@@ -159,7 +161,7 @@ def test_workspace_gates(
                 stderr=strip_ansi(run.result.stderr),
                 duration_ms=run.duration_ms,
             )
-            for run in runs
+            for run in report.runs
         ],
     )
 

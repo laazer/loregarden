@@ -1,0 +1,250 @@
+{
+  "bundle_version": "d6d0608243a8fbad86c19bd720b4f0cb84e3a6d66af8afbb14e051f6854e97a4",
+  "characters": [
+    {
+      "animations": [
+        {
+          "directions": [
+            {
+              "direction": "north",
+              "file": "hero/canonical.png",
+              "frames": [
+                {
+                  "duration_ms": 200,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 0,
+                    "y": 0
+                  }
+                }
+              ]
+            },
+            {
+              "direction": "south",
+              "file": "hero/canonical.png",
+              "frames": [
+                {
+                  "duration_ms": 200,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 0,
+                    "y": 168
+                  }
+                }
+              ]
+            },
+            {
+              "direction": "east",
+              "file": "hero/canonical.png",
+              "frames": [
+                {
+                  "duration_ms": 150,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 0,
+                    "y": 336
+                  }
+                },
+                {
+                  "duration_ms": 150,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 120,
+                    "y": 336
+                  }
+                }
+              ]
+            },
+            {
+              "direction": "west",
+              "mirror_of": "east"
+            }
+          ],
+          "loop": true,
+          "name": "idle"
+        },
+        {
+          "directions": [
+            {
+              "direction": "south",
+              "file": "hero/walk.png",
+              "frames": [
+                {
+                  "duration_ms": 100,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 0,
+                    "y": 168
+                  }
+                },
+                {
+                  "duration_ms": 100,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 120,
+                    "y": 168
+                  }
+                }
+              ]
+            },
+            {
+              "direction": "east",
+              "file": "hero/walk.png",
+              "frames": [
+                {
+                  "duration_ms": 100,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 0,
+                    "y": 0
+                  }
+                },
+                {
+                  "duration_ms": 100,
+                  "rect": {
+                    "h": 168,
+                    "w": 120,
+                    "x": 120,
+                    "y": 0
+                  }
+                }
+              ]
+            }
+          ],
+          "loop": true,
+          "name": "walk"
+        }
+      ],
+      "id": "hero",
+      "licence": "CC0-1.0",
+      "missing": [
+        "typing",
+        "reading",
+        "carry_folder",
+        "handoff"
+      ],
+      "source": "blobert example fixture"
+    }
+  ],
+  "directions": [
+    "north",
+    "south",
+    "east",
+    "west"
+  ],
+  "files": [
+    {
+      "bytes": 225,
+      "path": "folder/canonical.png",
+      "sha256": "cf3208f0309a63dff907507e20c1e9853a642e37ba9ae7e970416c829fc26f10",
+      "version": "v0001"
+    },
+    {
+      "bytes": 2232,
+      "path": "hero/canonical.png",
+      "sha256": "4c558a598de9cca7c8ce0209ca0d59941ba4c7ad27a62e29084b72e0e695302a",
+      "version": "v0001"
+    },
+    {
+      "bytes": 1203,
+      "path": "hero/walk.png",
+      "sha256": "8e7f1af4c47f2da7355c6f4e37d4d79257737e8835550a8d2a276e18d20428a7",
+      "version": "v0001"
+    }
+  ],
+  "foot_anchor": {
+    "x": 60,
+    "y": 167
+  },
+  "frame_size": {
+    "h": 168,
+    "w": 120
+  },
+  "props": [
+    {
+      "foot_anchor": {
+        "x": 8,
+        "y": 12
+      },
+      "frame_size": {
+        "h": 16,
+        "w": 16
+      },
+      "id": "folder",
+      "licence": "CC0-1.0",
+      "source": "blobert example fixture",
+      "states": [
+        {
+          "file": "folder/canonical.png",
+          "frames": [
+            {
+              "duration_ms": 120,
+              "rect": {
+                "h": 16,
+                "w": 16,
+                "x": 0,
+                "y": 0
+              }
+            },
+            {
+              "duration_ms": 120,
+              "rect": {
+                "h": 16,
+                "w": 16,
+                "x": 16,
+                "y": 0
+              }
+            }
+          ],
+          "loop": true,
+          "name": "closed"
+        },
+        {
+          "file": "folder/canonical.png",
+          "frames": [
+            {
+              "duration_ms": 120,
+              "rect": {
+                "h": 16,
+                "w": 16,
+                "x": 0,
+                "y": 16
+              }
+            },
+            {
+              "duration_ms": 120,
+              "rect": {
+                "h": 16,
+                "w": 16,
+                "x": 16,
+                "y": 16
+              }
+            }
+          ],
+          "loop": false,
+          "name": "open"
+        }
+      ]
+    }
+  ],
+  "required_animations": [
+    "idle",
+    "walk",
+    "typing",
+    "reading",
+    "carry_folder",
+    "handoff"
+  ],
+  "schema_version": 1,
+  "style": {
+    "id": "v0001",
+    "sha256": "9643c9f135dccf14131447d4a06c1e9ae47e780e70a3a76c84be4ae2422daf6a"
+  }
+}

@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import type { TicketDetail } from "../../api/client";
 import type { MonitorFinding } from "../../api/types";
-import { formatRelativeAge } from "../../lib/timestamps";
+import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { useReaderStore } from "../../state/readerStore";
 import { TicketAttention } from "../TicketAttention";
@@ -111,6 +111,31 @@ describe("the block", () => {
 
     await waitFor(() => expect(monitorFindings).toHaveBeenCalled());
     expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
+  });
+});
+
+describe("every fallback provider unavailable", () => {
+  it("parked: names the earliest reset in the reader's own date and time", async () => {
+    const block =
+      "Every provider is unavailable — waiting until 2026-12-07T14:20:00Z. Stage 'implement' could not move to another provider:\n- Codex CLI: out of quota, until 2026-12-07T14:20:00Z";
+    renderStrip(ticket({ state: "blocked", blocking_issues: block }));
+
+    const local = formatLocalTimestamp("2026-12-07T14:20:00Z");
+    expect(await screen.findByText(`Every provider is unavailable — waiting until ${local}. Stage 'implement' could not move to another provider:`)).toBeInTheDocument();
+    expect(screen.queryByText(/2026-12-07T14:20:00Z/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Timeline" })).toBeInTheDocument();
+  });
+
+  it("blocked: names each provider and why on one line, the detail one Read away", async () => {
+    const block =
+      "Every provider is unavailable — Codex CLI out of quota, Claude Code not signed in. Stage 'implement' could not move to another provider:\n- Codex CLI: out of quota, until someone clears it\n- Claude Code: not signed in, until someone clears it";
+    renderStrip(ticket({ state: "blocked", blocking_issues: block }));
+
+    expect(
+      await screen.findByText(/^Every provider is unavailable — Codex CLI out of quota, Claude Code not signed in\./),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Read" }));
+    expect(String(useReaderStore.getState().document?.content)).toContain("Claude Code: not signed in, until someone clears it");
   });
 });
 
@@ -222,6 +247,7 @@ describe("a done ticket whose work is not on the base", () => {
     root_ref: "lg-run-durability-314",
     publish_card_id: "",
     publish_failure: "",
+    landing_repair: "",
   };
 
   it("says so and leads to the pull request", async () => {
@@ -232,6 +258,17 @@ describe("a done ticket whose work is not on the base", () => {
     expect(strip.getByText(/integration\/lg-run-durability-314/)).toBeInTheDocument();
     fireEvent.click(strip.getByRole("button", { name: "Pull request" }));
     expect(navigateToTicketTab).toHaveBeenCalledWith("t1", "pr");
+  });
+
+  it("says what loregarden is doing about a failed landing it has not carded", async () => {
+    const landing_repair = "The last publish failed; an agent repairs the branch now.\n\ntests failed";
+    renderStrip(ticket({ state: "done", delivery: { ...notOnBase, landing_repair } }));
+
+    const text = await screen.findByText(
+      "lg-run-durability-314: The last publish failed; an agent repairs the branch now.",
+    );
+    expect(text).toHaveAttribute("title", landing_repair);
+    expect(screen.queryByRole("button", { name: "Publish card" })).not.toBeInTheDocument();
   });
 
   it("leads to the root's publish card when the publish failed", async () => {
@@ -267,5 +304,61 @@ describe("a done ticket whose work is not on the base", () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByText("Not on main")).toBeNull();
+  });
+});
+
+/**
+ * lg-carry-product-826 — the attention section opens for a prerequisite that
+ * is landed but not published.
+ *
+ * `waiting` was a literal comparison against `"not_landed"`, and `waiting_on`
+ * is empty on exactly the live rows this ticket is about, so without the
+ * shared `holdsDespiteState` predicate the whole strip returns null and the
+ * "Not published" row renders nowhere at all.
+ */
+describe("a prerequisite that is landed but not published", () => {
+  function held(unmet_reason: "not_landed" | "not_on_base" | "not_done") {
+    return ticket({
+      waiting_on: [],
+      root_blockers: [],
+      dependencies: [
+        {
+          id: "p1",
+          external_id: "blob-sprite-studio-186",
+          title: "Sprite studio",
+          state: "done",
+          work_item_type: "task",
+          is_integration_review: false,
+          workspace_slug: "blobert",
+          unmet_reason,
+          landing_target: "blobert:main",
+          overridden: false,
+        },
+      ],
+    });
+  }
+
+  it("opens the section with nothing in waiting_on", async () => {
+    renderStrip(held("not_on_base"));
+    expect(await screen.findByRole("region", { name: "Needs attention" })).toBeInTheDocument();
+  });
+
+  it("still opens it for a prerequisite that never landed", async () => {
+    renderStrip(held("not_landed"));
+    expect(await screen.findByRole("region", { name: "Needs attention" })).toBeInTheDocument();
+  });
+
+  it("does not open it for one a person already started past", () => {
+    const detail = held("not_on_base");
+    detail.dependencies![0].overridden = true;
+    renderStrip(detail);
+    expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
+  });
+
+  it("does not open it on not_done alone, which waiting_on already carries", () => {
+    // Widening the predicate to "any unmet reason" passes the first test and
+    // opens the section twice over for every ordinary wait.
+    renderStrip(held("not_done"));
+    expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
   });
 });

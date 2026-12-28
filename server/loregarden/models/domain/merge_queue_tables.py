@@ -28,7 +28,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from loregarden.models.domain.enums import str_enum_column, utcnow
-from loregarden.models.domain.merge_queue_enums import MergeQueueState, MergeQueueWait
+from loregarden.models.domain.merge_queue_enums import (
+    MergeQueueState,
+    MergeQueueStopReason,
+    MergeQueueWait,
+)
 from sqlalchemy import Index, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
@@ -56,8 +60,13 @@ class MergeQueueEntry(SQLModel, table=True):
     pr_head_branch: str = ""
     #: The local branch whose work this carries (the integration branch).
     source_branch: str = ""
-    #: The work being merged, fixed for the life of the entry.
+    #: The work being merged, fixed for the life of the entry. For a tree this
+    #: is the *local* integration tip, which the remote has never seen.
     head_sha: str
+    #: The PR's head on GitHub when this work was admitted, before any staging.
+    #: Where GitHub cannot be asked for required checks, the stand-in is read
+    #: off this commit, so it must be one the remote has (lg-carry-product-3277).
+    admitted_head_sha: str = ""
     base_branch: str = "main"
     #: FIFO order within the workspace. Unique; never reused.
     position: int
@@ -72,6 +81,14 @@ class MergeQueueEntry(SQLModel, table=True):
     #: How many times this entry was staged: 1 on its first staging, +1 per
     #: restage after the base moved, and per retry.
     attempts: int = 0
+    #: Why it last stopped, or was last retried automatically; NONE until then.
+    stop_reason: MergeQueueStopReason = Field(
+        default=MergeQueueStopReason.NONE,
+        sa_column=str_enum_column(MergeQueueStopReason, MergeQueueStopReason.NONE),
+    )
+    #: Automatic retries spent on a recoverable stop (`merge_queue_stop_reasons`),
+    #: bounded by `merge_queue_auto_retries`; a person's retry gives them back.
+    auto_retries: int = 0
     #: The commit the required checks run on, its tree, and the base tip it was
     #: cut on. Empty until staged; cleared when a restage discards them.
     staged_sha: str = ""

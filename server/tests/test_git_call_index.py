@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 from loregarden.cli.main import main
-from loregarden.services.git_call_index import GitCall, RefWrite, index_git_calls, ref_write_kind
+from loregarden.services.git.git_call_index import (
+    GitCall,
+    RefWrite,
+    index_git_calls,
+    ref_write_kind,
+)
 from tests.repo_paths import REPO_ROOT
 
 _GATE = REPO_ROOT / ".lefthook" / "scripts" / "py_ref_writers_check.py"
@@ -31,10 +36,11 @@ def run_gh(args, *, cwd):
 def package_fixture(tmp_path: Path):
     """A `loregarden` package with the real chokepoint's module path; returns a writer."""
     root = tmp_path / "loregarden"
-    (root / "services").mkdir(parents=True)
+    (root / "services" / "git").mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "services" / "__init__.py").write_text("")
-    (root / "services" / "git_subprocess.py").write_text(_CHOKEPOINT)
+    (root / "services" / "git" / "__init__.py").write_text("")
+    (root / "services" / "git" / "git_subprocess.py").write_text(_CHOKEPOINT)
 
     def write(name: str, source: str) -> Path:
         path = root / "services" / name
@@ -52,7 +58,7 @@ def test_a_direct_call_is_listed_where_it_runs(package):
     root = package(
         "direct.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def tip(repo, branch):
             return run_git(["rev-parse", f"refs/heads/{branch}"], cwd=repo)
@@ -74,7 +80,7 @@ def test_a_wrapper_is_filled_in_at_each_caller(package):
     root = package(
         "wrapped.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def _git(repo, *args):
             return run_git(["-C", str(repo), *args], check=False)
@@ -107,7 +113,7 @@ def test_a_wrapper_of_a_wrapper_in_another_module_resolves(package):
     package(
         "low.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def _git(repo, *args):
             return run_git(list(args), cwd=repo)
@@ -137,7 +143,7 @@ def test_a_wrapper_nobody_calls_is_listed_itself(package):
     root = package(
         "orphan.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def _git(repo, *args):
             return run_git(list(args), cwd=repo)
@@ -153,7 +159,7 @@ def test_a_wrapper_that_calls_itself_settles(package):
     root = package(
         "loop.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def _git(repo, *args, retry=False):
             if retry:
@@ -174,7 +180,7 @@ def test_git_global_options_are_not_the_command(package):
     root = package(
         "checkouts.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def switch(repo, branch):
             run_git(["-C", repo, "-c", "core.hooksPath=/dev/null", "checkout", branch])
@@ -218,7 +224,7 @@ def test_tests_are_left_out_unless_asked(package):
     root = package(
         "test_thing.py",
         """
-        from loregarden.services.git_subprocess import run_git
+        from loregarden.services.git.git_subprocess import run_git
 
         def test_it(repo):
             run_git(["status"], cwd=repo)
@@ -274,6 +280,6 @@ def test_the_real_tree_names_every_branch_ref_writer(capsys):
         return any(w["runs_at"].startswith(path_suffix) and w["ref_write"] == kind for w in writes)
 
     assert found("loregarden/services/integration_branch_moves.py", RefWrite.UPDATE_REF)
-    assert found("loregarden/services/git_merge_noco.py", RefWrite.UPDATE_REF)
+    assert found("loregarden/services/git/git_merge_noco.py", RefWrite.UPDATE_REF)
     assert found("loregarden/services/branch_triage_service.py", RefWrite.BRANCH_FORCE)
     assert all(w["path"].startswith("loregarden/") for w in writes)

@@ -32,7 +32,7 @@ names no destination, the destination is **a control-plane tool** — never a ne
 | A question you would have asked the operator (with the default you proceed on) | `loregarden_ask_operator` | a checkpoint entry nobody reads |
 | An assumption that needs nobody's answer | `loregarden_append_checkpoint` | a checkpoint `.md` |
 | Ticket learnings, anti-patterns | `loregarden_append_learning` | `LEARNINGS.md` / `learning-output.md` |
-| Spec, description, acceptance criteria | `loregarden_update_ticket` | a spec `.md` |
+| Spec, description, acceptance criteria (each one behaviour a test pins, ≤600 chars; a class gets one, its detail an artifact) | `loregarden_update_ticket` | a spec `.md` |
 | Handoff to the next stage | `loregarden_write_handoff` | a hand-written YAML |
 
 Short findings belong **in your response text**. Long ones belong in
@@ -47,6 +47,8 @@ dev server is up, or stdio via `scripts/mcp-server.sh`). Call **native MCP tools
 do not reach the HTTP endpoint via Bash/curl or hand-written JSON-RPC.
 
 - **Claude Code tool names:** `mcp__loregarden__<tool>` (e.g. `mcp__loregarden__loregarden_get_ticket`)
+- **Codex tool names:** the same `mcp__loregarden__<tool>`; from code mode, call
+  `tools.mcp__loregarden__<tool>(...)` inside `exec`
 - Config uses `"type": "stdio"` or `"type": "http"` — never a bare `url` alone (Claude Code
   schema validation fails).
 
@@ -60,6 +62,9 @@ approval.
 
 If the MCP tools error or the server is unreachable, run the same tool from Bash:
 `./scripts/loregarden-cli.sh mcp call <tool> key=value…` (`mcp describe <tool>` for arguments).
+In a sandboxed run (Codex), that CLI can read the database but **cannot write it**: a write
+fails naming the MCP tool to call instead. Make every write through the MCP tool.
+Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 If that fails too, see *When the control plane fails* below.
 <!-- /loregarden:transport -->
 
@@ -75,6 +80,7 @@ against the database from Bash, so no server has to be up:
 ./scripts/loregarden-cli.sh mcp call loregarden_get_ticket ticket_id=<id> workspace_slug=<slug>
 ```
 
+- Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 - The wrapper script exists when your cwd is the **loregarden checkout**; when the package is
   installed, the same command is just `loregarden mcp …`.
 - Arguments are `key=value`, typed from each tool's own schema. `describe` tells you the
@@ -134,6 +140,7 @@ refused). Pages are cached once for every later run. It never raises: read `erro
 | List initiatives (cross-workspace parents of milestones; `init-*` ids) | `loregarden_list_tickets` with `work_item_type=initiative`, no `workspace_slug` |
 | Create an initiative / attach a milestone to one | `loregarden_create_ticket` with `work_item_type=initiative`, no `workspace_slug`; then `loregarden_update_ticket` on the milestone with `parent=<init-id>` (`""` detaches) |
 | Unrecoverable failure | `loregarden_block_ticket` |
+| A "Merge conflict: integration/… cannot take main" card, or stages refusing because the tree's branch cannot take its base | `loregarden_repair_integration_branch` with any ticket in the tree. It resets the branch if main already holds its work (a squash publish shows up as dozens of conflicts), merges if the merge is clean, or starts the merge agent. Only `conflicted` needs a person. Chat and operator use only: a pipeline stage is refused it, so a stage that meets this ends `blocked` with `blocked_kind: harness`, naming the card |
 | A stage's exit actions need a person | `loregarden_request_approval` (refused when nothing is outstanding; a sign-off is an `operator_judgment` exit action on the stage) |
 | A person must authorize an action (force-push, publish a ref, open/close a PR) | End blocked with `blocked_kind: decision` and the exact command as an option; the pick returns as the `Decision — <stage>` artifact and is the authorization. Not `loregarden_request_approval` |
 | Attach log/diff/test output | `loregarden_attach_artifact` |

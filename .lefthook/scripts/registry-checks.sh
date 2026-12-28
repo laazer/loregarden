@@ -30,7 +30,7 @@ client=0
 for f in "$@"; do
   case "$f" in
     # AGENTS.md: test_code_map holds its "where to look" table to the code.
-    AGENTS.md | server/loregarden/* | server/tests/*) server=1 ;;
+    AGENTS.md | server/loregarden/* | server/tests/* | lefthook.yml | .lefthook/scripts/*) server=1 ;;
     client/src/*) client=1 ;;
   esac
 done
@@ -56,7 +56,14 @@ run_server() {
   fi
   echo "registry-checks: pytest -m registry over ${#tests[@]} file(s)"
   cd "$ROOT/server"
-  env -u GIT_DIR -u GIT_WORK_TREE bash "$SCRIPT_DIR/server_python.sh" -m pytest \
+  # LOREGARDEN_REPO_ROOT names the checkout these tests grade, and their fixture
+  # IS a checkout: lefthook.yml, .github/workflows/ci.yml, .lefthook/scripts.
+  # An orchestration stage runs with the server's own value in its environment
+  # (mcp_context exports the primary checkout), so without this the gate reads
+  # main's tree while standing in the ticket's worktree and fails on work the
+  # worktree carries — lg-carry-product-831 blocked three times on exactly that.
+  env -u GIT_DIR -u GIT_WORK_TREE LOREGARDEN_REPO_ROOT="$ROOT" \
+    bash "$SCRIPT_DIR/server_python.sh" -m pytest \
     -q -p no:cacheprovider -m registry --no-header "${tests[@]}"
 }
 

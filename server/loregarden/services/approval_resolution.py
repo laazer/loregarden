@@ -18,13 +18,28 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, StageStatus, Ticket
+from loregarden.models.domain import (
+    STAGE_RERUNNING_APPROVAL_KINDS,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    StageStatus,
+    Ticket,
+    WorkflowInstance,
+    WorkflowStageDef,
+)
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.rejected_gate_park import park_for_rework
+from loregarden.services.rework_feedback import GIVEN_BY_PERSON, record_rework_feedback
+from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
+    CHECK_UNAVAILABLE_HOLD,
+    WAIT_REFUSED_PREFIX,
     is_sibling_overlap_park,
+    names_no_sibling,
     wait_for_siblings,
 )
-from loregarden.services.ticket_dependencies import DependencyCycleError
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
 from loregarden.services.unresolved_ledger import (
     HUMAN_AGENT_ID,
     LedgerActor,
@@ -42,19 +57,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The kinds whose answer re-runs a stage (`ApprovalService._apply_ticket_resolution`
-#: dispatches each): a park re-dispatches it, a decision or an operator's
-#: override requeues it. A gate or rework pause is not here: answering a stale one
-#: on a closed ticket marks or routes a stage and moves nothing, and operators do
-#: clear them that way.
-STAGE_RERUNNING_APPROVAL_KINDS = frozenset(
-    {
-        ApprovalKind.STAGE_PARK,
-        ApprovalKind.BLOCK_DECISION,
-        ApprovalKind.OPERATOR_QUESTION,
-    }
-)
-
 
 def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> None:
     """Refuse, before anything is recorded, an answer that would re-run a closed ticket's stage.
@@ -69,7 +71,7 @@ def refuse_rerunning_a_closed_ticket(session: Session, approval: Approval) -> No
     if approval.kind not in STAGE_RERUNNING_APPROVAL_KINDS or not approval.ticket_id:
         return
     ticket = session.get(Ticket, approval.ticket_id)
-    if ticket is None or ticket.state not in RESOLVED_STATES:
+    if ticket is None or ticket.state not in CLOSED_TICKET_STATES:
         return
     raise ValueError(
         f"{ticket.external_id} is {ticket.state.value}, so this answer has no stage to act on. "
@@ -104,6 +106,8 @@ def apply_park_resolution(
     Rejecting a sibling-overlap park is "wait" instead: the ticket is linked to
     wait for the siblings and the stage goes back to PENDING, where the
     dependency hold keeps it until they land (`services.sibling_overlap_park`).
+    A park raised because the check could not run names no sibling, so its
+    reject holds the stage blocked instead: requeueing it would only park again.
     """
     instance, stages = orchestration._resolve_stages(ticket)
     if not instance or not stages or not approval.stage_key:
@@ -141,12 +145,104 @@ def _wait_for_siblings_instead(
     """
     if not is_sibling_overlap_park(approval) or approval.status is not ApprovalStatus.REJECTED:
         return False, ""
+    if names_no_sibling(approval):
+        return False, CHECK_UNAVAILABLE_HOLD
     try:
         wait_for_siblings(session, ticket, approval)
     except DependencyCycleError as exc:
         logger.warning("could not make %s wait for its siblings: %s", ticket.external_id, exc)
-        return False, f"Could not wait for the overlapping siblings: {exc}"
+        return False, f"{WAIT_REFUSED_PREFIX} {exc}"
     return True, ""
+
+
+def _retry_pause(
+    session: Session,
+    orchestration: OrchestrationService,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    approval: Approval,
+) -> None:
+    """ "Retry without waiving": re-dispatch where another round can change the verdict."""
+    retry_key = pause_retry_stage(session, ticket, approval, stages)
+    if retry_key == approval.stage_key:
+        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+        return
+    apply_stage_route(
+        ticket,
+        instance,
+        stages,
+        orchestration._resolve_transitions(ticket),
+        from_key=approval.stage_key,
+        outcome="reject",
+        next_stage_key=retry_key,
+        blocking_issues=(
+            f"Rework pause on '{approval.stage_key}' retried by a person: "
+            f"'{retry_key}' gets another round on the open items."
+        ),
+    )
+
+
+def _record_gate_note(session: Session, ticket: Ticket, approval: Approval, context: str) -> None:
+    """Keep what a person said at the gate where the stage it went back to reads it.
+
+    `blocking_issues` holds it too, but only until that stage starts:
+    `_prepare_stage_start` clears the column before the agent's prompt is built,
+    so the note reached nobody (blob-core-absorption-155). Commits.
+    """
+    record_rework_feedback(
+        session,
+        ticket,
+        target_stage=ticket.workflow_stage_key,
+        from_stage=approval.stage_key,
+        context=context,
+        given_by=GIVEN_BY_PERSON,
+    )
+
+
+def _send_back(
+    session: Session,
+    orchestration: OrchestrationService,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    approval: Approval,
+    *,
+    rework_route_key: str,
+    response_text: str,
+) -> None:
+    """A rejected gate: route the work back, and park the ticket for a person to start it."""
+    reject_message = response_text.strip() or "Human rejected approval"
+    transitions = orchestration._resolve_transitions(ticket)
+    try:
+        apply_stage_route(
+            ticket,
+            instance,
+            stages,
+            transitions,
+            from_key=approval.stage_key,
+            outcome="reject",
+            next_stage_key=rework_route_key,
+            blocking_issues=reject_message,
+        )
+    except ValueError:
+        # No reject transition and no preceding stage to fall back to
+        # (already first-in-order) — hard-block in place.
+        logger.warning(
+            "No rework route from stage %s on ticket %s; blocking in place",
+            approval.stage_key,
+            ticket.external_id,
+            exc_info=True,
+        )
+        ticket.blocking_issues = reject_message
+        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
+    session.add(ticket)
+    session.add(instance)
+    if response_text.strip():
+        _record_gate_note(
+            session, ticket, approval, f"A person rejected '{approval.stage_key}': {reject_message}"
+        )
+    park_for_rework(session, ticket, approval)
 
 
 def apply_gate_resolution(
@@ -178,6 +274,7 @@ def apply_gate_resolution(
             "Formalize the prototype changes made during this verification "
             "with production-quality implementation and tests."
         )
+        said = f"'{approval.stage_key}' gate approved with rework: {note}"
         transitions = orchestration._resolve_transitions(ticket)
         apply_stage_route(
             ticket,
@@ -187,8 +284,11 @@ def apply_gate_resolution(
             from_key=approval.stage_key,
             outcome="reject",
             next_stage_key=rework_route_key,
-            blocking_issues=f"'{approval.stage_key}' gate approved with rework: {note}",
+            blocking_issues=said,
         )
+        session.add(ticket)
+        session.add(instance)
+        _record_gate_note(session, ticket, approval, said)
     elif approved:
         if approval.kind is ApprovalKind.REWORK_PAUSE:
             # Cleared BEFORE the status write, not after: `set_stage_status`
@@ -207,37 +307,23 @@ def apply_gate_resolution(
                 for name in open_names:
                     waive(session, ticket, name, reason, human)
             elif open_names:
-                set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.PENDING)
+                _retry_pause(session, orchestration, ticket, instance, stages, approval)
                 session.add(ticket)
                 session.add(instance)
                 session.commit()
                 return True
         set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.DONE)
     else:
-        reject_message = response_text.strip() or "Human rejected approval"
-        transitions = orchestration._resolve_transitions(ticket)
-        try:
-            apply_stage_route(
-                ticket,
-                instance,
-                stages,
-                transitions,
-                from_key=approval.stage_key,
-                outcome="reject",
-                next_stage_key=rework_route_key,
-                blocking_issues=reject_message,
-            )
-        except ValueError:
-            # No reject transition and no preceding stage to fall back to
-            # (already first-in-order) — hard-block in place.
-            logger.warning(
-                "No rework route from stage %s on ticket %s; blocking in place",
-                approval.stage_key,
-                ticket.external_id,
-                exc_info=True,
-            )
-            ticket.blocking_issues = reject_message
-            set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
+        _send_back(
+            session,
+            orchestration,
+            ticket,
+            instance,
+            stages,
+            approval,
+            rework_route_key=rework_route_key,
+            response_text=response_text,
+        )
 
     session.add(ticket)
     session.add(instance)

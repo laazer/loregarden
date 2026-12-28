@@ -102,13 +102,13 @@ def stale_behind_labels(session: Session) -> list[Violation]:
     for workspace_id in workspace_ids:
         head = head_entry(session, workspace_id)
         if head is None:
-            continue  # silent-ok: a BEHIND row is live, so a head exists; nothing to compare
+            continue  # a BEHIND row is live, so a head exists; nothing to compare
         entered_at = _head_changed_at(session, workspace_id, head) + _grace()
         if comparable_utc(now) < entered_at:
-            continue  # silent-ok: the head changed within a cycle; the next cycle relabels
+            continue  # the head changed within a cycle; the next cycle relabels
         for entry, want in _stale_behind(session, workspace_id):
             if entry.wait is not MergeQueueWait.BEHIND:
-                continue  # silent-ok: not yet labelled at all is "waiting its turn", still true
+                continue  # not yet labelled at all is "waiting its turn", still true
             violations.append(
                 Violation(
                     subject_id=entry.id,

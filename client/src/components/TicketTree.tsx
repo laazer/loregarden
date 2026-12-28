@@ -7,7 +7,7 @@ import { STATUS_TONE_COLORS } from "../lib/statusTone";
 import { hasParts, partsTag } from "../lib/ticketParts";
 import { addChildActionLabel, canHaveChildren } from "../lib/workItemHierarchy";
 import { TreeExpandChevron } from "./icons/TicketTreeIcons";
-import { PrioBars } from "./PrioBars";
+import { PriorityTag } from "./PriorityTag";
 import { ticketTooltip } from "../lib/workItemsTable";
 import { TicketTreeCompactRowBody } from "./TicketTreeCompactRow";
 import {
@@ -137,9 +137,6 @@ function TreeRow({
         ]
           .filter(Boolean)
           .join(" ")}
-        style={{
-          borderLeft: isV6 || isCompact ? undefined : `2px solid ${stateColor}`,
-        }}
         title={isCompact ? ticketTooltip(node) : undefined}
         onClick={handleRowClick}
         onKeyDown={(e) => {
@@ -232,7 +229,7 @@ function TreeRow({
                   <TreeExpandChevron expanded={expanded} />
                 </button>
               ) : null}
-              <PrioBars priority={node.priority} />
+              <PriorityTag priority={node.priority} />
               <div className="tree-card-title">
                 {showExternalId ? (
                   <>
@@ -261,13 +258,13 @@ function TreeRow({
                 </span>
                 {node.waiting_on?.length ? (
                   <>
-                    <span style={{ color: "var(--bd2)" }}>·</span>
+                    <span style={{ color: "var(--txm)" }}>·</span>
                     <WaitingOnLinks refs={node.waiting_on} here={node.workspace_slug} shown={2} />
                   </>
                 ) : null}
                 {node.workspace_slug ? (
                   <>
-                    <span style={{ color: "var(--bd2)" }}>·</span>
+                    <span style={{ color: "var(--txm)" }}>·</span>
                     <span
                       style={{ fontFamily: "var(--mono)", fontSize: "var(--fs-micro)", color: "var(--txl)" }}
                     >

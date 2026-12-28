@@ -13,7 +13,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from loregarden.models.domain.enums import str_enum_column, utcnow
-from loregarden.models.domain.memory_enums import LearningOutcomeRung
+from loregarden.models.domain.outcome_enums import OutcomeRung
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
@@ -44,8 +44,8 @@ class LearningApplication(SQLModel, table=True):
     stage_key: str = ""
     #: Position in the briefing's learnings list, 0-based.
     position: int = 0
-    outcome: LearningOutcomeRung | None = Field(
-        default=None, sa_column=str_enum_column(LearningOutcomeRung, nullable=True)
+    outcome: OutcomeRung | None = Field(
+        default=None, sa_column=str_enum_column(OutcomeRung, nullable=True)
     )
     settled_at: datetime | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utcnow)

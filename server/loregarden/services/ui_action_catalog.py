@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any
 
 from loregarden.models.domain.enums import TicketState
+from loregarden.models.domain.provider_fallback_schemas import FallbackChainEntry
 from loregarden.models.domain.schemas import WorkspaceRuntimeUpdate
 from loregarden.models.domain.view_layout import ViewLayout
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -31,13 +32,13 @@ class UiAction(StrEnum):
     WORKSPACE_ARCHIVE = "workspace.archive"
     WORKSPACE_RESTORE = "workspace.restore"
     WORKSPACE_SET_WORKFLOW = "workspace.set_workflow"
-    REFERENCE_REPO_ADD = "reference_repo.add"
-    REFERENCE_REPO_SYNC = "reference_repo.sync"
     TICKET_START_STAGE = "ticket.start_stage"
     TICKET_STOP = "ticket.stop"
     TICKET_SET_RUNTIME = "ticket.set_runtime"
     TRIAGE_SET_RUNTIME = "triage.set_runtime"
     WORKSPACE_SET_RUNTIME = "workspace.set_runtime"
+    WORKSPACE_SET_FALLBACK_CHAIN = "workspace.set_fallback_chain"
+    WORKSPACE_CLEAR_ADAPTER_UNAVAILABLE = "workspace.clear_adapter_unavailable"
     WORKSPACE_CREATE = "workspace.create"
     WORKSPACE_CREATE_REPOSITORY = "workspace.create_repository"
     RUN_SEND_MESSAGE = "run.send_message"
@@ -91,6 +92,7 @@ class UiPage(StrEnum):
     MACHINE = "machine"
     BRANCH_TRIAGE = "branch-triage"
     REVIEW = "review"
+    SCHEDULE = "schedule"
     MCP = "mcp"
     MEMORY = "memory"
     WORKSPACES = "workspaces"
@@ -137,19 +139,21 @@ class WorkspaceArgs(_Args):
     workspace_slug: str = Field(min_length=1)
 
 
+class WorkspaceFallbackChainArgs(_Args):
+    workspace_slug: str = Field(min_length=1)
+    entries: list[FallbackChainEntry] = Field(
+        description="The whole ordered chain, replacing the current one. [] removes it."
+    )
+
+
+class WorkspaceClearUnavailableArgs(_Args):
+    workspace_slug: str = Field(min_length=1)
+    adapter: str = Field(min_length=1, description="The provider whose mark to clear.")
+
+
 class WorkspaceSetWorkflowArgs(_Args):
     workspace_slug: str = Field(min_length=1)
     template: str = Field(min_length=1, description="A workflow template slug.")
-
-
-class ReferenceRepoAddArgs(_Args):
-    workspace_slug: str = Field(min_length=1, description="The workspace whose picker is open.")
-    url: str = Field(min_length=1, description="The repository URL to clone.")
-    notes: str = ""
-
-
-class ReferenceRepoSyncArgs(_Args):
-    reference_repo_id: str = Field(min_length=1)
 
 
 class TicketStartStageArgs(_Args):
@@ -351,20 +355,6 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             offered="on the console with that workspace selected (navigate.page dashboard)",
         ),
         UiActionSpec(
-            UiAction.REFERENCE_REPO_ADD,
-            UiActionEffect.WRITE,
-            "Clone a repository into the workspace's reference library, from the open picker.",
-            ReferenceRepoAddArgs,
-            offered="while that workspace's reference-repo picker is open in Ticket Studio",
-        ),
-        UiActionSpec(
-            UiAction.REFERENCE_REPO_SYNC,
-            UiActionEffect.WRITE,
-            "Fetch the latest of a reference repository shown in the open picker.",
-            ReferenceRepoSyncArgs,
-            offered="while a reference-repo picker listing it is open in Ticket Studio",
-        ),
-        UiActionSpec(
             UiAction.TICKET_START_STAGE,
             UiActionEffect.WRITE,
             "Run one stage of the open ticket on its own, as the stage's Run button does.",
@@ -397,6 +387,20 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             UiActionEffect.WRITE,
             "Change a workspace's default runtime. Only the fields given change.",
             WorkspaceRuntimeArgs,
+            offered="in every open tab",
+        ),
+        UiActionSpec(
+            UiAction.WORKSPACE_SET_FALLBACK_CHAIN,
+            UiActionEffect.WRITE,
+            "Replace a workspace's provider fallback order, whole.",
+            WorkspaceFallbackChainArgs,
+            offered="in every open tab",
+        ),
+        UiActionSpec(
+            UiAction.WORKSPACE_CLEAR_ADAPTER_UNAVAILABLE,
+            UiActionEffect.WRITE,
+            "Clear a provider's unavailability mark so dispatches use it again.",
+            WorkspaceClearUnavailableArgs,
             offered="in every open tab",
         ),
         UiActionSpec(
@@ -468,8 +472,9 @@ CATALOG: dict[UiAction, UiActionSpec] = {
         UiActionSpec(
             UiAction.APPROVAL_RESOLVE,
             UiActionEffect.HUMAN_ONLY,
-            "Approve or reject an inbox item. The inbox is the human gate on agents' "
-            "work, so no agent may resolve one — this is refused, always.",
+            "Approve or reject an inbox item from the page. Refused to agents: one passing on "
+            "what the operator said uses loregarden_relay_operator_answer, which keeps their "
+            "words on the answer.",
             ApprovalResolveArgs,
             offered="never to an agent",
         ),

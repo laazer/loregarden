@@ -12,14 +12,16 @@ up (loose files) takes what budget is left instead of waiting forever.
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 from unittest import mock
 
 import loregarden
 import pytest
 from loregarden.config import settings
-from loregarden.models.domain.survey_enums import LicenceUse, SurveyReadState
-from loregarden.services.git_subprocess import run_git
+from loregarden.models.domain.survey_enums import LicenceUse, SurveyPassMode, SurveyReadState
+from loregarden.models.domain.survey_tables import SurveyCoverage, SurveyPass, SurveySource
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariant_registry import SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD
 from loregarden.services.reference_survey import feeder, map_repair
 from loregarden.services.reference_survey.coverage import (
@@ -39,6 +41,10 @@ from loregarden.services.reference_survey.passes import (
     store_map,
 )
 from loregarden.services.reference_survey.schemas import ReadIn
+from loregarden.services.tickets.ticket_growth_guard import (
+    MAX_DESCRIPTION_CHARS,
+    guard_description_growth,
+)
 from sqlmodel import Session
 from tests.source_ast import parse_path
 from tests.survey_support import build_world, running_pass, write_tree
@@ -167,6 +173,37 @@ def test_a_read_recorded_before_the_split_still_covers_the_pieces(ctx) -> None:
     )
 
 
+def _coverage(path: str, *, in_map: bool = True, files: int | None = None) -> SurveyCoverage:
+    return SurveyCoverage(source_id="s", path=path, in_map=in_map, file_count=files)
+
+
+def test_a_leafs_own_read_outranks_what_its_parent_read_passes_down() -> None:
+    rows = [_coverage("big", files=6), _coverage("big/a", files=3), _coverage("big/b", files=3)]
+    states = {"big": SurveyReadState.READ, "big/a": SurveyReadState.PARTIAL}
+
+    assert leaf_states(rows, states) == {
+        "big/a": SurveyReadState.PARTIAL,
+        "big/b": SurveyReadState.READ,
+    }
+
+
+def test_finer_reads_neither_downgrade_a_leaf_read_whole_nor_count_outside_the_map() -> None:
+    rows = [
+        _coverage("pkg", files=4),
+        _coverage("pkg/x.py", in_map=False),
+        _coverage("elsewhere/y.py", in_map=False),
+    ]
+    states = {
+        "pkg": SurveyReadState.READ,
+        "pkg/x.py": SurveyReadState.READ,
+        "elsewhere/y.py": SurveyReadState.READ,
+    }
+
+    states_out = leaf_states(rows, states, finer_read={"pkg/x.py": 1, "elsewhere/y.py": 1})
+
+    assert states_out == {"pkg": SurveyReadState.READ}
+
+
 def test_a_directory_at_the_depth_limit_is_not_re_mapped_on_every_pass(
     isolated_db, tmp_path
 ) -> None:
@@ -205,6 +242,7 @@ def _store_map_calls() -> list[ast.Call]:
     return calls
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_every_map_the_feeder_stores_splits_what_no_pass_can_hold(ctx) -> None:
     """The guard for `survey_maps_split_what_no_pass_can_hold`, at every writer.
 
@@ -254,7 +292,7 @@ def test_the_invariant_re_splits_a_stored_map_from_the_clone_at_its_commit(clone
     assert {"big/ui/a", "big/ui/b"} <= leaves
 
 
-def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned) -> None:
+def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned, caplog) -> None:
     """The map must describe its own commit; a clone at another one cannot repair it."""
     session, source, tree = cloned
     (tree / "big/ui/a/new.ts").write_text("x")
@@ -265,10 +303,36 @@ def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned) ->
         run_git(args, cwd=tree, check=True, capture_output=True)
     violations = SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)
 
-    assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+    with caplog.at_level(logging.WARNING, logger=map_repair.__name__):
+        assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+    assert [r.args[0] for r in caplog.records if r.name == map_repair.__name__] == [source.name]
     assert [v.subject_id for v in SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)] == [
         source.id
     ]
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "cause"), [(False, "clone-dir"), (True, "not a git repository")]
+)
+def test_a_map_whose_clone_cannot_be_read_is_left_alone_and_the_warning_says_why(
+    cloned, tmp_path, caplog, on_disk, cause
+) -> None:
+    """No clone names where it was looked for; an unreadable one passes on git's error."""
+    session, source, _tree = cloned
+    clone = tmp_path / "clone-dir"
+    if on_disk:
+        clone.mkdir()
+    violations = SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)
+
+    with (
+        mock.patch.object(map_repair, "clone_path_for", return_value=clone),
+        caplog.at_level(logging.WARNING, logger=map_repair.__name__),
+    ):
+        assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+
+    [warning] = [r for r in caplog.records if r.name == map_repair.__name__]
+    assert source.name in warning.getMessage() and cause in warning.getMessage()
+    assert unsplit_maps(session), "the map still needs its repair"
 
 
 def test_a_repair_re_checks_and_counts_only_what_it_changed(cloned) -> None:
@@ -289,3 +353,43 @@ def test_a_source_refused_on_licence_is_not_reported(cloned) -> None:
     session.add(source)
     session.commit()
     assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session) == []
+
+
+def _scoped_pass(question: str = "") -> tuple[SurveySource, SurveyPass]:
+    source = SurveySource(workspace_id="ws", url="https://github.com/o/big", name="big")
+    survey_pass = SurveyPass(
+        source_id=source.id,
+        ordinal=7,
+        mode=SurveyPassMode.SCOPED,
+        question=question,
+        file_budget=60,
+    )
+    return source, survey_pass
+
+
+def test_a_scoped_pass_over_a_large_map_still_creates_its_carrier() -> None:
+    # A scoped pass's slice is every map leaf; 3,000 of them once took the
+    # carrier's description past the cap and wedged the head of the queue.
+    source, survey_pass = _scoped_pass()
+    paths = [f"browser_tests/tests/area_{i:04d}/component.spec.ts-snapshots" for i in range(3000)]
+    text = feeder._brief(source, survey_pass, paths, None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    listed = text.count("-snapshots`")
+    assert 0 < listed < len(paths)
+    assert f"and {len(paths) - listed} more (the full slice is in the brief)" in text
+    assert f"action=brief pass_id={survey_pass.id}" in text
+
+
+def test_a_brief_over_the_cap_is_cut_to_fit_and_says_where_the_rest_is() -> None:
+    source, survey_pass = _scoped_pass(question="q" * (MAX_DESCRIPTION_CHARS * 2))
+    text = feeder._brief(source, survey_pass, ["src"], None, ["loregarden"], [], [], [])
+    guard_description_growth(None, text)
+    assert len(text) <= MAX_DESCRIPTION_CHARS
+    assert text.endswith(f"`loregarden_survey_pass action=brief pass_id={survey_pass.id}`.")
+
+
+def test_a_small_brief_is_untouched() -> None:
+    source, survey_pass = _scoped_pass(question="how do they batch?")
+    text = feeder._brief(source, survey_pass, ["a", "b"], None, ["loregarden"], [], [], [])
+    assert "cut to fit" not in text
+    assert "**Slice (2 map paths, budget 60 files):** `a`, `b`" in text

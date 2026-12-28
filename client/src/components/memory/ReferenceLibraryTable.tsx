@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import type { LibraryRow } from "../../api/referenceLibraryApi";
-import { memoryPath } from "../../lib/appNavigation";
+import { initiativePath, memoryPath } from "../../lib/appNavigation";
 import { recordFocusIntent } from "../../lib/focusIntent";
 import {
   STATE_LABELS,
@@ -11,8 +11,11 @@ import {
   type LibrarySort,
   type LibrarySortKey,
 } from "../../lib/referenceLibrary";
+import { pushToast } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { InitiativeUnlink } from "./ReferenceInitiativeUnlink";
 import { KeepOrDrop } from "./ReferenceKeepDrop";
+import { ReferenceSourceDelete } from "./ReferenceSourceDelete";
 import "./ReferenceAreas.css";
 
 interface Column {
@@ -31,6 +34,8 @@ const COLUMNS: Column[] = [
   { key: "last_read", label: "Last reviewed", sort: "last_read" },
   { key: "upstream", label: "Repo updated", sort: "upstream" },
   { key: "since_review", label: "Since review", sort: "since_review" },
+  // Unsortable: a column of identical menus compares nothing.
+  { key: "actions", label: "Actions" },
 ];
 
 /**
@@ -74,7 +79,10 @@ export function ReferenceLibraryTable({
                 </Button>
               </th>
             ) : (
-              <th key={column.key} scope="col" className={`rl-col-${column.key}`}>
+              // `aria-sort="none"` for the same reason the sortable ones carry it in
+              // their unsorted state: a column with no value in it says so,
+              // rather than leaving a reader to infer it from the absence.
+              <th key={column.key} scope="col" className={`rl-col-${column.key}`} aria-sort="none">
                 {column.label}
               </th>
             ),
@@ -112,6 +120,22 @@ export function ReferenceLibraryTable({
                     ))}
                   </span>
                 ) : null}
+                {row.initiatives.length > 0 ? (
+                  <ul className="rl-row-initiatives" aria-label={`Initiatives following ${row.name}`}>
+                    {row.initiatives.map((initiative) => (
+                      <li key={initiative.id} className="rl-row-initiative">
+                        <Link className="rl-initiative-tag" to={initiativePath(initiative.id)} title={initiative.title}>
+                          {initiative.external_id}
+                        </Link>
+                        <InitiativeUnlink
+                          sourceId={row.id}
+                          initiative={initiative}
+                          onUnlinked={(message) => pushToast({ tone: "success", title: message })}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {row.workspaces.length > 1 ? (
                   <span className="rl-also">
                     also for {row.workspaces.filter((slug) => slug !== workspace).join(", ")}
@@ -140,6 +164,9 @@ export function ReferenceLibraryTable({
               <td className="rl-col-upstream">{shortDate(row.upstream_committed_at)}</td>
               <td className={`rl-col-since_review rl-change--${row.kind === "repo" ? upstreamChange(row).tone : "unknown"}`}>
                 {row.kind === "repo" ? upstreamChange(row).short : "—"}
+              </td>
+              <td className="rl-col-actions">
+                <ReferenceSourceDelete source={row} />
               </td>
             </tr>
           );

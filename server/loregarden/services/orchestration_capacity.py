@@ -55,16 +55,20 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.autopilot_sign_off import self_and_ancestors, signer_for_gate
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
-from loregarden.services.docker_capacity import resolve_weights
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_line import (
+    renew_orchestration_lease,
+    wait_while_line_moves,
+)
+from loregarden.services.capacity.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     release_lease,
     reserve,
 )
-from loregarden.services.docker_ledger import OCCUPYING, as_utc
+from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
 from sqlmodel import Session, col, select
+from sqlmodel.sql.expression import SelectOfScalar
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +88,25 @@ def _claim_lock(orchestration_run_id: str) -> threading.Lock:
         return _CLAIM_LOCKS[orchestration_run_id]
 
 
+def _standing_claims(orch_run: OrchestrationRun) -> SelectOfScalar[DockerLease]:
+    """This run's own live host claims, lowest position first.
+
+    One query for the lookup and the duplicate repair, so the claim the lookup
+    returns is always the one the repair keeps.
+    """
+    return (
+        select(DockerLease)
+        .where(
+            DockerLease.orchestration_run_id == orch_run.id,
+            DockerLease.pool == CapacityPool.HOST,
+            DockerLease.holder_kind == DockerHolderKind.ORCHESTRATION,
+            col(DockerLease.agent_run_id).is_(None),
+            col(DockerLease.status).in_(OCCUPYING),
+        )
+        .order_by(col(DockerLease.position), col(DockerLease.id))
+    )
+
+
 def parent_lease_for(session: Session, orch_run: OrchestrationRun) -> DockerLease | None:
     """This run's live parent host lease, or None.
 
@@ -97,17 +120,7 @@ def parent_lease_for(session: Session, orch_run: OrchestrationRun) -> DockerLeas
     own; a 0.25-cpu AGENT_RUN lease handed out as this run's parent is a grant
     that disappears under its gate children mid-gate.
     """
-    return session.exec(
-        select(DockerLease)
-        .where(
-            DockerLease.orchestration_run_id == orch_run.id,
-            DockerLease.pool == CapacityPool.HOST,
-            DockerLease.holder_kind == DockerHolderKind.ORCHESTRATION,
-            col(DockerLease.agent_run_id).is_(None),
-            col(DockerLease.status).in_(OCCUPYING),
-        )
-        .order_by(col(DockerLease.position), col(DockerLease.id))
-    ).first()
+    return session.exec(_standing_claims(orch_run)).first()
 
 
 def enclosing_parent_lease(session: Session, ticket: Ticket) -> DockerLease | None:
@@ -270,19 +283,7 @@ def _settle_duplicates(
     has the larger one — which is what lets two claimants agree without talking.
     """
     session.expire_all()
-    rows = list(
-        session.exec(
-            select(DockerLease)
-            .where(
-                DockerLease.orchestration_run_id == orch_run.id,
-                DockerLease.pool == CapacityPool.HOST,
-                DockerLease.holder_kind == DockerHolderKind.ORCHESTRATION,
-                col(DockerLease.agent_run_id).is_(None),
-                col(DockerLease.status).in_(OCCUPYING),
-            )
-            .order_by(col(DockerLease.position), col(DockerLease.id))
-        ).all()
-    )
+    rows = list(session.exec(_standing_claims(orch_run)).all())
     if len(rows) <= 1:
         return reservation
     keeper, *extras = rows

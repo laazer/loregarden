@@ -16,6 +16,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from loregarden.core.json_payload import as_list
 from loregarden.models.domain import McpServer, McpServerCreate, McpServerUpdate, McpServerView
 from loregarden.services.tool_policy import TOOL_POLICIES
 from sqlmodel import Session, select
@@ -47,7 +48,7 @@ def parse_string_list(raw: str) -> list[str]:
             exc_info=True,
         )
         return []
-    return [str(item) for item in parsed] if isinstance(parsed, list) else []
+    return [str(item) for item in as_list(parsed) or []]
 
 
 def parse_args(raw: str) -> list[str]:
@@ -69,6 +70,7 @@ def to_view(server: McpServer) -> McpServerView:
         tool_policy=server.tool_policy,
         rate_limit_per_min=server.rate_limit_per_min,
         last_checked_at=server.last_checked_at,
+        last_health_outcome=server.last_health_outcome,
         last_health_ok=server.last_health_ok,
         last_health_latency_ms=server.last_health_latency_ms,
         last_health_error=server.last_health_error,

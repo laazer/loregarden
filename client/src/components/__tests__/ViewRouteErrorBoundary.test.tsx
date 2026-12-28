@@ -87,7 +87,13 @@ jest.mock("../../pages/HomePage", () => ({
 jest.mock("../../pages/Dashboard", () => ({ Dashboard: () => null }));
 jest.mock("../../pages/StudioPage", () => ({ StudioPage: () => null }));
 jest.mock("../../pages/EditorPage", () => ({ EditorPage: () => null }));
-jest.mock("../../pages/BaxterChatPage", () => ({ BaxterChatPage: () => null }));
+// Reports where it landed, for the retired Ticket Studio's redirect.
+jest.mock("../../pages/BaxterChatPage", () => ({
+  BaxterChatPage: () => {
+    const { useLocation } = jest.requireActual("react-router-dom");
+    return <div data-testid="baxter-chat-page">{useLocation().pathname}</div>;
+  },
+}));
 jest.mock("../../pages/BranchTriagePage", () => ({ BranchTriagePage: () => null }));
 jest.mock("../../pages/McpGatewayPage", () => ({ McpGatewayPage: () => null }));
 jest.mock("../TicketTabRedirect", () => ({ TicketTabRedirect: () => null }));
@@ -135,6 +141,17 @@ describe("the Queue page, now Machine's Lanes tab", () => {
 
     expect(await screen.findByTestId("machine-page")).toHaveTextContent("/machine/lanes");
   });
+});
+
+describe("Ticket Studio, retired for Baxter chat", () => {
+  it.each(["/studio/tickets", "/studio/tickets/session-42", "/studio/tickets/new"])(
+    "sends an old %s link to /chat",
+    async (path) => {
+      renderShell(path);
+
+      expect(await screen.findByTestId("baxter-chat-page")).toHaveTextContent(/^\/chat$/);
+    },
+  );
 });
 
 describe("AC1 — the view route exists and resolves its id", () => {

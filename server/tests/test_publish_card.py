@@ -19,11 +19,14 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    EventType,
     MergeQueueAdmission,
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, merge_queue
+from loregarden.services import merge_queue, tree_publish_scheduler
+from loregarden.services.approval_views import approval_to_view
+from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import PUBLISH_CARDS_CLOSE
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.orchestration import ApprovalService
@@ -151,6 +154,34 @@ def test_a_later_report_replaces_the_cards_action(session, workspace, tree):
     assert card.tool_name == QUEUE_IT.format(ms.external_id)
 
 
+def test_a_later_report_refreshes_the_one_card_and_announces_only_the_first(
+    session, workspace, tree
+):
+    """The pending card is the same card, carrying the latest reason and its action;
+    only filing it is news to the inbox."""
+    ms, target = tree
+    with mock.patch.object(tree_publish_scheduler.event_bus, "publish") as publish:
+        first = report_publish_failure(
+            session, ms, PublishOutcome(ok=False, branch=target, detail="boom", failed_step="push")
+        )
+        first_command = first.tool_name
+        later = report_publish_failure(
+            session,
+            ms,
+            PublishOutcome(
+                ok=False, branch=target, detail="still down", failed_step="auto_merge", pr_url=PR
+            ),
+        )
+
+    assert later.id == first.id
+    [card] = _cards(session, ms)
+    assert "still down" in card.impact and "boom" not in card.impact
+    assert card.tool_name == QUEUE_IT.format(ms.external_id) != first_command
+    assert json.loads(card.tool_input_json)["command"] == card.tool_name
+    assert [call.args[1] for call in publish.call_args_list] == [EventType.APPROVAL_REQUESTED]
+    assert publish.call_args.kwargs["payload"]["approval_id"] == first.id
+
+
 def test_a_publish_from_any_path_closes_the_card(session, workspace, tree):
     ms, _ = tree
     _refused_auto_merge(session, workspace, ms)
@@ -233,7 +264,7 @@ def _close(session, card, how: str):
     return svc.resolve(card.id, approved=how == "approve")
 
 
-@pytest.mark.parametrize("how", ["approve", "reject", "ignore"])
+@pytest.mark.parametrize("how", ["approve", "reject"])
 def test_a_card_whose_work_the_base_lacks_cannot_be_closed(session, workspace, tree, how):
     ms, target = tree
     card = _refused_auto_merge(session, workspace, ms)
@@ -297,3 +328,32 @@ def test_other_cards_are_not_checked(session, workspace, tree):
     session.commit()
 
     assert _close(session, other, "approve").status is ApprovalStatus.APPROVED
+
+
+def test_a_card_whose_work_the_base_lacks_can_still_be_dismissed(session, workspace, tree):
+    """Dismissing loses nothing: `unpublished_trees` finds the tree again."""
+    ms, _ = tree
+    card = _refused_auto_merge(session, workspace, ms)
+
+    assert _close(session, card, "ignore").status is ApprovalStatus.IGNORED
+    assert _cards(session, ms) == []
+
+
+def test_only_a_publish_card_is_sent_as_self_closing(session, workspace, tree):
+    """Its Approve was refused every time a person pressed it, so it offers none."""
+    ms, _ = tree
+    card = _refused_auto_merge(session, workspace, ms)
+    other = Approval(
+        ticket_id=ms.id,
+        workspace_id=ms.workspace_id,
+        kind=ApprovalKind.HUMAN_ACTION,
+        title="Something else",
+        level="low",
+        impact="",
+        status=ApprovalStatus.PENDING,
+    )
+    session.add(other)
+    session.commit()
+
+    assert approval_to_view(session, card)["self_closing"] is True
+    assert approval_to_view(session, other)["self_closing"] is False

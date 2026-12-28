@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.run_interruption import (
+from loregarden.services.runs.run_interruption import (
     ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
     STRANDED_STAGE_MESSAGE,
 )

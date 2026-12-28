@@ -1,7 +1,12 @@
 import { request } from "./http";
 
 /** The decisions `services/auto_decisions.py` lists for review (`REVIEWABLE`). */
-export type AutoDecisionKind = "split_criteria" | "deferred_undecided_findings";
+export type AutoDecisionKind =
+  | "split_criteria"
+  | "deferred_undecided_findings"
+  | "deferred_after_gate"
+  | "signed_off_on_criteria"
+  | "signed_off_nothing_to_judge";
 
 /** Mirrors `AutoDecisionView` in `services/auto_decisions.py`. */
 export interface AutoDecision {

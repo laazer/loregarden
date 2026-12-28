@@ -44,7 +44,7 @@ from loregarden.services.symbol_map import refresh as refresh_module
 from loregarden.services.symbol_map import sources as sources_module
 from loregarden.services.symbol_map import store as store_module
 from loregarden.services.symbol_map.checkout_identity import identify
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.testing.factories import make_workspace_ticket
 from sqlmodel import Session, select
 from tests.worktree_helpers import git

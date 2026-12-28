@@ -1,8 +1,7 @@
-"""New work is held back, for a limited time, so a landed change can be reloaded.
+"""New work is held only for the reload itself, and for the drain that bounds the wait.
 
-`follow_main` waits for a moment with nothing in flight. With several tickets
-being driven, the next stage and the next lane entry kept filling it: at the 90th
-percentile of 136 landings that moment was 5 hours away.
+Waiting to reload used to hold every lane until the slowest agent finished. Agents
+outlive a reload, so that hold only stopped the work.
 """
 
 from __future__ import annotations
@@ -15,13 +14,11 @@ from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
     AgentSlot,
-    ExternalHarness,
     OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
     QueuedRun,
     QueuePosition,
-    RunStatus,
     Ticket,
     TicketState,
     Workspace,
@@ -32,12 +29,10 @@ from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.reload_yield import RELOAD_YIELD_MESSAGE, Continuation
 from loregarden.services.self_improve_restart import evaluate_reload_readiness
 from sqlmodel import Session, col, select
-from tests.factories import make_agent_run
 from tests.test_auto_mode_subtree import _make_ticket, _make_workspace, _profile
 
-AFTER = settings.follow_main_hold_after_seconds
-HOLD = settings.follow_main_hold_seconds
-COOLDOWN = settings.follow_main_hold_cooldown_seconds
+DRAIN_AFTER = settings.follow_main_drain_after_seconds
+DRAIN = settings.follow_main_drain_seconds
 
 
 class Clock:
@@ -63,116 +58,37 @@ def clock_fixture() -> Iterator[Clock]:
 
 
 def _hold(clock: Clock) -> None:
-    reload_hold.note_waiting([])
-    clock.now += AFTER
-    assert reload_hold.note_waiting([]).holding
+    reload_hold.note_waiting()
+    clock.now += DRAIN_AFTER
+    assert reload_hold.note_waiting().holding
 
 
 # ---- when the hold is on ------------------------------------------------
 
 
-def test_a_change_waits_for_an_idle_moment_before_anything_is_held(clock: Clock):
-    assert not reload_hold.note_waiting([]).holding
-    clock.now += AFTER - 1
-    assert not reload_hold.note_waiting([]).holding
-    assert not reload_hold.holds_starts()
+def test_waiting_to_reload_holds_nothing_until_the_drain(clock: Clock):
+    """Ticks go on through the wait, and none restarts the drain's clock."""
+    while clock.now < 1_000.0 + DRAIN_AFTER:
+        assert not reload_hold.note_waiting().holding
+        assert not reload_hold.holds_starts()
+        clock.now += 120
 
-    clock.now += 1
+    tick = reload_hold.note_waiting()
 
-    assert reload_hold.note_waiting([]).holding
+    assert tick.holding
+    assert not tick.reload_now
+    assert "behind main" in tick.detail
     assert reload_hold.holds_starts()
-
-
-def test_the_wait_is_measured_from_the_first_change_that_waited(clock: Clock):
-    """A later landing does not restart the wait, or a busy main would never hold."""
-    reload_hold.note_waiting([])
-    clock.now += AFTER / 2
-    reload_hold.note_waiting([])
-    clock.now += AFTER / 2
-
-    assert reload_hold.note_waiting([]).holding
 
 
 def test_a_hold_ends_on_its_own_deadline_with_no_tick_to_end_it(clock: Clock):
     _hold(clock)
-    clock.now += HOLD - 1
+    clock.now += DRAIN - 1
     assert reload_hold.holds_starts()
 
     clock.now += 1
 
     assert not reload_hold.holds_starts()
-
-
-def test_ticks_during_a_hold_do_not_extend_it(clock: Clock):
-    _hold(clock)
-    clock.now += HOLD / 2
-    reload_hold.note_waiting([])
-    clock.now += HOLD / 2
-
-    assert not reload_hold.holds_starts()
-    assert not reload_hold.note_waiting([]).holding
-
-
-def test_a_hold_that_did_not_work_is_not_tried_again_until_the_cooldown_passes(clock: Clock):
-    _hold(clock)
-    clock.now += HOLD
-    assert not reload_hold.note_waiting([]).holding
-
-    clock.now += COOLDOWN - 1
-    assert not reload_hold.note_waiting([]).holding
-
-    clock.now += 1
-    assert reload_hold.note_waiting([]).holding
-
-
-def test_the_cooldown_outlives_a_change_that_settled(clock: Clock):
-    _hold(clock)
-    clock.now += HOLD
-    reload_hold.note_waiting([])
-    reload_hold.note_settled()
-
-    reload_hold.note_waiting([])
-    clock.now += AFTER
-
-    assert not reload_hold.note_waiting([]).holding
-
-
-def test_nothing_is_held_for_work_that_cannot_yield(clock: Clock):
-    reload_hold.note_waiting([])
-    clock.now += AFTER
-
-    tick = reload_hold.note_waiting(["run_a waits for a person's approval"])
-
-    assert not tick.holding
-    assert "run_a" in tick.detail
-    assert not reload_hold.holds_starts()
-
-
-def test_a_hold_ends_when_something_stops_yielding_and_the_wait_starts_again(clock: Clock):
-    _hold(clock)
-
-    assert not reload_hold.note_waiting(["run_a waits for a person's approval"]).holding
-    assert not reload_hold.holds_starts()
-    assert not reload_hold.note_waiting([]).holding
-
-    clock.now += AFTER
-    assert reload_hold.note_waiting([]).holding
-
-
-def test_settling_ends_the_hold_and_the_wait(clock: Clock):
-    _hold(clock)
-
-    reload_hold.note_settled()
-
-    assert not reload_hold.holds_starts()
-    assert not reload_hold.note_waiting([]).holding
-
-
-def test_zero_seconds_never_holds(clock: Clock):
-    with mock.patch.object(settings, "follow_main_hold_seconds", 0.0):
-        reload_hold.note_waiting([])
-        clock.now += AFTER
-        assert not reload_hold.note_waiting([]).holding
 
 
 def test_the_lanes_stay_held_while_a_ticket_yields_past_the_deadline(clock: Clock):
@@ -180,7 +96,7 @@ def test_the_lanes_stay_held_while_a_ticket_yields_past_the_deadline(clock: Cloc
 
     with reload_hold.yielding() as stops:
         assert stops
-        clock.now += HOLD
+        clock.now += DRAIN
         assert reload_hold.holds_starts()
 
     assert not reload_hold.holds_starts()
@@ -190,6 +106,58 @@ def test_a_boundary_with_no_hold_holds_no_lane(clock: Clock):
     with reload_hold.yielding() as stops:
         assert not stops
         assert not reload_hold.holds_starts()
+
+
+# ---- the bound: drain, then reload whatever runs ---------------------------
+
+
+def test_the_drain_reloads_when_its_window_closes_and_holds_through_the_reload(clock: Clock):
+    reload_hold.note_waiting()
+    clock.now += DRAIN_AFTER
+    assert reload_hold.note_waiting().holding
+    clock.now += DRAIN - 1
+    assert not reload_hold.note_waiting().reload_now
+
+    clock.now += 1
+    tick = reload_hold.note_waiting()
+
+    assert tick.reload_now
+    assert "reloading with work still in flight" in tick.detail
+    assert reload_hold.holds_starts(), "work started now would be killed by the reload"
+
+
+def test_a_drain_with_no_tick_to_end_it_frees_the_lanes_one_window_later(clock: Clock):
+    reload_hold.note_waiting()
+    clock.now += DRAIN_AFTER
+    reload_hold.note_waiting()
+    clock.now += DRAIN
+    assert reload_hold.note_waiting().reload_now
+
+    clock.now += DRAIN
+
+    assert not reload_hold.holds_starts()
+
+
+def test_settling_ends_the_drain_and_its_clock(clock: Clock):
+    reload_hold.note_waiting()
+    clock.now += DRAIN_AFTER
+    assert reload_hold.note_waiting().holding
+
+    reload_hold.note_settled()
+
+    assert not reload_hold.holds_starts()
+    assert not reload_hold.note_waiting().holding
+    clock.now += DRAIN_AFTER - 1
+    assert not reload_hold.note_waiting().holding
+
+
+def test_zero_seconds_never_drains(clock: Clock):
+    with mock.patch.object(settings, "follow_main_drain_after_seconds", 0.0):
+        reload_hold.note_waiting()
+        clock.now += DRAIN_AFTER + DRAIN
+        tick = reload_hold.note_waiting()
+        assert not tick.holding
+        assert not tick.reload_now
 
 
 # ---- what a hold cannot stop --------------------------------------------
@@ -221,59 +189,6 @@ def _orchestration(
     session.commit()
     session.refresh(run)
     return run
-
-
-def _cannot_yield(session: Session) -> list[str]:
-    with mock.patch("loregarden.services.self_improve_restart._workspace_or_error"):
-        return evaluate_reload_readiness(session)["cannot_yield"]
-
-
-def test_an_agent_the_server_runs_can_yield(db_session: Session, ticket: Ticket):
-    make_agent_run(
-        db_session,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        status=RunStatus.RUNNING,
-    )
-    _orchestration(db_session, ticket)
-
-    assert _cannot_yield(db_session) == []
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [
-        {"status": RunStatus.AWAITING_PERMISSION},
-        {"status": RunStatus.RUNNING, "external_harness": ExternalHarness.CLAUDE_CODE},
-    ],
-)
-def test_an_agent_a_hold_cannot_stop_is_named(db_session: Session, ticket: Ticket, shape: dict):
-    run = make_agent_run(db_session, workspace_id=ticket.workspace_id, ticket_id=ticket.id, **shape)
-
-    (reason,) = _cannot_yield(db_session)
-
-    assert run.run_code in reason
-
-
-def test_a_terminal_handoff_is_named(db_session: Session, ticket: Ticket):
-    run = make_agent_run(
-        db_session, workspace_id=ticket.workspace_id, ticket_id=ticket.id, status=RunStatus.RUNNING
-    )
-    run.handoff_accepted_at = run.created_at
-    db_session.add(run)
-    db_session.commit()
-
-    (reason,) = _cannot_yield(db_session)
-
-    assert run.run_code in reason
-
-
-def test_an_orchestration_driven_from_outside_is_named(db_session: Session, ticket: Ticket):
-    run = _orchestration(db_session, ticket, driver=OrchestrationDriver.EXTERNAL_MCP)
-
-    (reason,) = _cannot_yield(db_session)
-
-    assert run.run_code in reason
 
 
 # ---- lanes --------------------------------------------------------------
@@ -470,7 +385,7 @@ def test_a_lane_cannot_adopt_the_run_that_is_yielding(
 
     def queue_then_expire(*args, **kwargs):
         entry = real(*args, **kwargs)
-        clock.now += HOLD
+        clock.now += DRAIN
         QueueLaneService(db_session).reconcile_lanes()
         return entry
 

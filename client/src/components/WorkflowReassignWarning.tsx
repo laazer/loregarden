@@ -1,6 +1,7 @@
 import type { WorkflowReassignmentPreview } from "../api/client";
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import "./WorkflowReassignWarning.css";
 
 export interface WorkflowReassignWarningProps {
   preview: WorkflowReassignmentPreview | null;

@@ -78,7 +78,7 @@ def test_serializing_a_ticket_creates_no_workflow_instance(client, isolated_db):
     lg-workflow-integrity-441 removed, where reading a ticket mutated it.
     """
     from loregarden.models.domain import WorkItemType, Workspace
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     with Session(isolated_db) as session:
         workspace = session.exec(select(Workspace)).first()
@@ -121,7 +121,7 @@ def test_a_ticket_with_no_instance_still_serializes(client, isolated_db):
     no workflow instance still has to appear, with an empty stage list rather
     than an error."""
     from loregarden.models.domain import WorkItemType, Workspace
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     with Session(isolated_db) as session:
         workspace = session.exec(select(Workspace)).first()

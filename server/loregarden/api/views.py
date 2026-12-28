@@ -8,8 +8,9 @@ open it.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
+from loregarden.api.workspace_lookup import workspace_or_404
 from loregarden.db.session import get_session
-from loregarden.models.domain import SidebarEntry, View, ViewSavePhase, Workspace
+from loregarden.models.domain import SidebarEntry, View, ViewSavePhase
 from loregarden.models.domain.view_layout import ViewLayout
 from loregarden.models.domain.view_viewport import ViewViewport
 from loregarden.services.view_save_timing import ViewSaveTimer, save_received_at
@@ -31,7 +32,7 @@ from loregarden.services.view_service import (
     view_payload,
 )
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 router = APIRouter(prefix="/workspaces", tags=["views"])
 
@@ -92,13 +93,6 @@ class SidebarEntryUpdate(BaseModel):
     pinned: bool
 
 
-def _workspace(session: Session, slug: str) -> Workspace:
-    workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not workspace:
-        raise HTTPException(404, "Workspace not found")
-    return workspace
-
-
 def _view(session: Session, workspace_id: str, view_id: str) -> View:
     view = get_view(session, workspace_id, view_id)
     if not view:
@@ -115,13 +109,13 @@ def _entry(session: Session, workspace_id: str, entry_id: str) -> SidebarEntry:
 
 @router.get("/{slug}/views")
 def get_views(slug: str, session: Session = Depends(get_session)) -> list[dict]:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     return [view_payload(view) for view in list_views(session, workspace.id)]
 
 
 @router.post("/{slug}/views", status_code=201)
 def post_view(slug: str, body: ViewCreate, session: Session = Depends(get_session)) -> dict:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     try:
         view = create_view(
             session,
@@ -141,7 +135,7 @@ def post_view(slug: str, body: ViewCreate, session: Session = Depends(get_sessio
 
 @router.get("/{slug}/views/{view_id}")
 def get_one_view(slug: str, view_id: str, session: Session = Depends(get_session)) -> dict:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     return view_payload(_view(session, workspace.id, view_id))
 
 
@@ -159,7 +153,7 @@ def patch_view(
     timer.mark(ViewSavePhase.THREAD_WAIT)
     status = 500
     try:
-        workspace = _workspace(session, slug)
+        workspace = workspace_or_404(session, slug)
         view = _view(session, workspace.id, view_id)
         timer.mark(ViewSavePhase.READ)
         try:
@@ -192,7 +186,7 @@ def patch_view(
 
 @router.delete("/{slug}/views/{view_id}")
 def remove_view(slug: str, view_id: str, session: Session = Depends(get_session)) -> dict:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     try:
         delete_view(session, _view(session, workspace.id, view_id))
     except SidebarContentionError as exc:
@@ -202,7 +196,7 @@ def remove_view(slug: str, view_id: str, session: Session = Depends(get_session)
 
 @router.get("/{slug}/sidebar-entries")
 def get_sidebar_entries(slug: str, session: Session = Depends(get_session)) -> list[dict]:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     return [entry_payload(entry) for entry in list_entries(session, workspace.id)]
 
 
@@ -218,7 +212,7 @@ def post_sidebar_entry(
     change still hold those rows and still have to read and rank them, and
     because pinning a deep link is the use it was always shaped for.
     """
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     try:
         entry = pin_page(session, workspace.id, body.page_key)
     except SidebarContentionError as exc:
@@ -232,7 +226,7 @@ def post_sidebar_entry(
 def patch_sidebar_order(
     slug: str, body: SidebarReorder, session: Session = Depends(get_session)
 ) -> list[dict]:
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     try:
         entries = reorder_entries(session, workspace.id, body.entry_ids)
     except SidebarContentionError as exc:
@@ -254,7 +248,7 @@ def patch_sidebar_entry(
     Separate from the collection PATCH, which ranks the whole sidebar: this
     one changes a single entry and leaves the ranking alone.
     """
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     entry = _entry(session, workspace.id, entry_id)
     try:
         updated = set_entry_pinned(session, entry, body.pinned)
@@ -271,7 +265,7 @@ def remove_sidebar_entry(slug: str, entry_id: str, session: Session = Depends(ge
     back: pinning takes a page key, so there is no request that recreates a view
     entry. The view would be stored, unlisted, and unreachable.
     """
-    workspace = _workspace(session, slug)
+    workspace = workspace_or_404(session, slug)
     try:
         delete_entry(session, _entry(session, workspace.id, entry_id))
     except SidebarContentionError as exc:

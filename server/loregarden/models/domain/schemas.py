@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from loregarden.models.domain.block_kinds import AgentRetry, BlockedOn, BlockKind, WaitingReason
+from loregarden.models.domain.cycle_schemas import PieceCyclesView
 from loregarden.models.domain.enums import (
     CliTool,
     Delivery,
@@ -16,9 +17,9 @@ from loregarden.models.domain.enums import (
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
+    StructureArchetype,
     TicketActivity,
     TicketState,
-    TicketStudioSessionStatus,
     ToolGrantWarningCode,
     ToolPosture,
 )
@@ -27,8 +28,13 @@ from loregarden.models.domain.enums_exit_actions import (
     ApprovalResolutionAction,
     ExitActionResolutionMode,
 )
+from loregarden.models.domain.mcp_health_enums import McpHealthOutcome
+from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
+from loregarden.models.domain.start_hold import StartHold, ValidationReference
+from loregarden.models.domain.wait_tables import ParkWait
 from loregarden.models.domain.work_item_types import WorkItemType
+from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
 from sqlmodel import Field, SQLModel
 
@@ -50,6 +56,23 @@ class ClassifyRoute(SQLModel):
 class ParallelAgentSpec(SQLModel):
     agent_id: str
     skill_name: str = ""
+    #: Docker capacity this ONE LANE books, not its stage. Declared here rather
+    #: than on the stage because a parallel stage's lanes do different work: a
+    #: `review` stage whose `visual_qa` lane drives a browser would charge the
+    #: same browser-sized grant to `architecture_reviewer`, `static_qa` and
+    #: `security_reviewer`, which start no container — four times the real claim,
+    #: and every review stage serialised behind it on a busy machine.
+    #: `stage_docker_capacity._footprint_stage` prefers the member whose
+    #: `agent_id` matches the run's.
+    docker_footprint: DockerFootprint = DockerFootprint.NONE
+    #: Explicit price, overriding the named size; see `WorkflowStageDef`.
+    docker_cpus: float = 0.0
+    docker_memory_mb: int = 0
+    #: Repo-relative prefixes this lane is for. When non-empty, the lane is
+    #: dispatched only if the ticket's recorded diff touches one of them, and
+    #: recorded on the stage as skipped otherwise. Empty means always dispatched.
+    #: See `services.review_dispatch`.
+    dispatch_when_paths: list[str] = Field(default_factory=list)
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
@@ -73,7 +96,7 @@ class WorkflowStageDef(ExitActionsStage):
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
     # What this stage must be given before its agent is spawned, the mirror of
-    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # `required_evidence`: checked by `services.stages.stage_readiness`, and a missing
     # one blocks the stage without spawning. Empty means no check, as before.
     required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
@@ -122,6 +145,12 @@ class WorkflowStageDef(ExitActionsStage):
     # pruning every member leaves nothing required unresolved, and the ticket
     # derives DONE having implemented nothing.
     alternative_group: str = ""
+    # Names an AGENT group, unrelated to `alternative_group`: consecutive stages
+    # with the same non-empty key run as one CLI run (one agent turn walks every
+    # step in order), and their gates run once, combined, at the group's end.
+    # Empty means the stage stands alone. `core/agent_groups.py` holds the rules;
+    # `services/agent_group_validation.py` refuses a group that cannot be one run.
+    agent_group: str = ""
     # Whether the agent named above is a DEFAULT that a routing hint may
     # override, rather than the template's final word. True for a stage whose
     # specialist is chosen per ticket — picking a backend or frontend
@@ -132,6 +161,13 @@ class WorkflowStageDef(ExitActionsStage):
     # no advance to refresh it, so it can still hold the PREVIOUS stage's agent —
     # which is how a stale hint once ran `learning` under `ac_gatekeeper`.
     agent_is_default: bool = False
+    #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
+    #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
+    #: images the change produces and `TERMINAL` a command's own output (its exit
+    #: code and the bytes on each stream), where no instance or viewport applies.
+    #: The template declares it so the lane cannot choose its own exemption from
+    #: the browser; `services.visual_qa_result` holds a record that disagrees.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class WorkflowStageView(SQLModel):
@@ -146,6 +182,10 @@ class WorkflowStageView(SQLModel):
     stage_type: str = "agent"
     agents: list[ParallelAgentSpec] = Field(default_factory=list)
     model: str = ""
+    #: See `WorkflowStageDef.agent_group`.
+    agent_group: str = ""
+    #: True on a group's last step: where the group's combined gate runs.
+    gates_at_group_end: bool = False
 
 
 class WorkflowTransitionView(SQLModel):
@@ -244,6 +284,11 @@ class TicketSummary(SQLModel):
     #: first (`services.blocked_on.root_blockers_map`). Equal to the direct
     #: prerequisites when no chain is deeper than one.
     root_blockers: list[WaitingOnRef] = []
+    #: Why this leaf will not be dispatched, derived (`services.runnable_readiness`).
+    #: None when it is runnable AND when it is not a leaf — an assembly's own
+    #: hold is `subtree_start_hold`. Never `StartHold(codes=[])`: the client
+    #: renders nothing for an empty list, but that payload is a defect.
+    start_hold: StartHold | None = None
 
 
 class TicketStatusSummary(SQLModel):
@@ -300,6 +345,16 @@ class TicketTreeNode(SQLModel):
     home_parent_external_id: str = ""
 
 
+class FindingOccurrenceView(SQLModel):
+    """One more sighting of this ticket's defect (`services.finding_occurrences`)."""
+
+    evidence: str
+    #: The ticket the run that saw it was working on; "" when an operator recorded it.
+    seen_on: str = ""
+    recorded_by: str
+    recorded_at: datetime
+
+
 class TicketDependencyRef(SQLModel):
     """A ticket at one end of an edge (dependency or relation), enough for the UI
     to render it."""
@@ -347,6 +402,9 @@ class DeliveryView(SQLModel):
     #: The root's pending "Publish failed" card, and what it says, when there is one.
     publish_card_id: str = ""
     publish_failure: str = ""
+    #: What loregarden is doing about a failed landing it has not carded, and the
+    #: failure itself; "" when no repair or retry is owed (`services.landing_holds`).
+    landing_repair: str = ""
 
 
 class TicketDetail(TicketSummary):
@@ -356,10 +414,35 @@ class TicketDetail(TicketSummary):
     admission: dict | None = None
     description: str
     acceptance_criteria: list[str]
+    #: Each criterion's stable id, in the same order: an editor sends them back
+    #: beside the criteria so a reworded one keeps its id.
+    acceptance_criterion_ids: list[str] = Field(default_factory=list)
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
     out_of_scope: list[str] = Field(default_factory=list)
+    #: Trips through this piece's workflow, and its subtree's (`cycle_payload`).
+    cycles: PieceCyclesView | None = None
+    #: Why the ticket's branch changes nothing by design; "" when it should change something.
+    no_diff_reason: str = ""
+    #: Work model fields (design 2.1); see `services.piece_model`.
+    kind: WorkKind = WorkKind.BUILD
+    is_conceptual: bool = False
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str = ""
+    risk_effect: str = ""
+    risk_impact: str = ""
+    is_integration_point: bool = False
+    is_theme: bool = False
+    #: Initiatives only: how this structure is drawn (design §9). Null until the
+    #: subtree holds its first piece, which is a third state and not a fourth
+    #: archetype (`services.archetype_choice`).
+    archetype: StructureArchetype | None = None
+    #: Snapshotted when the conceptual flag was cleared; null while unresolved.
+    baseline_estimate_cycles: int | None = None
+    #: What showed the approach was tried or built; null while unset.
+    validation_reference: ValidationReference | None = None
     #: Tickets this one waits for (its prerequisites) and tickets waiting on it.
     dependencies: list[TicketDependencyRef] = Field(default_factory=list)
     dependents: list[TicketDependencyRef] = Field(default_factory=list)
@@ -394,6 +477,8 @@ class TicketDetail(TicketSummary):
     ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
     #: Whether its landed work is on the base yet (`services.base_delivery`).
     delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
+    #: Each time a run saw this defect again instead of filing it twice, oldest first.
+    occurrences: list[FindingOccurrenceView] = Field(default_factory=list)
 
 
 class WorkspaceSummary(SQLModel):
@@ -403,14 +488,6 @@ class WorkspaceSummary(SQLModel):
     ticket_count: int
     blocked_count: int
     workflow_template_slug: str = ""
-
-
-class WorkspaceCreate(SQLModel):
-    slug: str
-    name: str
-    workflow_template_slug: str = "loregarden-tdd"
-    repo_path: str = "."
-    orchestration_profile_slug: str = ""
 
 
 class WorkspaceTemplateUpdate(SQLModel):
@@ -561,7 +638,7 @@ class ExternalStageView(SQLModel):
     runs: list[ExternalStageRunView] = Field(default_factory=list)
     message: str = ""
     #: What this stage is, in words, with the next primitive named — see
-    #: ``services.stage_shape``.
+    #: ``services.stages.stage_shape``.
     stage_shape: str = ""
 
 
@@ -678,7 +755,7 @@ class GatesConfigUpdate(SQLModel):
     autofix_commands: list[str] | None = None
     autofix_agent_fallback: bool | None = None
     autofix_max_agent_attempts: int | None = Field(default=None, ge=0, le=10)
-    # The host capacity gate commands hold (services/gate_capacity.py); None
+    # The host capacity gate commands hold (services/gates/gate_capacity.py); None
     # keeps the saved value.
     capacity_footprint: DockerFootprint | None = None
 
@@ -703,6 +780,9 @@ class GateTestCommandResult(SQLModel):
 
 class GateTestReport(SQLModel):
     repo_root: str
+    #: The commit of `repo_root` the commands ran on, in a throwaway copy; ""
+    #: when no copy could be made and nothing ran.
+    head: str = ""
     transition: str
     results: list[GateTestCommandResult] = Field(default_factory=list)
 
@@ -796,14 +876,24 @@ class UpdateTicketRequest(SQLModel):
     description: str | None = None
     #: Replaces the stored list; omit to leave it alone, [] to clear it.
     acceptance_criteria: list[str] | None = None
+    #: The id each of `acceptance_criteria` was read with, in the same order
+    #: (None for a new one), so a reworded criterion keeps its identity and its
+    #: earlier proof reads as stale rather than vanishing. Only with
+    #: `acceptance_criteria`, aligned to the list as normalized.
+    acceptance_criterion_ids: list[str | None] | None = None
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None
     #: Replaces what the spec ruled out of scope; omit to leave it, [] to clear it.
     out_of_scope: list[str] | None = None
+    #: Why the ticket's branch changes nothing by design; omit to leave it, "" to clear it.
+    no_diff_reason: str | None = None
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
+    #: What the ticket waits for; required with ``state=parked``, and alone on a
+    #: ticket already parked it replaces the open wait (`ticket_waits`).
+    wait: ParkWait | None = None
     #: Move this work item under a different parent. Omit to leave it alone;
     #: "" detaches it (only legal for a milestone). `None` cannot mean "detach"
     #: here because this model uses None for "not supplied" throughout.
@@ -824,6 +914,20 @@ class UpdateTicketRequest(SQLModel):
     #: override so the ticket inherits again — which is not the same as an
     #: override with every flag false.
     git_automation: dict[str, bool | int | str] | None = None
+    #: Work model fields (see `services.piece_model`). `None` is "not supplied", except an
+    #: estimate bound sent as `None`, which clears it; the edit is judged on the state it leaves.
+    #: `is_conceptual` is deliberately absent: setting or clearing it is the recorded
+    #: "resolved" moment, which earns a validation reference, a baseline and a domain event,
+    #: so `services.conceptual_transitions.set_conceptual` is its only writer. The model
+    #: forbids extras, so a patch naming it is refused rather than silently dropped.
+    kind: WorkKind | None = None
+    estimate_low_cycles: int | None = None
+    estimate_high_cycles: int | None = None
+    risk_cause: str | None = None
+    risk_effect: str | None = None
+    risk_impact: str | None = None
+    is_integration_point: bool | None = None
+    is_theme: bool | None = None
 
 
 class ApprovalAction(SQLModel):
@@ -842,6 +946,13 @@ class ApprovalAction(SQLModel):
 class TriageMessageCreate(SQLModel):
     content: str
     auto_approve: bool = False
+    #: The assistant message holding the question card this message answers.
+    #: Refused when that card is not a question here or is already answered.
+    answers_question: str | None = None
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 class BtwQuestionCreate(SQLModel):
@@ -892,7 +1003,6 @@ class StudioAgentCreate(SQLModel):
     name: str
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_model: str = ""
     timeout: int = 600
     default_skill: str = ""
@@ -920,7 +1030,6 @@ class StudioAgentUpdate(SQLModel):
     name: str | None = None
     description: str | None = None
     role_body: str | None = None
-    adapter: str | None = None
     default_model: str | None = None
     timeout: int | None = None
     default_skill: str | None = None
@@ -939,7 +1048,6 @@ class StudioAgentView(SQLModel):
     description: str
     role_body: str
     role_file: str = ""
-    adapter: str
     default_model: str = ""
     timeout: int
     default_skill: str
@@ -1036,7 +1144,6 @@ class StudioMcpToolGuide(SQLModel):
 class StudioAgentPreviewProfile(SQLModel):
     description: str = ""
     model: str = ""
-    provider: str = ""
     default_skill: str = ""
     timeout: int = 0
     always_apply: bool | None = None
@@ -1054,7 +1161,6 @@ class StudioAgentPreviewRequest(SQLModel):
     name: str = "Preview Agent"
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     timeout: int = 600
     default_skill: str = ""
     mcp_enabled: bool = True
@@ -1090,6 +1196,8 @@ class StudioWorkflowStage(ExitActionsStage):
     timeout_seconds: int = 0
     #: See `WorkflowStageDef.alternative_group`.
     alternative_group: str = ""
+    #: See `WorkflowStageDef.agent_group`.
+    agent_group: str = ""
     #: See `WorkflowStageDef.agent_is_default`.
     agent_is_default: bool = False
     #: See `WorkflowStageDef.docker_footprint`. Here for the reason the comment
@@ -1099,6 +1207,10 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: See `WorkflowStageDef.review_surface`: `WEB_PAGE`, `RENDERED_ASSET` or
+    #: `TERMINAL`. Dropping it on publish would send a rendered-asset or terminal
+    #: review back to demanding a browser instance.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class StudioWorkflowCreate(SQLModel):
@@ -1107,6 +1219,8 @@ class StudioWorkflowCreate(SQLModel):
     description: str = ""
     stages: list[StudioWorkflowStage] = Field(default_factory=list)
     transitions: list[dict[str, str]] = Field(default_factory=list)
+    #: See `StudioWorkflowView.gate_commands`.
+    gate_commands: list[str] = Field(default_factory=list)
 
 
 class StudioWorkflowUpdate(SQLModel):
@@ -1114,6 +1228,8 @@ class StudioWorkflowUpdate(SQLModel):
     description: str | None = None
     stages: list[StudioWorkflowStage] | None = None
     transitions: list[dict[str, str]] | None = None
+    #: Replaces the workflow's list when given; None leaves it as it is.
+    gate_commands: list[str] | None = None
     change_note: str | None = None
 
 
@@ -1124,6 +1240,9 @@ class StudioWorkflowView(SQLModel):
     description: str
     stages: list[StudioWorkflowStage]
     transitions: list[dict[str, str]]
+    #: Commands run on every handoff of this workflow, after the workspace's own
+    #: and before the stage's (`gate_runner.collect_gate_commands`).
+    gate_commands: list[str]
     published_template_id: str | None = None
     published_template_slug: str = ""
     built_in: bool = False
@@ -1151,7 +1270,6 @@ class StudioGeneratedAgent(SQLModel):
     slug: str = ""
     description: str = ""
     role_body: str = ""
-    adapter: str = "claude"
     default_skill: str = ""
     mcp_tools: list[str] = Field(default_factory=list)
 
@@ -1167,153 +1285,60 @@ class RunMessageCreate(SQLModel):
     content: str
 
 
-class TicketStudioDraftItem(SQLModel):
-    ref: str
-    work_item_type: WorkItemType
-    parent_ref: str | None = None
-    title: str
-    description: str = ""
-    acceptance_criteria: list[str] = Field(default_factory=list)
-    priority: int = 3
-    # Workflow this item should run, "" to inherit the workspace default. Per
-    # item so one commit can mix shapes — a feature planned in full while its
-    # tasks, already scoped here, take a shorter path.
-    workflow_template_slug: str = ""
-    selected: bool = True
+class RunLogLineView(SQLModel):
+    """One rendered log line, as `run_log_stream` writes it into the log artifact."""
+
+    time: str = ""
+    tag: str = ""
+    text: str = ""
 
 
-class TicketStudioSurveyFinding(SQLModel):
-    """One part of a reference repo the scoper thinks is worth pulling over."""
+class RunLogArtifact(SQLModel):
+    """The stored `{lines, live}` log artifact, as `services.log_storage` writes it.
 
-    ref: str
-    title: str
-    repo_slug: str = ""
-    source_paths: list[str] = Field(default_factory=list)
-    what_it_gives: str = ""
-    fit: str = ""
-    risks: str = ""
-    # adopt (port largely as-is) | adapt (rework to our shape) | inspire (idea
-    # only, own implementation) | skip (looked, not worth it)
-    verdict: str = "adapt"
-    effort: str = ""  # S | M | L
-    selected: bool = False
+    Parsed rather than probed: the body comes back from the artifact store as plain JSON, and a
+    hand-rolled `isinstance` check at the boundary is the schema check this model is.
+    """
+
+    lines: list[RunLogLineView] = Field(default_factory=list)
+    #: The partial line being streamed right now; absent once the turn has ended.
+    live: str | None = None
 
 
-class TicketStudioSurveyUpdate(SQLModel):
-    findings: list[TicketStudioSurveyFinding]
+class RunLogView(SQLModel):
+    """One run's rendered log — GET /api/runs/{id}/log, for the run-log modal.
 
+    Mirrored on the client as `RunLog` in `client/src/api/runLogTypes.ts`.
+    """
 
-class TicketStudioReferenceReposUpdate(SQLModel):
-    reference_repo_ids: list[str]
-
-
-class ReferenceRepoCreate(SQLModel):
-    workspace_slug: str
-    url: str
-    notes: str = ""
-
-
-class ReferenceRepoView(SQLModel):
     id: str
-    workspace_slug: str
-    url: str
-    slug: str
-    name: str
-    local_path: str
-    default_branch: str = ""
-    head_sha: str = ""
-    notes: str = ""
-    cloned: bool = False
-    last_synced_at: datetime | None = None
-    created_at: datetime
-    updated_at: datetime
-
-
-class TicketStudioSessionCreate(SQLModel):
-    workspace_slug: str
-    title: str
-    brief: str = ""
-    parent_ticket_id: str | None = None
-    is_preview: bool = False
-    imported_tickets: list[dict[str, Any]] = Field(default_factory=list)
-    reference_repo_ids: list[str] = Field(default_factory=list)
-
-
-class TicketStudioSessionUpdate(SQLModel):
-    title: str | None = None
-    brief: str | None = None
-    parent_ticket_id: str | None = None
-
-
-class TicketStudioDraftUpdate(SQLModel):
-    items: list[TicketStudioDraftItem]
-
-
-class TicketStudioClarificationsUpdate(SQLModel):
-    answers: list[str]
-
-
-class TicketStudioMessageCreate(SQLModel):
-    content: str
-
-
-class TicketStudioSessionView(SQLModel):
-    id: str
-    workspace_slug: str
-    title: str
-    brief: str
-    parent_ticket_id: str | None = None
-    parent_ticket_title: str = ""
-    status: TicketStudioSessionStatus
-    summary: str = ""
-    clarifying_questions: list[str] = Field(default_factory=list)
-    clarifying_answers: list[str] = Field(default_factory=list)
-    clarifying_resolved: bool = True
-    draft: list[TicketStudioDraftItem] = Field(default_factory=list)
-    messages: list[dict[str, Any]] = Field(default_factory=list)
-    #: A dump of `WorkspaceRuntimeSettings`, which is no longer all strings —
-    #: `lmstudio_max_iterations` is a bounded count. Typed `str | int` rather than
-    #: `Any` so the widening says what actually varies.
-    runtime: dict[str, str | int] = Field(default_factory=dict)
-    is_preview: bool = False
-    imported_tickets: list[dict[str, Any]] = Field(default_factory=list)
-    # idle | running. Server-derived, so a reload mid-turn still shows the
-    # scoper working instead of an idle panel that silently changes later.
-    run_status: str = "idle"
-    active_turn_id: str | None = None
-    reference_repos: list[ReferenceRepoView] = Field(default_factory=list)
-    survey: list[TicketStudioSurveyFinding] = Field(default_factory=list)
-    created_at: datetime
-    updated_at: datetime
-
-
-class TicketStudioCommitResult(SQLModel):
-    session_id: str
-    created_ticket_ids: list[str]
-    created_count: int
-    breakdown: dict[str, int] = Field(default_factory=dict)
-    root_ticket_id: str | None = None
-
-
-class HierarchyWorkItem(SQLModel):
-    external_id: str
-    title: str
-    work_item_type: WorkItemType
-    description: str = ""
-    acceptance_criteria: list[str] = Field(default_factory=list)
-    priority: int = 3
-    parent_ticket_id: str | None = None
-    children: list["HierarchyWorkItem"] = Field(default_factory=list)
-
-
-class FinalizeHierarchyRequest(SQLModel):
-    workspace_slug: str
-    hierarchy: list[HierarchyWorkItem]
-
-
-class FinalizeHierarchyResponse(SQLModel):
-    created_ids: list[str]
-    total_created: int
+    run_code: str
+    agent_id: str
+    skill_name: str
+    stage_key: str
+    status: str
+    command: str
+    #: The CLI that ran the turn, resolved from `command` by
+    #: `services.cli_settings.adapter_for_command`. "" when the command is empty or names no
+    #: adapter, which the Hive map renders as `activity unknown — adapter not recorded` rather
+    #: than as an idle run (lg-hive-office-2784, S7). Never null: a missing key and `false` are
+    #: different answers on the client and both branches are reachable.
+    adapter: str = ""
+    #: Whether this adapter is one that writes `call ·` lines
+    #: (`services.tool_call_line.CALL_LINE_ADAPTERS`). A prediction about the log, not a reading
+    #: of it — observed call lines outrank it, so a run with lines reads as active either way.
+    call_lines_expected: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    #: Empty for runs that predate the log streamer, rather than a 404.
+    lines: list[RunLogLineView] = Field(default_factory=list)
+    live: str | None = None
+    stderr: str = ""
+    #: `tmux` or `file`, or "" for a row that records neither.
+    transport: str = ""
+    #: The `tmux attach` command for a live tmux run, composed server-side; "" when there is
+    #: nothing to attach to.
+    attach_command: str = ""
 
 
 class McpServerCreate(SQLModel):
@@ -1364,6 +1389,10 @@ class McpServerView(SQLModel):
     #: Empty means never checked — distinct from checked-and-failing, and the
     #: UI says so rather than showing a server as healthy by default.
     last_checked_at: str = ""
+    #: The cause, as a closed value. Every arm of the health badge is chosen
+    #: from this field alone: no arm may be selected by matching on
+    #: `last_health_error` prose.
+    last_health_outcome: McpHealthOutcome = McpHealthOutcome.NOT_RECORDED
     last_health_ok: bool = False
     last_health_latency_ms: int = 0
     last_health_error: str = ""
@@ -1376,6 +1405,5 @@ class McpServerView(SQLModel):
     updated_at: datetime
 
 
-HierarchyWorkItem.model_rebuild()
 TicketTreeNode.model_rebuild()
 TicketDetail.model_rebuild()

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -7,7 +7,6 @@ import { ApiError, api } from "../../../../api/client";
 import type { Approval, TicketDetail } from "../../../../api/types";
 import { RouterBridgeSync } from "../../../RouterBridgeSync";
 import { StudioChatMessages } from "../../../studio/StudioChat";
-import { CalendarPrimitive } from "../CalendarPrimitive";
 import { EditPrimitive } from "../EditPrimitive";
 import { GatePrimitive } from "../GatePrimitive";
 import { KanbanColumns, KanbanPrimitive } from "../KanbanPrimitive";
@@ -21,6 +20,7 @@ import {
   OpenEditorFileButton,
   OpenGateStudioButton,
   OpenIdeButton,
+  OpenReviewButton,
   OpenTicketButton,
   OpenWorkflowStudioButton,
 } from "../ResourceActionButton";
@@ -56,7 +56,7 @@ jest.mock("../../../../api/client", () => {
       approvals: jest.fn(),
       advance: jest.fn(),
       resolveApproval: jest.fn(),
-      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [] }),
+      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null }),
     },
   };
 });
@@ -220,6 +220,11 @@ describe("resource action buttons", () => {
       "/studio/workflows/feature%2Ftdd",
     ],
     ["Open Gate Studio", () => <OpenGateStudioButton />, "/studio/gates"],
+    [
+      "Playtest",
+      () => <OpenReviewButton approval={{ id: "a1", workspace_slug: "blobert", stage_key: "playtest" }} />,
+      "/review",
+    ],
     ["Open IDE", () => <OpenIdeButton />, "/editor"],
     [
       "Open agent_context/agents/1_planner/planner_v1.md in editor",
@@ -359,7 +364,7 @@ describe("Gate primitive", () => {
     mockedApi.approvals.mockReset();
     mockedApi.advance.mockReset();
     mockedApi.resolveApproval.mockReset();
-    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
   });
 
   it("renders a useful draft preview with checks", () => {
@@ -407,6 +412,7 @@ describe("Gate primitive", () => {
     expect(screen.getByText("CI green")).toBeInTheDocument();
     expect(screen.getByText("Approve quality gate")).toBeInTheDocument();
     expect(screen.getByText("Pending sign-off · 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open in Review" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open ticket" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
@@ -497,7 +503,7 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ship gate polish")).toBeInTheDocument();
     });
     // The head names the ticket, its state and where it lives; the body is progress.
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
     );
@@ -536,10 +542,11 @@ describe("Ticket primitive chrome", () => {
     expect(mockedApi.tickets).toHaveBeenCalledWith({ parent_ticket_id: "gate-ticket-1" });
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toContain("1 of 2 children done");
     expect(container.querySelectorAll(".lg-primitive-ticket-seg")).toHaveLength(2);
-    // The children are rows of a table, each opening its ticket.
-    const table = screen.getByRole("table", { name: "Under Ship gate polish" });
-    expect(within(table).getAllByRole("row")).toHaveLength(3);
-    expect(within(table).getByRole("button", { name: /Child two/ })).toBeInTheDocument();
+    // The children are the ticket page's list, each row opening its ticket.
+    expect(screen.getAllByRole("treeitem").map((row) => row.querySelector("h3")?.textContent)).toEqual([
+      "43-one · Child one",
+      "44-two · Child two",
+    ]);
     // Its stage is awaiting, so the footer offers Stop; idle, it would offer Continue run.
     expect(container.querySelector(".lg-primitive-card-actions")?.textContent).toContain("Stop pauses");
   });
@@ -560,7 +567,7 @@ describe("Ticket primitive chrome", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("lays open work out as a table: priority, ticket, status, stage", async () => {
+  it("lists open work with the ticket page's list: priority, ticket, state, stage", async () => {
     mockedApi.ticket.mockResolvedValue(gateTicket({ title: "Open work parent" }));
     mockedApi.tickets.mockResolvedValue([
       gateTicket({
@@ -584,18 +591,11 @@ describe("Ticket primitive chrome", () => {
     await waitFor(() => {
       expect(screen.getByText("Hive Workplace Upgrade")).toBeInTheDocument();
     });
-    const table = screen.getByRole("table", { name: "Open work" });
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "P",
-      "Ticket",
-      "Status",
-      "Stage",
-    ]);
-    const cells = within(table).getAllByRole("row")[1].querySelectorAll("td");
-    expect(cells[0].textContent).toBe("P1");
-    expect(cells[1].textContent).toContain("43-hive-upgrade");
-    expect(cells[2].textContent).toContain("In Progress");
-    expect(cells[3].textContent).toBe("Quality Gate");
+    const row = screen.getByRole("treeitem");
+    expect(within(row).getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
+    expect(row.textContent).toContain("43-hive-upgrade");
+    expect(row.textContent).toContain("In Progress");
+    expect(row.textContent).toContain("Quality Gate");
     // A parent's list names the parent it lists.
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toBe("42-quality-gate");
   });
@@ -640,6 +640,10 @@ describe("Ticket primitive chrome", () => {
   });
 
   it("does not keep refetching a missing ticket id", async () => {
+    // Faked before render, so react-query's retry and refetch timers run on a
+    // clock the test can move: a real 1.2s wait caught a 1s poll but never
+    // the 5s one, nor a retry backing off past it.
+    jest.useFakeTimers({ advanceTimers: true });
     mockedApi.ticket.mockRejectedValue(new ApiError(404, "Ticket not found"));
 
     wrap(
@@ -652,8 +656,15 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ticket not found")).toBeInTheDocument();
     });
     const calls = mockedApi.ticket.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    try {
+      // Two of the slow 5s polls, and every retry backoff react-query uses.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("swaps the play button for stop while the stage runs", async () => {
@@ -682,7 +693,7 @@ describe("Ticket primitive chrome", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     });
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
@@ -714,7 +725,7 @@ describe("Board tiles", () => {
     const tile = container.querySelector(".lg-primitive-ticket-tile");
     expect(tile).not.toBeNull();
     expect(tile?.querySelector(".lg-primitive-ticket-v6--compact")).not.toBeNull();
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(tile?.textContent).toContain("In Progress");
     expect(tile?.textContent).toContain("Quality Gate");
     expect(
@@ -983,96 +994,6 @@ describe("PrimitiveParts in StudioChatMessages", () => {
     expect(screen.getByText("secret plan")).toBeInTheDocument();
   });
 });
-
-describe("Calendar day agenda", () => {
-  it("renders a readable agenda for the day view", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "day",
-          focus_date: "2026-07-29T12:00:00-04:00",
-          title: "Today",
-          events: [
-            {
-              id: "1",
-              title: "MCP Gateway completion",
-              starts_at: "2026-07-29T09:00:00-04:00",
-              ends_at: "2026-07-29T09:45:00-04:00",
-              kind: "run",
-              ticket_id: "f1c1a0cc-9641-4e88-9b3b-7e3b474958db",
-              description: "in progress · implement",
-            },
-            {
-              id: "2",
-              title: "Planner review",
-              starts_at: "2026-07-29T14:30:00-04:00",
-              kind: "plan",
-            },
-          ],
-        }}
-      />,
-    );
-    expect(screen.getByText("Wednesday")).toBeInTheDocument();
-    expect(screen.getByText("July 29, 2026")).toBeInTheDocument();
-    expect(screen.getByText("2 events")).toBeInTheDocument();
-    expect(screen.getByText("MCP Gateway completion")).toBeInTheDocument();
-    expect(screen.getByText("in progress · implement")).toBeInTheDocument();
-    expect(screen.getByText("run")).toBeInTheDocument();
-    expect(screen.getByText("45m")).toBeInTheDocument();
-  });
-
-  it("reads a bare focus_date as a local calendar day, not UTC midnight", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "day",
-          focus_date: "2026-07-29",
-          events: [],
-        }}
-      />,
-    );
-    expect(screen.getByText("July 29, 2026")).toBeInTheDocument();
-  });
-});
-
-describe("Calendar week schedule", () => {
-  it("groups timed events into readable day lanes", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "week",
-          focus_date: "2026-07-29",
-          title: "This week",
-          events: [
-            {
-              id: "mon",
-              title: "Implementation run",
-              starts_at: "2026-07-27T09:00:00-04:00",
-              kind: "run",
-              description: "frontend · implement",
-            },
-            {
-              id: "wed",
-              title: "Quality gate",
-              starts_at: "2026-07-29T14:30:00-04:00",
-              kind: "scheduled",
-            },
-          ],
-        }}
-      />,
-    );
-
-    expect(screen.getByLabelText("Week schedule")).toBeInTheDocument();
-    expect(screen.getByText("Implementation run")).toBeInTheDocument();
-    expect(screen.getByText("Quality gate")).toBeInTheDocument();
-    expect(screen.getByText("frontend · implement")).toBeInTheDocument();
-    expect(screen.getAllByText("Open")).toHaveLength(5);
-  });
-});
-
 
 describe("PrimitiveParts component", () => {
   it("skips empty text parts", () => {

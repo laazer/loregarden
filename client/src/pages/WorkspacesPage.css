@@ -333,6 +333,10 @@
   margin-bottom: 8px;
 }
 
+.workspaces-archived > summary + .btn {
+  margin-bottom: 12px;
+}
+
 .instances-setup-actions {
   display: flex;
   align-items: center;

@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { api, type Approval, type TicketDetail } from "../../api/client";
+import { setRouterNavigate } from "../../lib/routerBridge";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { TicketDetailsModal } from "../TicketDetailsModal";
 
@@ -73,6 +74,22 @@ describe("TicketDetailsModal approvals", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(mockApi.resolveApproval).toHaveBeenCalledWith("appr_1", { action: "approve" }));
+  });
+
+  it("opens a playtest gate on the review page and closes, so the modal does not cover it", async () => {
+    const navigate = jest.fn();
+    setRouterNavigate(navigate as never);
+    try {
+      mockApi.approvals.mockResolvedValue([approval({ stage_key: "playtest", stage_name: "Playtest" })]);
+      const onClose = renderModal();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Playtest" }));
+
+      expect(navigate).toHaveBeenCalledWith("/review?approval=appr_1&workspace=loregarden");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      setRouterNavigate(null);
+    }
   });
 
   it("shows no approvals section when nothing is pending", async () => {

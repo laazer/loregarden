@@ -18,6 +18,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from loregarden.core.state_machine import StateMachine
@@ -26,6 +27,7 @@ from loregarden.models.domain import (
     ArtifactKind,
     BlockKind,
     BlockOrigin,
+    HumanActionTier,
     OrchestrationRun,
     ParallelAgentSpec,
     ReworkStopReason,
@@ -41,44 +43,64 @@ from loregarden.services.branch_takes_target import MergeTurnSeat
 from loregarden.services.criterion_split import split_instead_of_pausing
 from loregarden.services.dependency_hold import link_reported_prerequisites
 from loregarden.services.finding_bar import PriorFinding, settle_review, settled_as_recorded
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
+from loregarden.services.parallel_provider_refusal import (
+    block_on_refused_model,
+    lane_refusal,
+    moved_lanes_to_next_provider,
+)
+from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
+from loregarden.services.provider_errors import model_unavailable
+from loregarden.services.pull_request_park import (
+    park_on_reported_pull_requests,
+    reported_pull_requests,
+)
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.recorded_paths import ticket_recorded_paths
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
-from loregarden.services.stage_report import (
+from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.stages.stage_report import (
     StageReport,
     is_transient_failure,
     parse_stage_report,
     stage_report_artifact_content,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     collect_signals,
     derive_verdict,
     report_with_verdict,
 )
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
 from loregarden.services.target_branch_memo import target_branch_once
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
+from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
+from loregarden.services.usage_limits import (
+    UsageLimit,
+    run_usage_limit,
+    usage_limit_blocking_issue,
+)
+from loregarden.services.visual_qa_result import visual_qa_environment_fault
 from loregarden.services.workflow_routing import apply_stage_route, previous_stage_key
 from loregarden.services.workflow_service import resolve_ticket_stages
+from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 #: Stage-report statuses that make a member a rejection rather than a pass. The
-#: report contract owns this vocabulary (see ``services.stage_report``), which is
+#: report contract owns this vocabulary (see ``services.stages.stage_report``), which is
 #: why it is a set of its literals rather than an enum of ours.
 _REJECTING_REPORT_STATUSES = frozenset({"fail", "needs_rework", "blocked"})
 _PASSING_REPORT_STATUS = "pass"
@@ -103,12 +125,28 @@ class ParallelMemberResult:
     protocol one (a clean exit carrying no readable report). Both mean the
     member's verdict is unknown rather than negative, so both pause for a retry
     instead of rerouting the work upstream and spending a round of the loop cap.
+
+    ``environment_fault`` is the third: the member could not do its job because
+    the workspace is missing something only a person can commit (the visual
+    lane's instance and runner declarations). Its text names the workspace and
+    the files; the stage blocks on it once instead of rerouting.
+
+    ``usage_limit`` is the provider limit that killed the member's run, with
+    ``run_id`` naming that run. A transient failure like any other API limit,
+    except that it says when it lifts: the stage parks until then instead of
+    spending a repair turn against the same exhausted quota.
     """
 
     agent_id: str
     failure: str = ""
     report: StageReport | None = None
     transient: bool = False
+    environment_fault: str = ""
+    usage_limit: UsageLimit | None = None
+    run_id: str = ""
+    #: The provider refusing the run's model (`provider_errors.model_unavailable`),
+    #: with ``run_id`` naming the run. Like a usage limit, not the work's failure.
+    refused_model: str = ""
 
 
 def member_result(
@@ -122,8 +160,13 @@ def member_result(
     stage_def: WorkflowStageDef | None = None,
     priors: list[PriorFinding] | None = None,
     run_id: str = "",
+    finished_at: datetime | None = None,
 ) -> ParallelMemberResult:
     """Judge one member from what its run produced.
+
+    ``finished_at`` anchors a relative usage-limit reset ("resets in 6 days")
+    at the run's end: this is re-judged on every reconcile, and a reset read
+    against the reconcile's clock would move every time.
 
     When ``session``/``ticket``/``stage_def`` are present, the member's claimed
     stdout pass is derived (handoff_expected=False). Callers without a ticket
@@ -141,6 +184,15 @@ def member_result(
         # What running the findings' tests found, at completion (`reject_tests`).
         report = settled_as_recorded(session, run_id, report)
     if status != RunStatus.SUCCEEDED:
+        limit = (
+            run_usage_limit(status, stdout, stderr, now=_utc(finished_at))
+            if report is None
+            else None
+        )
+        refused_model = (
+            model_unavailable(stdout, stderr) if report is None and limit is None else ""
+        )
+        refused = limit is not None or bool(refused_model)
         return ParallelMemberResult(
             agent_id=agent_id,
             failure=f"{agent_id}: {stderr or 'agent run failed'}",
@@ -148,7 +200,10 @@ def member_result(
             # Infrastructure failures (API/usage limit, an unauthenticated CLI)
             # are not rework rejections; reconciliation pauses for a retry
             # instead of rerouting upstream on them.
-            transient=is_transient_failure(stdout, stderr),
+            transient=is_transient_failure(stdout, stderr) or refused,
+            usage_limit=limit,
+            run_id=run_id if refused else "",
+            refused_model=refused_model,
         )
     if report is None:
         return ParallelMemberResult(
@@ -178,6 +233,11 @@ def member_result(
                 agent_id=agent_id,
             )
         )
+        # The order comes from this ticket's own resolved workflow, never a
+        # literal list: an unknown key makes `_can_hold` return True, so a
+        # hardcoded order is wrong *and* silent on every workspace whose
+        # workflow differs from the one it was written against.
+        _, resolved_stages = resolve_ticket_stages(session, ticket)
         remaining = settle_unresolved(
             session,
             ticket,
@@ -185,6 +245,7 @@ def member_result(
             LedgerActor(agent_id=agent_id, stage_key=stage_def.key),
             waivers=tuple(report.waivers),
             current_stage_key=stage_def.key,
+            stage_keys_in_order=[stage.key for stage in resolved_stages],
         )
         verdict = verdict.after_settle(remaining)
         report = report_with_verdict(report, verdict, current_stage=stage_def.key)
@@ -196,6 +257,11 @@ def member_result(
                 # A member that could not have done the work (no tool calls) is
                 # the harness failing, routed to the same pause as an API limit.
                 transient=verdict.block_kind is BlockKind.HARNESS,
+                environment_fault=(
+                    visual_qa_environment_fault(session, ticket, agent_id=agent_id)
+                    if verdict.block_kind is BlockKind.HUMAN_ACTION
+                    else ""
+                ),
             )
         return ParallelMemberResult(agent_id=agent_id, report=report)
     if report.status in _REJECTING_REPORT_STATUSES:
@@ -222,6 +288,7 @@ def member_result_from_run(run: AgentRun) -> ParallelMemberResult:
         stage_def=stage_def,
         priors=prior_findings(session, ticket, run) if session and ticket else [],
         run_id=run.id,
+        finished_at=run.finished_at,
     )
 
 
@@ -409,8 +476,12 @@ def _fail_stamped_members(
     The members are stamped RUNNING and committed before the tree is prepared,
     so a failure there leaves one orphan run per member: a row that reads as a
     live agent with nothing behind it. The stage block is what an operator sees
-    and it says nothing about the runs, and nothing else settles an
-    external-harness run — they are exempt from the restart reapers by design.
+    and it says nothing about the runs. An external-harness member is now reaped
+    by the lapse sweep if nothing else gets there (lg-carry-product-3507 gave the
+    kind a two-hour lease), but two hours of a held lane is not the answer to a
+    failure this pass can settle in the same breath — and until that ticket the
+    kind was exempt outright, which is why settling here is the whole mechanism
+    and not a tidy-up.
 
     Called from the resolver handler and not from the dirty-checkout one above.
     That handler's stranding is older than this change and unchanged by it,
@@ -478,10 +549,13 @@ def member_runs_and_results(
     reattach *will* land on a parallel stage — this ticket's own `plan` stage
     has three members — and a second copy of this is a second answer to
     "is the stage done".
+
+    A member the ticket's diff does not call for (`review_dispatch`) is never
+    dispatched, so it is neither outstanding nor a result.
     """
     outstanding = 0
     results: list[ParallelMemberResult] = []
-    for spec in stage_def.parallel_agents:
+    for spec in members_called_for(session, ticket, stage_def, stage_key):
         latest = latest_member_run(session, ticket, stage_def, stage_key, spec)
         if latest is None or latest.status == RunStatus.RUNNING:
             outstanding += 1
@@ -565,6 +639,47 @@ def _link_reported_waits(
     return "; ".join(problems)
 
 
+def _wait_as_reported(
+    session: Session, ticket: Ticket, stage_key: str, results: list[ParallelMemberResult]
+) -> tuple[bool, str]:
+    """Record what the lenses say the ticket waits for. Whether that parked it, and
+    what could not be waited for, ready to append to the stage's message.
+
+    A ticket waited for is linked, so the dispatch the routing leads to is held
+    until it lands; the routing still runs, because the other lenses' feedback is
+    the rework once it does. A pull request parks the ticket instead.
+    """
+    unlinked = _link_reported_waits(session, ticket, results)
+    said = f"; prerequisites that could not be linked: {unlinked}" if unlinked else ""
+    parked, refusal = _park_on_pull_request(session, ticket, stage_key, results)
+    return parked, f"{said}; {refusal}" if refusal else said
+
+
+def _park_on_pull_request(
+    session: Session, ticket: Ticket, stage_key: str, results: list[ParallelMemberResult]
+) -> tuple[bool, str]:
+    """Park the ticket on the pull request a lens waits for. Whether it did, and why not.
+
+    Not when another lens rejected the work or found the workspace missing a
+    file: that can be acted on now, and the wait is named again when the stage
+    next runs.
+    """
+    waiting = [result for result in results if reported_pull_requests(result.report)]
+    others = [result for result in results if result not in waiting]
+    if (
+        not waiting
+        or any(result.environment_fault for result in results)
+        or _genuinely_rejecting(others)
+    ):
+        return False, ""
+    report = waiting[0].report
+    if report is None:
+        return False, ""
+    refusal = park_on_reported_pull_requests(session, ticket, report, stage_key=stage_key)
+    session.refresh(ticket)
+    return not refusal, refusal
+
+
 def _unmet_named(results: list[ParallelMemberResult]) -> list[str]:
     """Every criterion any lens named unmet, once each, in the order first named."""
     named: list[str] = []
@@ -573,6 +688,88 @@ def _unmet_named(results: list[ParallelMemberResult]) -> list[str]:
             if criterion not in named:
                 named.append(criterion)
     return named
+
+
+def _block_on_environment_fault(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    results: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str]:
+    """Block once, for a person, on what the workspace is missing (lg-tickets-reach-2970).
+
+    Checked before every other route, a genuine rejection from another lane
+    included: rework would re-run this stage into the same missing file, and
+    every round counts toward `MAX_REWORK_REROUTES`. The other lanes' failures
+    ride along in the message, so a resume after the fix still has them. No
+    repair turn either: an agent on this ticket cannot commit to the
+    workspace's repository. The prepared action is what files the one
+    human-action card a control-plane block otherwise never gets.
+    """
+    fault = " ".join(result.environment_fault for result in results if result.environment_fault)
+    others = "; ".join(
+        result.failure for result in results if result.failure and not result.environment_fault
+    )
+    block_message = f"{fault} Other lanes: {others}" if others else fault
+    OrchestrationCallbackService(session).block_ticket(
+        orch_run,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld(
+            "the workspace is missing a file only a person can commit; re-running the lane "
+            "cannot add it"
+        ),
+        stage_key=stage_key,
+        message=block_message,
+        prepared_action=PreparedAction(
+            tier=HumanActionTier.MANUAL,
+            attempted=(
+                "The visual QA lane recorded not_captured, and the server re-read the "
+                "workspace's declarations for this ticket and confirmed them missing."
+            ),
+        ),
+        declared=BlockKind.HUMAN_ACTION,
+    )
+    session.refresh(ticket)
+    return False, message
+
+
+def _hold_without_rework(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    results: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str] | None:
+    """The routes that hold the stage instead of reworking it, or None for rework.
+
+    A missing workspace file outranks everything, a genuine rejection included;
+    a provider's refusal (a usage limit, a model the plan lacks) moves the stage
+    to the next provider in the chain, or parks or blocks it, only when no lens
+    genuinely rejected.
+    """
+    if any(result.environment_fault for result in results):
+        return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
+    if _genuinely_rejecting(results):
+        return None
+    refused = [
+        (result.run_id, refusal)
+        for result in results
+        if result.run_id
+        and (refusal := lane_refusal(result.usage_limit, result.refused_model)) is not None
+    ]
+    if refused and moved_lanes_to_next_provider(session, ticket, stage_key, refused):
+        return True, message
+    limited = [result for result in results if result.usage_limit is not None]
+    if limited:
+        return _park_on_usage_limit(session, ticket, orch_run, stage_key, limited, message)
+    refused_model = next((result.refused_model for result in results if result.refused_model), "")
+    if refused_model:
+        return block_on_refused_model(session, ticket, orch_run, stage_key, refused_model, message)
+    return None
 
 
 def _route_parallel_stage_failures(
@@ -585,7 +782,7 @@ def _route_parallel_stage_failures(
     """Route a rejected parallel stage's rework: record the reviewers' feedback for
     the re-run agent and either reroute upstream, spend the stage's repair turn,
     or, at the loop cap, block for a human. Pairs with
-    run_completion._reroute_or_block_for_rework (single-stage).
+    run_report_settlement._reroute_or_block_for_rework (single-stage).
 
     Returns the same "no block needed" boolean `reconcile_parallel_stage` does —
     see its docstring for why that is not the same as "passed".
@@ -593,12 +790,13 @@ def _route_parallel_stage_failures(
     orch = OrchestrationService(session)
     callbacks = OrchestrationCallbackService(session)
     message = "; ".join(result.failure for result in results if result.failure)
-    # A lens that says the ticket waits on others has its wait linked, so the
-    # dispatch this routing leads to is held until they land. The routing below
-    # still runs: the other lenses' feedback is the rework once it does.
-    unlinked = _link_reported_waits(session, ticket, results)
-    if unlinked:
-        message = f"{message}; prerequisites that could not be linked: {unlinked}"
+    parked, unwaited = _wait_as_reported(session, ticket, stage_key, results)
+    if parked:
+        return True, message
+    message += unwaited
+    held = _hold_without_rework(session, ticket, orch_run, stage_key, results, message)
+    if held is not None:
+        return held
     transient = any(result.transient for result in results)
     transitions = orch._resolve_transitions(ticket)
 
@@ -775,3 +973,75 @@ def _route_parallel_stage_failures(
     )
     session.refresh(ticket)
     return settlement.repair_armed, message
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    """A stored (naive UTC) timestamp as an aware one, for the reset parser."""
+    if moment is None or moment.tzinfo is not None:
+        return moment
+    return moment.replace(tzinfo=timezone.utc)
+
+
+def _genuinely_rejecting(results: list[ParallelMemberResult]) -> bool:
+    """Whether a lane rejected the work on its merits, which outranks any pause."""
+    return any(
+        result.failure
+        and not result.transient
+        and result.report is not None
+        and result.report.status in _REJECTING_REPORT_STATUSES
+        for result in results
+    )
+
+
+def _park_on_usage_limit(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+    limited: list[ParallelMemberResult],
+    message: str,
+) -> tuple[bool, str]:
+    """Park the stage until the latest lane's limit lifts, or hold it for a person.
+
+    The single-stage path does this in `run_provider_recovery._block_for_usage_limit`;
+    a lane killed by the same limit used to take the generic transient route,
+    which offers a repair turn (spent against the same exhausted quota) and
+    then waits for someone to notice the window had passed. With a reset known,
+    the `USAGE_LIMIT_WAIT` marker lets the reconcile pass resume the stage then
+    (`parked_stage_resume`). With none, there is nothing to wait for, and the
+    block stays with a person, carrying the provider's own message.
+    """
+    limits = [(result, result.usage_limit) for result in limited if result.usage_limit]
+    resets = [
+        (result, limit, limit.reset_at)
+        for result, limit in limits
+        if limit.reset_at is not None and limit.clears_on_reset
+    ]
+    latest = max(resets, key=lambda item: item[2], default=None)
+    limit = latest[1] if latest is not None else limits[0][1]
+    instance, stages = OrchestrationService(session)._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, stage_key, StageStatus.BLOCKED)
+    if latest is not None:
+        lane, _, reset_at = latest
+        record_usage_limit_wait(
+            session, ticket.id, stage_key, run_id=lane.run_id, reset_at=reset_at
+        )
+        reason = resume_note(stage_key, limit)
+    else:
+        reason = (
+            "the provider named no reset time, so there is nothing to wait for; a person "
+            "decides when to re-run it"
+        )
+    OrchestrationCallbackService(session).block_ticket(
+        orch_run,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld(reason),
+        stage_key=stage_key,
+        message=(
+            f"{usage_limit_blocking_issue(limit, resumes=latest is not None)} Lanes: {message}"
+        ),
+        declared=BlockKind.HARNESS,
+    )
+    session.refresh(ticket)
+    return False, message

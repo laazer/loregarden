@@ -19,15 +19,19 @@ import json
 import os
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
+from loregarden.config import settings
 from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import AgentRun, Artifact, Ticket
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import initiative_suggestions
+from loregarden.models.domain.enums_exit_actions import RuntimeAvailability
+from loregarden.services import initiative_suggestions, provider_fallback_settings
+from loregarden.services.observed_outcome import settle_observed_outcomes
 from loregarden.testing.prod_shape import (
     CALIBRATION,
     ci_history_ticket,
@@ -35,15 +39,17 @@ from loregarden.testing.prod_shape import (
 )
 from loregarden.testing.prod_shape_activity import WINDOW as ACTIVITY_WINDOW
 from sqlalchemy import func
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, create_engine, select
 from tests.prod_shape_templates import (
     ProdShapeTemplate,
     build_prod_shape_template,
     restore_prod_shape,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-FIXTURES = REPO_ROOT / "client" / "src" / "test" / "fixtures" / "prod-shape"
+# The fixtures are committed in *this* tree, so they are located from this file rather than
+# through `REPO_ROOT`, which an inherited `LOREGARDEN_REPO_ROOT` can point at another checkout.
+FIXTURES = OWN_CHECKOUT_ROOT / "client" / "src" / "test" / "fixtures" / "prod-shape"
 RECORD = os.environ.get("LOREGARDEN_RECORD_FIXTURES") == "1"
 
 #: Written at record time and therefore different on every run; pinned so the
@@ -56,8 +62,41 @@ _VOLATILE = {
     "since",
     "enqueued_at",
     "state_changed_at",
+    # A lane's claim and a run's liveness stamp, both written at build time.
+    "assigned_at",
+    "last_seen_at",
+    # An agent's newest run, which a held lane's run (stamped at build time) can be.
+    "last_run_at",
+    "recorded_at",
+    "reset_at",
 }
-_PINNED = "2026-09-28T00:00:00Z"
+#: The offset form the feed actually emits. Not a bare `...T00:00:00` and not a
+#: `Z`: the server normalises its stamps through `comparable_utc`, whose
+#: `isoformat()` writes `+00:00`, and a pin that supplied an offset the wire did
+#: not would hide exactly the defect this records — an offsetless ISO date-time
+#: is not an instant, and a browser reads it as local time.
+_PINNED = "2026-09-28T00:00:00+00:00"
+
+#: Counted from *now* at request time rather than written into a row, so pinning
+#: them to a timestamp is not available: `_VOLATILE` substitutes a string, and
+#: these are numbers. Zeroed instead, which keeps the type and makes "check again
+#: tomorrow without re-recording" a meaningful check.
+#:
+#: The estimates are here because they are *derived* from the elapsed clock
+#: (`queue_status._attach_cost_estimates`: a lane's duration is elapsed plus
+#: what is left, and a stage's remaining is its median minus elapsed), so a
+#: recording that kept them would match only while the recorder's own
+#: sub-second remainder stayed on the same side of a whole second.
+_ZEROED = {
+    "elapsed_seconds",
+    "wait_seconds",
+    "estimated_duration_seconds",
+    "estimated_remaining_seconds",
+    "estimated_clear_seconds",
+    "estimated_wait_seconds",
+    "longest_wait_seconds",
+}
+_PINNED_NUMBER = 0
 
 #: Ids the scenario does not fix (`make_workspace` mints a fresh one per build),
 #: pinned in every fixture, stamped ones included: no page reads them.
@@ -76,6 +115,8 @@ ENDPOINTS = {
     # The scenario's worked ticket, at the live p90 of runs and artifact rows.
     "ticket-history-artifacts.json": ("/api/tickets/{worked_ticket}/artifacts", {}),
     "ticket-history-ledger.json": ("/api/tickets/{worked_ticket}/ledger", {}),
+    # Settings → Agent runtime: the fallback order and the providers out now.
+    "fallback-chain-loregarden.json": ("/api/workspaces/loregarden/fallback-chain", {}),
     # The Baxter dock's Handoffs tab: the worked ticket's chain, and the
     # workspace's newest handoffs.
     "handoffs-worked-ticket.json": ("/api/handoffs", {"ticket_id": "{worked_ticket}"}),
@@ -114,6 +155,18 @@ ENDPOINTS = {
     "merge-queue-loregarden.json": ("/api/merge-queue/loregarden", {}),
     # Home and the Lanes page: every workspace's queue that has held an entry.
     "merge-queue-overview.json": ("/api/merge-queue", {}),
+    # The Workspaces table's Canary column, and loregarden's dashboard Canary section.
+    "canaries.json": ("/api/canaries", {}),
+    "canaries-loregarden.json": ("/api/canaries/loregarden", {}),
+    # Agent Studio's Agents index: every agent, and the observed-outcome
+    # posterior it is ranked by. Two reads, as the page makes them — the stats
+    # are a second query so a failure there still leaves the editor one click
+    # away (lg-verdict-outcome-137, U4).
+    "studio-agents.json": ("/api/studio/agents", {}),
+    "studio-agent-run-stats.json": ("/api/studio/agent-run-stats", {}),
+    # The Machine Floor and the Lanes board: the shared slot pool with two of
+    # its six lanes held (`loregarden.testing.prod_shape_lanes`).
+    "parallel-status.json": ("/api/parallel/status", {}),
 }
 
 #: Fixtures whose timestamps the scenario stamps itself, so they are reproducible
@@ -132,6 +185,23 @@ _STAMPED = {
 #: time, after the pin, so pace still measures every completion in the window.
 _CLOCKED = {"initiative-suggestions.json"}
 
+#: Fixtures that report what this machine has installed and signed in to,
+#: recorded against a fixed machine so CI and a laptop record the same file:
+#: LM Studio absent, Codex with no credential the probe can read.
+_PROBED = {"fallback-chain-loregarden.json"}
+
+#: Fixtures that report whether this server starts canaries, recorded as the
+#: live server is (on); the suite switches the canary off for every test.
+_CANARY_ON = {"canaries.json", "canaries-loregarden.json"}
+
+
+def _probed_credentials() -> dict[str, RuntimeAvailability]:
+    return {
+        "claude_profile": RuntimeAvailability.AVAILABLE,
+        "cursor_profile": RuntimeAvailability.AVAILABLE,
+        "codex_profile": RuntimeAvailability.UNAVAILABLE,
+    }
+
 
 def _pin_ids(value):
     if isinstance(value, dict):  # py-org: allow-isinstance
@@ -143,19 +213,51 @@ def _pin_ids(value):
     return value
 
 
+def _pin_field(key, value):
+    if key in _VOLATILE and value:
+        return _PINNED
+    if key in _ZEROED and value:
+        return _PINNED_NUMBER
+    return _pin(value)
+
+
 def _pin(value):
     if isinstance(value, dict):  # py-org: allow-isinstance
-        return {k: (_PINNED if k in _VOLATILE and v else _pin(v)) for k, v in value.items()}
+        return {k: _pin_field(k, v) for k, v in value.items()}
     if isinstance(value, list):  # py-org: allow-isinstance
         return [_pin(v) for v in value]
     return value
 
 
+def _settle_observed_outcomes(database: Path) -> None:
+    """Grade every run in the template, as the reconcile pass has on a live database.
+
+    The scenario itself deliberately ships ungraded: `test_observed_outcome`
+    drives the settle pass over it and asserts all four rungs are reachable
+    from its recorded inputs, which it could not if the build had graded them
+    already. These fixtures are what the API answers *in production*, where the
+    reconcile pass has run — so the grading happens once here, on the module's
+    template, rather than in every test's setup (lg-verdict-outcome-137, U4).
+    """
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with Session(engine) as session:
+            while settle_observed_outcomes(session):
+                session.commit()
+            session.commit()
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture(name="bare_prod_shape", scope="module")
 def bare_prod_shape_fixture(tmp_path_factory, schema_template) -> ProdShapeTemplate:
     """The scenario alone, over the bare schema, built once per module; see
-    `tests/prod_shape_templates.py`."""
-    return build_prod_shape_template(tmp_path_factory.mktemp("bare-prod-shape"), schema_template)
+    `tests/prod_shape_templates.py`. Graded once, here, for the reason below."""
+    template = build_prod_shape_template(
+        tmp_path_factory.mktemp("bare-prod-shape"), schema_template
+    )
+    _settle_observed_outcomes(template.database)
+    return template
 
 
 @pytest.fixture(name="api")
@@ -192,6 +294,22 @@ def test_fixture_matches_the_api(api, isolated_db, name):
             pinned = datetime.fromisoformat(_PINNED.replace("Z", "+00:00")).astimezone(timezone.utc)
             stack.enter_context(
                 mock.patch.object(initiative_suggestions, "clock", return_value=pinned)
+            )
+        if name in _CANARY_ON:
+            stack.enter_context(mock.patch.object(settings, "nightly_canary_enabled", True))
+            stack.enter_context(mock.patch.object(settings, "sandbox", False))
+        if name in _PROBED:
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings,
+                    "adapter_available",
+                    side_effect=lambda adapter: adapter != "lmstudio",
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    provider_fallback_settings, "probe_credentials", _probed_credentials
+                )
             )
         response = api.get(
             path.format(

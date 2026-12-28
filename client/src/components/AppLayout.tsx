@@ -10,6 +10,7 @@ import { AppTopbar } from "./AppTopbar";
 import { AppUtilityDock } from "./AppUtilityDock";
 import { SettingsModal } from "./SettingsModal";
 import { QueueNotificationsHost } from "./QueueNotificationsHost";
+import { ResolveConceptualHost } from "./ResolveConceptualHost";
 import { TicketPeekHost } from "./TicketPeekHost";
 import { ToastHost } from "./ToastHost";
 import { ReaderHost } from "./reader/ReaderHost";
@@ -159,6 +160,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
         <ReaderHost />
         <TicketPeekHost />
+        <ResolveConceptualHost />
         <ViewAgentActions />
         <ToastHost />
         <QueueNotificationsHost />

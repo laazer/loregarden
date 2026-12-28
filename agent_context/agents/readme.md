@@ -426,7 +426,7 @@ In the live templates, review runs through `architecture_reviewer`, `static_qa`,
 ## 17. Blog Post Agent
 **Purpose:** Writes human-readable ticket retrospectives for operators and stakeholders.
 
-**Runs:** After Learning (Stage 8 in `common_assets/pipeline_stages_v1.md`), before final human report.
+**Runs:** After Learning, before the final human report.
 
 **Owns:**
 - Blog post markdown in Obsidian via `loregarden_upsert_blog_post` (workspace-scoped `Loregarden/BlogPosts/{workspace}/`)

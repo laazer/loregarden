@@ -933,7 +933,7 @@ def test_the_sentences_the_executor_actually_produces_are_not_classified_transie
     and a transient verdict there retries a stage that cannot succeed until a
     person edits the workflow or the workspace.
     """
-    from loregarden.services.stage_report import is_transient_failure
+    from loregarden.services.stages.stage_report import is_transient_failure
 
     for name, (message, _machine) in _worst_case_messages(db_session, tmp_path, executor).items():
         assert not is_transient_failure("", message), (

@@ -7,7 +7,7 @@
 
 import type { ReactNode } from "react";
 
-import type { IndexColumn, SortDirection } from "../../lib/indexSort";
+import type { IndexColumn, SortableIndexColumn, SortDirection } from "../../lib/indexSort";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -30,28 +30,34 @@ export function SortableHead<K extends string>({
 }: {
   columns: IndexColumn<K>[];
   sort: { key: K; dir: SortDirection };
-  onSort: (column: IndexColumn<K>) => void;
+  onSort: (column: SortableIndexColumn<K>) => void;
   /** Names an unsorted last column (a row's ⋯ menu) for screen readers only. */
   trailing?: string;
 }) {
   return (
     <thead>
       <tr>
-        {columns.map((column) => (
-          <th
-            key={column.key}
-            scope="col"
-            className={column.numeric ? "num" : undefined}
-            aria-sort={sort.key === column.key ? sort.dir : "none"}
-          >
-            <Button variant="plain" className="studio-index-sort" onClick={() => onSort(column)}>
+        {columns.map((column) =>
+          column.sortable === false ? (
+            <th key={column.key} scope="col" className={column.numeric ? "num" : undefined}>
               {column.label}
-              <span aria-hidden className="studio-index-sort-mark">
-                {sort.key === column.key ? (sort.dir === "ascending" ? "↑" : "↓") : ""}
-              </span>
-            </Button>
-          </th>
-        ))}
+            </th>
+          ) : (
+            <th
+              key={column.key}
+              scope="col"
+              className={column.numeric ? "num" : undefined}
+              aria-sort={sort.key === column.key ? sort.dir : "none"}
+            >
+              <Button variant="plain" className="studio-index-sort" onClick={() => onSort(column)}>
+                {column.label}
+                <span aria-hidden className="studio-index-sort-mark">
+                  {sort.key === column.key ? (sort.dir === "ascending" ? "↑" : "↓") : ""}
+                </span>
+              </Button>
+            </th>
+          ),
+        )}
         {trailing ? (
           <th scope="col">
             <span className="studio-index-sr-only">{trailing}</span>
@@ -112,6 +118,7 @@ export function StudioIndexFrame({
   newLabel,
   onNew,
   newOpen,
+  controls,
   children,
 }: {
   id: string;
@@ -121,9 +128,12 @@ export function StudioIndexFrame({
   noun: string;
   query: string;
   onQuery: (value: string) => void;
-  newLabel: string;
-  onNew: () => void;
-  newOpen: boolean;
+  /** The one create button; an index with nothing to create here leaves all three out. */
+  newLabel?: string;
+  onNew?: () => void;
+  newOpen?: boolean;
+  /** Extra controls before the filter, such as a workspace picker. */
+  controls?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -135,6 +145,7 @@ export function StudioIndexFrame({
           </h2>
           <p className="studio-index-summary">{summary}</p>
         </div>
+        {controls}
         <Input
           type="search"
           className="studio-index-filter"
@@ -143,9 +154,11 @@ export function StudioIndexFrame({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
         />
-        <Button variant="primary" onClick={onNew} aria-expanded={newOpen}>
-          {newLabel}
-        </Button>
+        {newLabel && onNew ? (
+          <Button variant="primary" onClick={onNew} aria-expanded={newOpen}>
+            {newLabel}
+          </Button>
+        ) : null}
       </header>
       {children}
     </section>

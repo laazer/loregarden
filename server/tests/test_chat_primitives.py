@@ -353,6 +353,8 @@ _MINIMAL_FENCES: dict[str, dict[str, object]] = {
     "thinking": {"content": "hmm"},
     "ticket": {"ticket_id": "t1"},
     "ticket_workflow": {"ticket_id": "t1"},
+    "ticket_criteria": {"ticket_id": "t1"},
+    "ticket_done": {"ticket_id": "t1"},
     "parent_ticket": {"ticket_id": "t1"},
     "ticket_list": {"ticket_ids": ["t1"]},
     "status_column": {"status": "backlog"},
@@ -373,11 +375,16 @@ _MINIMAL_FENCES: dict[str, dict[str, object]] = {
     "qa": {"items": [{"id": "q", "question": "Which?"}]},
     "btw": {"exchange_id": "e1", "ticket_id": "t1", "question": "Why?"},
     "giphy": {"giphy_id": "abc"},
+    "review_shots": {
+        "ticket_id": "1ea947ed-5a75-4e26-82f9-6d79c680e720",
+        "shots": [{"capture_id": "9325d8f1ddf8464b9d645b2e8fc82569.png"}],
+    },
     "research_candidates": {"question_id": "q1"},
     "research_claim": {"url": "https://github.com/acme/rigger", "capability": "rigs"},
     "research_project": {"url": "https://github.com/acme/rigger"},
     "research_diff": {"question_id": "q1"},
     "pr_cycle": {"workspace_slug": "loregarden", "branch": "claude/x"},
+    "ticket_plan": {"plan_id": "p1"},
 }
 
 

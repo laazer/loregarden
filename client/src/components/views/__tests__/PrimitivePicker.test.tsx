@@ -117,6 +117,9 @@ describe("AC2 — the dispatcher is the only door to a concrete primitive", () =
       "embedUrl",
       "primitiveHomes",
       "index",
+      // The sandboxed frame alone, holding no embed policy: the dashboard
+      // Preview section draws its dev server in the same frame.
+      "WebEmbedFrame",
     ];
     const primitiveModules: string[] = [];
     const collect = (dir: string) => {

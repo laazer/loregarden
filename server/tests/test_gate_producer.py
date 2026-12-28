@@ -21,14 +21,15 @@ from loregarden.models.domain import (
     GateOutcome,
     TicketState,
 )
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_producer import (
+from loregarden.services.gates import gate_producer
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_producer import (
     ProducerJoin,
     adapter_from_command,
     pick_producer,
     snapshot_worktree,
 )
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_runner import GateRunResult
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 
@@ -129,6 +130,34 @@ def test_snapshot_captures_uncommitted_and_untracked_work_without_touching_the_i
     ]
     assert _git(git_repo, "cat-file", "-p", f"{snapshot.tree_sha}:seed.txt") == "edited"
     assert _git(git_repo, "status", "--porcelain") == status_before
+
+
+def test_snapshot_of_a_clean_tree_with_no_index_file_is_head_s_tree(git_repo):
+    (git_repo / ".git" / "index").unlink()
+
+    snapshot = snapshot_worktree(git_repo)
+
+    assert snapshot.error == ""
+    assert snapshot.tree_sha == _git(git_repo, "rev-parse", "HEAD^{tree}")
+    assert snapshot.dirty is False
+
+
+@pytest.mark.parametrize(("step", "label"), [("add", "add -A"), ("write-tree", "write-tree")])
+def test_a_failed_snapshot_step_comes_back_on_the_snapshot(git_repo, monkeypatch, step, label):
+    real = gate_producer._git
+
+    def failing(args, cwd, index_file=None):
+        if args[0] == step:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr=" refused \n")
+        return real(args, cwd, index_file=index_file)
+
+    monkeypatch.setattr(gate_producer, "_git", failing)
+
+    snapshot = snapshot_worktree(git_repo)
+
+    assert snapshot.head_sha == _git(git_repo, "rev-parse", "HEAD")
+    assert (snapshot.tree_sha, snapshot.dirty) == (None, None)
+    assert snapshot.error == f"{label}: refused"
 
 
 def test_snapshot_outside_a_repository_reports_why(tmp_path):

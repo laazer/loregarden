@@ -41,10 +41,10 @@ from loregarden.models.domain import (
     Freshness,
     SymbolMapFile,
     SymbolMapPartition,
-    SymbolMapSymbol,
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.symbol_map import (
+    ParseCoverage,
     build_symbol_map,
     definitions_for,
     map_status,
@@ -65,16 +65,20 @@ from sqlmodel import Session, select
 from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
     ALPHA_MODULE,
     BETA_REWRITTEN,
+    FileRow,
+    SymbolRow,
     _commit,
     _git,
     _init,
     _write,
     ancestor_checkouts_fixture,
+    file_rows,
     migrated_engine_fixture,
     other_workspace_fixture,
     refresh_repo_fixture,
     same_commit_checkouts_fixture,
     session_fixture,
+    symbol_rows,
     unborn_repo_fixture,
     workspace_fixture,
     worktree_pair_fixture,
@@ -100,19 +104,12 @@ def _partition(session: Session, workspace_id: str, root: Path) -> SymbolMapPart
     ).one()
 
 
-def _file_rows(session: Session, partition_id: str) -> dict[str, SymbolMapFile]:
-    rows = session.exec(
-        select(SymbolMapFile).where(SymbolMapFile.partition_id == partition_id)
-    ).all()
-    return {row.path: row for row in rows}
+def _file_rows(session: Session, partition_id: str) -> dict[str, FileRow]:
+    return file_rows(session, partition_id)
 
 
-def _symbol_rows(session: Session, partition_id: str) -> list[SymbolMapSymbol]:
-    return list(
-        session.exec(
-            select(SymbolMapSymbol).where(SymbolMapSymbol.partition_id == partition_id)
-        ).all()
-    )
+def _symbol_rows(session: Session, partition_id: str) -> list[SymbolRow]:
+    return symbol_rows(session, partition_id)
 
 
 def _symbol_shape(session: Session, partition_id: str) -> set[tuple[str, str, int, str]]:
@@ -451,17 +448,32 @@ def test_build_progress_is_derived_from_rows_and_not_written_by_a_progress_loop(
     assert "files_behind" not in columns
 
 
-def test_map_status_is_a_frozen_value_with_exactly_four_fields():
-    """AC11, as a shape. A fifth field added by a later ticket without a
-    decision is how a value object becomes a bag."""
-    status = MapStatus(freshness=Freshness.MATCHES, age_ms=0, files_behind=0, build_progress=1.0)
+def test_map_status_is_a_frozen_value_with_exactly_five_fields():
+    """AC11, as a shape. A sixth field added by a later ticket without a
+    decision is how a value object becomes a bag.
 
-    assert (status.freshness, status.age_ms, status.files_behind, status.build_progress) == (
-        Freshness.MATCHES,
-        0,
-        0,
-        1.0,
+    lg-code-knowledge-1335 adds the fifth with a decision: `coverage`, the
+    parse completeness of the set the status describes, so a `MapRead` ships
+    its rows and the completeness of the index behind them in one value. It
+    is named here rather than defaulted — the constructor refusing is the
+    only mechanical guard that no arm inherits a coverage nobody decided.
+    """
+    coverage = ParseCoverage(files_in_scope=1, parsed=1, unsupported=0, parse_failed=0)
+    status = MapStatus(
+        freshness=Freshness.MATCHES,
+        age_ms=0,
+        files_behind=0,
+        build_progress=1.0,
+        coverage=coverage,
     )
+
+    assert (
+        status.freshness,
+        status.age_ms,
+        status.files_behind,
+        status.build_progress,
+        status.coverage,
+    ) == (Freshness.MATCHES, 0, 0, 1.0, coverage)
     with pytest.raises((AttributeError, TypeError, ValueError)):
         status.age_ms = 5
 
@@ -680,8 +692,10 @@ def test_a_failure_between_the_delete_and_the_insert_leaves_the_old_rows(
     `delete(SymbolMapSymbol)`, so the patch raised `ArgumentError` out of
     SQLAlchemy BEFORE a single DML statement reached SQLite. Measured: with a
     `session.commit()` inserted after the `_drop_paths` call — the exact
-    non-atomicity this criterion forbids — the old test stayed green. With
-    `uuid4` as the target it goes red on "the OLD file row must survive".
+    non-atomicity this criterion forbids — the old test stayed green. The
+    target is now `contents.write_contents`, the first write after the file
+    rows are released: with a commit after the release it goes red on "the
+    OLD file row must survive".
 
     The caller's session must also survive: a bookkeeping write that shares a
     Session has to leave that Session usable on failure, or the recorder's
@@ -697,7 +711,7 @@ def test_a_failure_between_the_delete_and_the_insert_leaves_the_old_rows(
     def exploding(*args, **kwargs):
         raise RuntimeError("injected between the delete and the insert")
 
-    with mock.patch.object(store_module, "uuid4", side_effect=exploding):
+    with mock.patch.object(store_module.contents, "write_contents", side_effect=exploding):
         report = refresh_at_run_entry(session, workspace.id, refresh_repo)
 
     assert report.ok is False
@@ -1134,6 +1148,37 @@ def test_a_seeded_partition_is_this_checkouts_and_leaves_the_ancestor_untouched(
     assert Path(seeded.checkout_root) == Path(cold).resolve()
     assert (ancestor.id, ancestor.head_sha, ancestor.checkout_root) == ancestor_before
     assert _symbol_shape(session, ancestor.id) == ancestor_shape
+
+
+def test_a_seeded_partition_carries_the_ancestors_fingerprints(
+    session, workspace, same_commit_checkouts
+):
+    """368. The seed copies rows in SQL, so a column it forgets is not a
+    missing value but a wrong one: a warm checkout whose symbols all carry ''
+    grounds every anchored claim UNVERIFIABLE while looking like a full map.
+
+    The same-commit pair is the sharpest case, because it re-analyzes zero
+    files — every fingerprint in the seeded partition came out of the copy.
+    """
+    first, second = same_commit_checkouts
+    build_symbol_map(session, workspace.id, first)
+    ancestor = _partition(session, workspace.id, first)
+    ancestor_prints = {
+        (row.qualified_name, row.fingerprint) for row in _symbol_rows(session, ancestor.id)
+    }
+
+    report = refresh_symbol_map(session, workspace.id, second)
+
+    session.expire_all()
+    assert report.files_reanalyzed == 0, "every row under test came from the copy"
+    seeded = _partition(session, workspace.id, second)
+    seeded_prints = {
+        (row.qualified_name, row.fingerprint) for row in _symbol_rows(session, seeded.id)
+    }
+    python_prints = {print_ for _name, print_ in ancestor_prints if print_}
+    assert python_prints, "the ancestor really was fingerprinted"
+    assert all(print_.startswith("sym1:") for print_ in python_prints)
+    assert seeded_prints == ancestor_prints
 
 
 # ==========================================================================

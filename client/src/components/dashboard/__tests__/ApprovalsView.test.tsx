@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { api, type Approval, type TicketDetail } from "../../../api/client";
+import { setRouterNavigate } from "../../../lib/routerBridge";
 import { renderWithRouter } from "../../../test/renderWithRouter";
 import { ApprovalsView } from "../ApprovalsView";
 
@@ -144,6 +145,21 @@ describe("ApprovalsView", () => {
     );
   });
 
+  it("opens a playtest gate on the review page", async () => {
+    const navigate = jest.fn();
+    setRouterNavigate(navigate as never);
+    try {
+      mockApi.approvals.mockResolvedValue([approval()]);
+      renderView();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Playtest" }));
+
+      expect(navigate).toHaveBeenCalledWith("/review?approval=appr_1&workspace=blobert-tdd");
+    } finally {
+      setRouterNavigate(null);
+    }
+  });
+
   it("folds the criteria behind their count", async () => {
     mockApi.approvals.mockResolvedValue([approval({ checklist: [] })]);
     const { container } = renderView();
@@ -182,6 +198,7 @@ describe("ApprovalsView", () => {
       resolved_at: "2026-10-01T10:00:00Z",
       ticket_id: "ticket_1",
       ticket_external_id: "01-blobert-dash",
+      closed_reason: "",
       ...overrides,
     });
     mockApi.approvalHistory.mockResolvedValue([
@@ -198,6 +215,59 @@ describe("ApprovalsView", () => {
     expect(rows[0]).toHaveTextContent("×3");
     expect(rows[1]).toHaveTextContent("Auto-approved");
     expect(mockApi.approvalHistory).toHaveBeenCalledWith("ticket_1");
+  });
+
+  it("shows the operator's words beside an answer an agent relayed for them", async () => {
+    mockApi.approvalHistory.mockResolvedValue([
+      {
+        id: "h1",
+        title: "Approve canonical v0015?",
+        kind: "operator_question" as const,
+        stage_key: "generate",
+        stage_name: "Generate",
+        status: "rejected" as const,
+        resolved_by: "operator_relay",
+        resolved_at: "2026-12-02T10:00:00Z",
+        ticket_id: "ticket_1",
+        ticket_external_id: "blob-sprite-studio-190",
+        closed_reason: "",
+        relay: {
+          operator_words: "the sleeves should be short",
+          source: "outside_loregarden" as const,
+          relayed_by: "Claude Code",
+          message_id: "",
+        },
+      },
+    ]);
+    renderView();
+
+    const row = await screen.findByRole("button", { name: /Approve canonical v0015/ });
+    expect(row).toHaveTextContent("Rejected");
+    expect(row).toHaveTextContent("Claude Code relayed “the sleeves should be short”, said outside Loregarden");
+  });
+
+  it("marks an ignored merge-queue card whose PR merged later", async () => {
+    const stopped = (id: string, pr: number, merged_later: boolean) => ({
+      id,
+      title: `Merge queue stopped: PR #${pr}`,
+      kind: "human_action" as const,
+      stage_key: "",
+      stage_name: "",
+      status: "ignored" as const,
+      resolved_by: "",
+      resolved_at: "2026-12-02T10:00:00Z",
+      ticket_id: "ticket_1",
+      ticket_external_id: "lg-merge-1",
+      closed_reason: "",
+      merged_later,
+    });
+    mockApi.approvalHistory.mockResolvedValue([stopped("h1", 1261, true), stopped("h2", 1326, false)]);
+    renderView();
+
+    const landed = await screen.findByRole("button", { name: /PR #1261/ });
+    expect(landed).toHaveTextContent("Ignored");
+    expect(landed).toHaveTextContent("Merged later");
+    expect(screen.getByRole("button", { name: /PR #1326/ })).not.toHaveTextContent("Merged later");
   });
 
   it("says when past decisions fail to load instead of showing none", async () => {

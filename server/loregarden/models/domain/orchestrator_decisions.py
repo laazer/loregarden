@@ -55,6 +55,10 @@ class OrchestratorDecision(StrEnum):
     #: (a spec's operation criteria split or kept), so it did, and the stage
     #: moved on rather than running its agent again.
     ADVANCED_AFTER_DECISION = "advanced_after_decision"
+    #: A person answered that a stage's missing diff is no defect (the work
+    #: needed no change on the ticket's branch), so the ticket was closed as
+    #: done instead of requeueing a stage that would refuse again.
+    CLOSED_AFTER_DECISION = "closed_after_decision"
     #: A harness/work block got its one repair turn: the stage was re-armed
     #: under the repair agent instead of waiting for a person (750).
     DISPATCHED_REPAIR = "dispatched_repair"
@@ -70,9 +74,10 @@ class OrchestratorDecision(StrEnum):
     #: finish it was handed back to `finalize_workflow` (801). A landing that
     #: blocked and was then fixed by hand leaves exactly that residue.
     FINISHED_PARKED_TERMINAL_STAGE = "finished_parked_terminal_stage"
-    #: A ticket blocked on its terminal stage by its landing was finished
-    #: because the landing now succeeds: the conflict was resolved, or the work
-    #: was landed by hand (928). Selected only when git says so, read-only.
+    #: A ticket blocked on its terminal stage by its landing was handed back to
+    #: the finish because git, read-only, predicts the landing now succeeds: the
+    #: conflict was resolved, or the work was landed by hand (928). The finish
+    #: can still fail; the row's `state` and reason say how it ended.
     FINISHED_CLEARED_LANDING = "finished_cleared_landing"
     #: A landing conflicted on a ticket whose every stage passed, so one
     #: resolution turn was armed on the terminal stage rather than blocking
@@ -93,8 +98,31 @@ class OrchestratorDecision(StrEnum):
     #: A person started a held ticket anyway. The prerequisites unmet at that
     #: moment stop holding it; one linked later holds it again.
     PREREQUISITES_OVERRIDDEN = "prerequisites_overridden"
-    #: A held or parked ticket's prerequisites all landed, so it was resumed.
+    #: A ticket claimed files an in-flight sibling in its landing tree claims,
+    #: before writing any, so it was linked to wait for that sibling rather
+    #: than parked for a person (`sibling_overlap_order`).
+    ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
+    #: A ticket sent back to planning stopped waiting for the siblings only its
+    #: last plan overlapped; the new plan orders it afresh (`replaced_plan`).
+    DROPPED_REPLACED_PLAN_WAITS = "dropped_replaced_plan_waits"
+    #: A ticket stopped waiting for siblings it shares no named file with, or
+    #: that are blocked or parked (`overlap_holds`).
+    DROPPED_OVERLAP_WAITS = "dropped_overlap_waits"
+    #: Nothing a held or parked ticket waited on holds it any more, so it was
+    #: resumed: its prerequisites landed, or the waits were dropped.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
+    #: A parked ticket's dated wait came due, so it went back to the backlog.
+    #: Nothing was started: whatever picks up ready work finds it (lg-living-map-3461).
+    WOKE_ON_DATE = "woke_on_date"
+    #: A parked ticket's awaited ticket is done, so it went back to the backlog.
+    WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
+    #: A stage reported that its ticket waits on a pull request loregarden does
+    #: not run, so it was parked on it rather than blocked (`awaited_pull_requests`).
+    PARKED_ON_PULL_REQUEST = "parked_on_pull_request"
+    #: That pull request merged, so the ticket was resumed where it stopped.
+    RELEASED_ON_PULL_REQUEST = "released_on_pull_request"
+    #: A person woke a parked ticket before its wait arrived (the Waiting page).
+    WOKEN_BY_PERSON = "woken_by_person"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
     #: proceed without it (`ticket_deferral`).
     TICKET_DEFERRED = "ticket_deferred"
@@ -121,6 +149,14 @@ class OrchestratorDecision(StrEnum):
     #: A scope round's spec decided none of the findings it was asked to, twice,
     #: so the remaining findings were deferred rather than blocking for a person.
     DEFERRED_UNDECIDED_FINDINGS = "deferred_undecided_findings"
+    #: A classify stage ran the implementer that owns every file the ticket's
+    #: branch has changed, not the one its text scored highest for
+    #: (`stages.branch_owner`).
+    ROUTED_BY_BRANCH_PATHS = "routed_by_branch_paths"
+    #: Findings filed after the ticket's gate passed were deferred as their own
+    #: tickets instead of reopening its spec (`scope_round.defer_after_gate`).
+    #: Reviewable, but it does not hold a gate: the gate it follows was signed.
+    DEFERRED_AFTER_GATE = "deferred_after_gate"
     #: The gate was signed on the criteria check, not by a person: every
     #: criterion answered for at the ticket's HEAD and nothing under it
     #: decided in a person's place (`criteria_sign_off`).

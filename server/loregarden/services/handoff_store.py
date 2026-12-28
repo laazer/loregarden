@@ -68,9 +68,18 @@ def build_handoff_doc(
     required_items_met: int,
     total_required_items: int,
     boundary: GitBoundary,
+    required_items_proven: int | None = None,
 ) -> dict[str, Any]:
     """The canonical handoff document. Both the stored row and the YAML export
-    project from this, so the two can never describe different handoffs."""
+    project from this, so the two can never describe different handoffs.
+
+    `required_items_met` is the workspace gate's count, which it recomputes from the
+    export; `required_items_proven` is loregarden's stricter one (`_counters` in
+    `handoff_writer`). Left out when the caller has none to give.
+    """
+    proven = (
+        {} if required_items_proven is None else {"required_items_proven": required_items_proven}
+    )
     return {
         "handoff": {
             "schema_version": SCHEMA_VERSION,
@@ -80,6 +89,7 @@ def build_handoff_doc(
             "validated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "required_items_met": required_items_met,
             "total_required_items": total_required_items,
+            **proven,
             "checklist": checklist,
             # The tree the author attested against, so a receiving stage can ask
             # whether the world it inherited is still the one being described.

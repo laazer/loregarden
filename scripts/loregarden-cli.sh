@@ -32,6 +32,13 @@ if [ -z "${LOREGARDEN_REPO_ROOT:-}" ]; then
 fi
 export LOREGARDEN_REPO_ROOT
 
+# The same local overrides the dev server loads, from the checkout whose database
+# this CLI opens. A run this CLI starts is spawned here, not by the server, so
+# without them it ran in a different permission mode than the server's runs.
+# shellcheck source=lib/local-env.sh
+source "$ROOT/scripts/lib/local-env.sh"
+load_local_env "$LOREGARDEN_REPO_ROOT"
+
 # `uv run` needs the server directory, but a command the CLI runs on the
 # caller's behalf (`capacity run -- bash .lefthook/scripts/…`) names paths
 # relative to where the caller stood. Record it before leaving.

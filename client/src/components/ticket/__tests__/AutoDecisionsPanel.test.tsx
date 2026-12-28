@@ -75,3 +75,15 @@ it("names the failure instead of showing an empty list", async () => {
   renderPanel(new ApiError(500, "boom"), true);
   expect(await screen.findByRole("status")).toHaveTextContent(/Could not load the decisions/);
 });
+
+it.each([
+  ["split_criteria", "Criteria split off"],
+  ["deferred_undecided_findings", "Findings deferred"],
+  ["deferred_after_gate", "Filed after the gate"],
+  ["signed_off_on_criteria", "Gate signed on criteria"],
+  ["signed_off_nothing_to_judge", "Gate closed, nothing to judge"],
+] as const)("labels a %s row, so no reviewable kind renders a blank pill", async (kind, label) => {
+  renderPanel([decision({ decision: kind, related_external_id: "" })], false);
+  const list = await screen.findByRole("list", { name: "Decided without you" });
+  expect(within(list).getByText(label)).toBeInTheDocument();
+});

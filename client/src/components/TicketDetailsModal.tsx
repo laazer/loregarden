@@ -17,7 +17,13 @@ import { AddToTabMenu } from './AddToTabMenu';
 import { MarkdownContent } from './chat/MarkdownContent';
 import { CopyValueButton } from './CopyValueButton';
 import { TicketCriteriaEditor, TicketCriteriaView } from './TicketCriteriaChecklist';
-import { criteriaDrafts, draftChecked, draftCriteria, type CriterionDraft } from '../lib/criterionDrafts';
+import {
+  criteriaDrafts,
+  draftChecked,
+  draftCriteria,
+  draftCriterionIds,
+  type CriterionDraft,
+} from '../lib/criterionDrafts';
 import {
   parseTicketTags,
   ticketPatchKeys,
@@ -40,6 +46,8 @@ export interface TicketDetailsSaveDraft {
   title: string;
   description: string;
   acceptanceCriteria: string[];
+  /** Each criterion's id ("" for a new one), beside `acceptanceCriteria`. */
+  acceptanceCriterionIds: string[];
   /** The subset of `acceptanceCriteria` that is checked off. */
   checkedAcceptanceCriteria: string[];
   tags: string[];
@@ -83,6 +91,10 @@ export interface TicketDetailsConflict {
 export interface TicketDetailsModalProps {
   ticket: apiClient.TicketDetail | null;
   isOpen: boolean;
+  /** Open editing rather than reading, for a control that names a field it fills
+   * — the start hold's "Add criteria" (see `ticketPeekStore.peekTicketToEdit`).
+   * Seeded once the ticket has loaded, so it survives the dialog opening empty. */
+  openInEditMode?: boolean;
   onClose: () => void;
   isLoading?: boolean;
   error?: string;
@@ -140,7 +152,11 @@ function seedDraft(ticket: apiClient.TicketDetail): EditDraft {
   return {
     title: asDisplayString(ticket.title),
     description: asDisplayString(ticket.description),
-    criteria: criteriaDrafts(asStringArray(ticket.acceptance_criteria), asStringArray(ticket.checked_acceptance_criteria)),
+    criteria: criteriaDrafts(
+      asStringArray(ticket.acceptance_criteria),
+      asStringArray(ticket.checked_acceptance_criteria),
+      asStringArray(ticket.acceptance_criterion_ids),
+    ),
     tagsText: asStringArray(ticket.tags).join(', '),
     state: ticket.state,
     priority: ticket.priority,
@@ -163,6 +179,7 @@ function hasArtifactContent(artifacts: apiClient.TicketDetail['artifacts']): boo
 export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
   ticket,
   isOpen,
+  openInEditMode = false,
   onClose,
   isLoading = false,
   error,
@@ -189,12 +206,25 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
   const savedChecks = asStringArray(ticket?.checked_acceptance_criteria);
   const savedChecksKey = savedChecks.join('\n');
 
-  // Another ticket, or the modal reopening, starts over in read mode.
+  // Another ticket, or the modal reopening, starts over in read mode — unless
+  // the opener asked for the editor, in which case this is where it is seeded:
+  // the dialog opens before the fetch answers, so `openInEditMode` cannot be
+  // honoured until the ticket arrives and this effect re-runs with it.
   useEffect(() => {
+    // Through `ticketRef`, which is assigned during render, so the render that
+    // first carries the ticket is the one this effect seeds from — depending on
+    // `ticket` itself would reseed on every refetch and wipe the operator's text.
+    const loaded = ticketRef.current;
+    if (isOpen && openInEditMode && loaded) {
+      setMode('edit');
+      setDraft(seedDraft(loaded));
+      setPendingChecks(null);
+      return;
+    }
     setMode('view');
     setDraft(null);
     setPendingChecks(null);
-  }, [ticket?.id, isOpen]);
+  }, [ticket?.id, isOpen, openInEditMode]);
 
   // The refetch after a check landed is the confirmation; show the server's answer.
   useEffect(() => {
@@ -286,6 +316,7 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
         title: draft.title.trim(),
         description: draft.description,
         acceptanceCriteria: draftCriteriaList,
+        acceptanceCriterionIds: draftCriterionIds(draft.criteria),
         checkedAcceptanceCriteria: draftChecks,
         tags: draftTags,
         state: draft.state,
@@ -442,7 +473,7 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
                 </div>
               </div>
 
-              <TicketModalApprovals ticket={ticket} criteria={criteria} />
+              <TicketModalApprovals ticket={ticket} criteria={criteria} onClose={onClose} />
               <TicketAssumptions ticketId={ticket.id} />
 
               <div className="state-card">

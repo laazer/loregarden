@@ -59,7 +59,13 @@ if [[ package-lock.json -nt node_modules/.package-lock.json ]]; then
   exit 1
 fi
 
+# --restart-on: a running Vite never notices an install. It checks the lockfile
+# only when it starts, and `npm ci` (run by .lefthook/scripts/sync-deps.sh when
+# follow-main pulls a lockfile change) deletes the node_modules/.vite it serves
+# pre-bundled dependencies from. npm rewrites node_modules/.package-lock.json at
+# the end of every install, so the wrapper restarts Vite once that settles.
 exec uv run --project "$ROOT/server" loregarden instance run \
   --name client --kind client --host "$HOST" --port "$PORT" --health-path / \
   --label "worktree=$ROOT" --label "api=$LOREGARDEN_API_TARGET" \
+  --restart-on node_modules/.package-lock.json \
   -- ./node_modules/.bin/vite --host "$HOST" --port "$PORT" --strictPort

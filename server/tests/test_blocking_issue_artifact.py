@@ -91,7 +91,7 @@ def test_blocked_self_report_with_long_context_files_error_artifact(db_session: 
         agent_id="core_simulation",
         skill_name="apply_patch",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()

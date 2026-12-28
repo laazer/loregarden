@@ -23,14 +23,13 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.agents.cli_adapters import (
-    DEFAULT_CURSOR_USER_PROMPT,
-    cursor_resume_invocation,
     render_terminal_handoff_command,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_cursor import DEFAULT_CURSOR_USER_PROMPT, cursor_resume_invocation
 from loregarden.agents.executors.agent_spawn import _under_env
-from loregarden.services.run_output_files import RunOutputPaths, wrap_for_files
+from loregarden.services.runs.run_output_files import RunOutputPaths, wrap_for_files
 
 #: The longest `tmux new-session` command accepted on this host, measured rather
 #: than read off a header: 16 000 characters went through and 20 000 came back
@@ -67,7 +66,6 @@ def _cursor_stage_invocation(prompt: str = STAGE_PROMPT):
     with patch("loregarden.agents.cli_adapters.resolve_effective_adapter", return_value="cursor"):
         return resolve_cli_invocation(
             agent_id="ticket_scoper",
-            adapter="cursor",
             prompt=prompt,
             prompt_file=PROMPT_FILE,
             skill_name="",
@@ -80,7 +78,6 @@ def _cursor_handoff_invocation(prompt: str = STAGE_PROMPT):
     with patch("loregarden.agents.cli_adapters.resolve_effective_adapter", return_value="cursor"):
         return resolve_terminal_handoff_invocation(
             agent_id="ticket_scoper",
-            adapter="cursor",
             prompt=prompt,
             prompt_file=PROMPT_FILE,
             skill_name="",

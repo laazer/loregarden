@@ -21,7 +21,7 @@ from loregarden.services.initiative_autopilot import autopilot_view
 from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.initiative_graph import PlanNode, build_plan
 from loregarden.services.initiative_service import load_plan_root
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
 from sqlmodel import Session, col, select
 
 

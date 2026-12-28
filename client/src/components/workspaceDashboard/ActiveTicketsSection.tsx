@@ -6,6 +6,7 @@ import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 import { ticketActivityChip } from "../../lib/ticketStates";
 import { DashboardSection } from "./DashboardSection";
+import { FoldToggle } from "./FoldToggle";
 import { TicketLink } from "../TicketLink";
 
 const ACTIVITY_ORDER: TicketActivity[] = ["running", "awaiting", "queued", "idle"];
@@ -15,6 +16,9 @@ const ACTIVITY_LABELS: Record<TicketActivity, string> = {
   queued: "Queued",
   idle: "Idle",
 };
+
+/** Rows listed before the rest fold away; what is executing sorts into them. */
+const SHOWN = 10;
 
 const activityOf = (ticket: TicketSummary): TicketActivity => ticket.activity ?? "idle";
 
@@ -32,13 +36,14 @@ interface ActiveTicketsSectionProps {
  */
 export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
   const [filter, setFilter] = useState<TicketActivity | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const all = query.data ?? [];
   const counts = new Map(ACTIVITY_ORDER.map((a) => [a, all.filter((t) => activityOf(t) === a).length]));
   const rows = all
     .filter((ticket) => filter === null || activityOf(ticket) === filter)
     .sort(
       (a, b) =>
-        ACTIVITY_ORDER.indexOf(activityOf(a)) - ACTIVITY_ORDER.indexOf(activityOf(b)) || b.priority - a.priority,
+        ACTIVITY_ORDER.indexOf(activityOf(a)) - ACTIVITY_ORDER.indexOf(activityOf(b)) || a.priority - b.priority,
     );
 
   return (
@@ -82,7 +87,7 @@ export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((ticket) => (
+            {(expanded ? rows : rows.slice(0, SHOWN)).map((ticket) => (
               <tr key={ticket.id}>
                 <td data-label="Ticket">
                   <TicketLink ticketId={ticket.id} className="wsd-row-link">
@@ -106,6 +111,7 @@ export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
           </tbody>
         </table>
       </div>
+      <FoldToggle total={rows.length} limit={SHOWN} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
     </DashboardSection>
   );
 }

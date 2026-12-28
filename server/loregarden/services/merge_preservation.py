@@ -38,8 +38,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from loregarden.services.git_merge_noco import merge_base
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import merge_base
+from loregarden.services.git.git_subprocess import run_git
 
 #: A conflict marker git writes: seven `<` or `>` then a space or line end.
 _CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)
@@ -81,12 +81,23 @@ class PreservationReport:
 
 
 def _git(repo_root: Path, *args: str) -> str:
-    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True, text=True)
+    r"""Whatever git wrote for ``args``, decoded leniently.
+
+    Read as bytes, never as text. git only calls a file binary when it finds a
+    NUL in the first 8000 bytes, so a PDF or a lockfile without one is diffed
+    as text and its raw bytes land in the diff: `git diff -U0` over a tinkercg
+    render spike raised UnicodeDecodeError on the `%\x81\x81\x81\x81` in a
+    PDF header and killed the merge-queue cycle that called this
+    (lg-carry-product-3311, the same species as #1352's `_file_lines`). A byte
+    no line can hold is a byte no target line is made of, so replacing it loses
+    nothing this check measures.
+    """
+    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(
-            f"git {args[0]} failed: {(result.stderr or result.stdout or '').strip()}"
+            f"git {args[0]} failed: {(_text(result.stderr) or _text(result.stdout)).strip()}"
         )
-    return result.stdout
+    return _text(result.stdout)
 
 
 def target_preserved(
@@ -173,16 +184,26 @@ def _changed_lines(repo_root: Path, old: str, new: str, *, sign: str) -> dict[st
 
 
 def _file_lines(repo_root: Path, commit: str, path: str) -> list[str]:
-    """``path``'s lines at ``commit``; none when the file is absent there."""
+    """``path``'s lines at ``commit``; none when the file is absent there.
+
+    Read as bytes and decoded leniently: a merged tree carries binary blobs
+    (a PNG, a lockfile with a stray byte), and decoding one strictly raised
+    UnicodeDecodeError out of the merge-queue cycle that called this.
+    """
     result = run_git(
         ["show", f"{commit}:{path}"],
         cwd=str(repo_root),
         check=False,
         capture_output=True,
-        text=True,
     )
     if result.returncode != 0:
-        if "does not exist" in result.stderr or "exists on disk, but not in" in result.stderr:
+        stderr = _text(result.stderr)
+        if "does not exist" in stderr or "exists on disk, but not in" in stderr:
             return []  # silent-ok: an absent file holds no lines; every expected one is then lost
-        raise RuntimeError(f"git show {commit[:12]}:{path} failed: {result.stderr.strip()}")
-    return result.stdout.splitlines()
+        raise RuntimeError(f"git show {commit[:12]}:{path} failed: {stderr.strip()}")
+    return _text(result.stdout).splitlines()
+
+
+def _text(stream: bytes | None) -> str:
+    """Whatever git wrote, as text: undecodable bytes become replacement chars."""
+    return stream.decode("utf-8", errors="replace") if stream else ""

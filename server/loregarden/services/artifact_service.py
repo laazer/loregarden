@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -21,15 +22,20 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.models.domain.block_kinds import BLOCKING_POINTER_PHRASE, names_a_cause
+from loregarden.services.artifact_content_bound import (
+    bound_feed_content,
+    feed_content_bytes,
+)
 from loregarden.services.artifact_records import is_system_record
-from loregarden.services.block_classification import BLOCKING_POINTER_PHRASE
 from loregarden.services.block_settlement import settle_block
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.capacity.host_pressure import load_per_cpu
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
-from loregarden.services.run_concurrency import find_active_run
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_worktree import resolve_ticket_checkout
+from loregarden.services.runs.run_concurrency import find_active_run
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_checkout
 from loregarden.services.unified_diff import MAX_DIFF_LINE_CHARS, MAX_DIFF_LINES, parse_unified_diff
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -43,16 +49,55 @@ MAX_UNTRACKED_FILES = 20
 _artifact_upsert_lock = threading.Lock()
 
 
+#: Seconds a diff for one ticket's worktree gets on an idle machine. Scaled by
+#: the run queue per core at the call, the same reading the slow-test ceiling
+#: and the pid wait use: this control plane routinely runs several suites and a
+#: land verification at once, and under that a diff of a handful of files has
+#: been measured past 30 s while nothing was wrong with it.
+DIFF_TIMEOUT_SECONDS = 30.0
+
+#: The most the load reading may stretch it. Past this a diff is hung, not slow,
+#: and the point of a timeout is to tell those apart: this machine has been seen
+#: at 18 queued per core, which unbounded would give one git call nine minutes.
+MAX_DIFF_TIMEOUT_SCALE = 4.0
+
+
+def _diff_timeout() -> float:
+    """`DIFF_TIMEOUT_SECONDS`, stretched by how oversubscribed the host is."""
+    scale = min(MAX_DIFF_TIMEOUT_SCALE, max(1.0, load_per_cpu()))
+    return DIFF_TIMEOUT_SECONDS * scale
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     # quotepath off: a path with a non-ASCII character is printed as itself,
     # not as a quoted octal escape no file on disk or in a manifest is named.
-    return run_git(
-        ["-c", "core.quotepath=off", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    # errors="replace": a committed file git takes for text (a PDF holds no NUL
+    # byte) puts raw non-UTF-8 bytes in the patch, and a strict decode raised
+    # out of run completion, blocking a run whose agent had finished. Every
+    # caller here only displays or parses this output, so U+FFFD loses nothing.
+    argv = ["-c", "core.quotepath=off", "-C", str(cwd), *args]
+    try:
+        return run_git(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_diff_timeout(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # A diff is what the Diff tab shows; a run that finished its work is not
+        # failed by it. Raising here blocked the whole run (and the ticket) on a
+        # git call the machine was too busy to answer. Non-zero: every caller
+        # already reads that as "git could not diff" (lg-carry-product-3336).
+        logger.warning(
+            "git %s in %s timed out after %.0fs; no diff captured",
+            " ".join(args),
+            cwd,
+            exc.timeout or 0.0,
+        )
+        return subprocess.CompletedProcess(argv, returncode=124, stdout="", stderr=str(exc))
 
 
 #: The first base `git_base_ref` tries, and the one nearly every repository has.
@@ -912,32 +957,71 @@ def record_blocking_issue(
     ``run_id`` is an ``agent_runs`` id or None. An orchestration run is not an
     agent run: passing one here files an artifact no run-scoped query can find,
     and leaves a reference to a row that does not exist.
+
+    Terminal escape codes go before the limit is measured. Stored, they are
+    stripped anyway (`db.block_text_guard`), but measured, they spent the whole
+    inline budget: lmkr-execution-leaves-91 kept 124 characters of lefthook's
+    colour codes and none of the hook failure they decorated.
     """
-    message = message or ""
+    message = strip_ansi(message or "")
     if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
         return message
-    _upsert_artifact(
-        session,
-        ticket_id=ticket.id,
-        run_id=run_id,
-        kind=ArtifactKind.ERROR,
-        title=f"Stage blocked — {stage_key}" if stage_key else "Stage blocked",
-        content={
-            "message": message,
-            "run_code": "",
-            "agent_id": "",
-            "stage_key": stage_key,
-            "command": "",
-        },
+    # A new row, attributed to exactly `run_id`. `_upsert_artifact` keys on the
+    # kind alone, which suits a ticket's one diff, not its errors: a block
+    # overwrote the ticket's oldest error (a run failure, a gate's output) and
+    # kept that row's run id, so blob-sprite-studio-224's tmux refusal was filed
+    # under the run before the one that failed, and the refusal before it lost.
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            run_id=run_id,
+            kind=ArtifactKind.ERROR,
+            title=f"Stage blocked — {stage_key}" if stage_key else "Stage blocked",
+            content_json=json.dumps(
+                {
+                    "message": message,
+                    "run_code": "",
+                    "agent_id": "",
+                    "stage_key": stage_key,
+                    "command": "",
+                }
+            ),
+        )
     )
+    session.commit()
+    return inline_block_reason(message, stage_key)
+
+
+def inline_block_reason(message: str, stage_key: str) -> str:
+    """``message`` as it fits `blocking_issues`: whole, or its opening and a pointer.
+
+    The caller files the whole message where the Timeline tab reads it. An
+    opening with no words (a message that is all frame and symbols) still says
+    so, since the pointer alone is refused (`db.block_text_guard`).
+    """
+    message = strip_ansi(message or "")
+    if len(message) <= BLOCKING_ISSUE_INLINE_LIMIT:
+        return message
     pointer = f"Stage '{stage_key}'" if stage_key else "This stage"
     tail = f" … ({pointer} {BLOCKING_POINTER_PHRASE} for the rest.)"
-    return _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail)) + tail
+    opening = _opening(message, BLOCKING_ISSUE_INLINE_LIMIT - len(tail))
+    if not names_a_cause(opening):
+        opening = "The failure printed no words, only symbols"
+    return opening + tail
+
+
+#: Box-drawing and block characters: a CLI's banner and frames, which carry no
+#: words, so an opening spent on them names no cause.
+_BOX_DRAWING = re.compile("[\u2500-\u259f]")
 
 
 def _opening(message: str, budget: int) -> str:
-    """The message's first ``budget`` characters, whitespace collapsed, cut at a word."""
-    flat = " ".join(message.split())
+    """The message's first ``budget`` characters, cut at a word.
+
+    Whitespace is collapsed and box-drawing dropped, so the budget goes to
+    words: lefthook frames its banner and every hook's output in them.
+    """
+    flat = " ".join(_BOX_DRAWING.sub(" ", message).split())
     budget = max(0, budget)
     if len(flat) <= budget:
         return flat
@@ -1213,30 +1297,89 @@ def list_ticket_artifacts(
         .order_by(Artifact.created_at.desc())
         .limit(limit)
     ).all()
-    items: list[dict[str, Any]] = []
-    for art, run_code, run_stage_key in rows:
-        raw = art.content_json or "{}"
-        try:
-            content = json.loads(raw)
-        except json.JSONDecodeError:
-            # silent-ok: unparseable content is handed to the caller verbatim under _raw
-            content = {"_raw": raw}
-        items.append(
-            {
-                "id": art.id,
-                "kind": art.kind,
-                "title": art.title,
-                "run_id": art.run_id,
-                "stage_key": run_stage_key or _content_stage_key(content),
-                "system": is_system_record(kind=art.kind, title=art.title, run_code=run_code),
-                "evidence_kind": art.evidence_kind,
-                "commit_sha": art.commit_sha,
-                "created_at": art.created_at.isoformat() if art.created_at else None,
-                "content_bytes": len(raw.encode("utf-8")),
-                "content": content,
-            }
-        )
+    items = [
+        _artifact_item(art, run_code, run_stage_key, bound=True)
+        for art, run_code, run_stage_key in rows
+    ]
     return {"items": items, "total": len(items)}
+
+
+def get_ticket_artifact(
+    session: Session,
+    ticket_id: str,
+    artifact_id: str,
+) -> dict[str, Any] | None:
+    """One artifact of one ticket, with the WHOLE parsed content (lg-milestone-that-1424 AC5).
+
+    The other half of the feed's bound: a feed row carries the head of a long
+    output so the reader opens on something, and this is where the rest of it is
+    read from. The row is never marked as shortened, because this IS the whole of
+    it — lg-milestone-that-1419 AC9 requires the full output on the receipt, and
+    that stays true only because some read path hands it back whole.
+
+    Returns None when no artifact of that id belongs to this ticket, so the route
+    refuses with a 404 rather than serving another ticket's evidence: the id alone
+    is enough to fetch a row, which would make the ticket in the path decoration.
+    """
+    row = session.exec(
+        select(Artifact, AgentRun.run_code, AgentRun.stage_key)
+        .join(AgentRun, Artifact.run_id == AgentRun.id, isouter=True)
+        .where(Artifact.id == artifact_id, Artifact.ticket_id == ticket_id)
+    ).first()
+    if not row:
+        return None
+    art, run_code, run_stage_key = row
+    return _artifact_item(art, run_code, run_stage_key, bound=False)
+
+
+def _artifact_item(
+    art: Artifact,
+    run_code: str | None,
+    run_stage_key: str | None,
+    *,
+    bound: bool,
+) -> dict[str, Any]:
+    """One row of the artifact feed's item shape, bounded or whole.
+
+    `content_bytes` is the FULL stored size either way, so the Size column still
+    sorts and the reader's subtitle still says how much there is to read. The two
+    marker keys are present only on a row actually shortened: a universal
+    `content_truncated: false` would restate every row for nothing, and on the
+    whole-content path it would be the client's cue to keep saying "showing the
+    first N" about a complete read.
+    """
+    raw = art.content_json or "{}"
+    try:
+        content = json.loads(raw)
+    except json.JSONDecodeError:
+        # silent-ok: unparseable content is handed to the caller verbatim under _raw
+        content = {"_raw": raw}
+    item = {
+        "id": art.id,
+        "kind": art.kind,
+        "title": art.title,
+        "run_id": art.run_id,
+        "stage_key": run_stage_key or _content_stage_key(content),
+        "system": is_system_record(kind=art.kind, title=art.title, run_code=run_code),
+        "evidence_kind": art.evidence_kind,
+        "commit_sha": art.commit_sha,
+        "created_at": art.created_at.isoformat() if art.created_at else None,
+        "content_bytes": len(raw.encode("utf-8")),
+        "content": content,
+    }
+    if not bound:
+        return item
+    # The decision is taken on the re-encoded size of what the response would
+    # carry, not on `content_bytes`: agents attach with `indent=2`, so whitespace
+    # alone can put a row's stored text over the limit while its content is well
+    # within it, and marking that row would send the operator to the reader for a
+    # rest that does not exist.
+    bounded, shortened = bound_feed_content(content)
+    if shortened:
+        item["content"] = bounded
+        item["content_truncated"] = True
+        item["content_shown_bytes"] = feed_content_bytes(bounded)
+    return item
 
 
 class _StageTagged(BaseModel):

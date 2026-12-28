@@ -9265,7 +9265,7 @@
     "child_count": 1,
     "children": [
      {
-      "agent_retry": "on_request",
+      "agent_retry": "automatic",
       "blocked_on": "agent",
       "child_count": 1,
       "children": [
@@ -10697,7 +10697,7 @@
     "child_count": 1,
     "children": [
      {
-      "agent_retry": "on_request",
+      "agent_retry": "automatic",
       "blocked_on": "agent",
       "child_count": 0,
       "children": [],

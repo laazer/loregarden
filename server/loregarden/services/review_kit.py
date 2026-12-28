@@ -37,6 +37,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,7 @@ from uuid import uuid4
 
 from loregarden.config import settings
 from loregarden.models.domain import Artifact, ArtifactKind
-from loregarden.services.path_resolve import expand_path
+from loregarden.services.path_resolve import collides, expand_path
 from loregarden.services.person_judgment import PersonJudgment, fact_problem, reason_problem
 from loregarden.services.review_launcher import is_scene_path
 from pydantic import (
@@ -80,8 +81,38 @@ _CAPTURE_ID = re.compile(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$")
 _TICKET_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
+def is_capture_id(value: str) -> bool:
+    """Whether `value` is an id THIS store wrote, rather than a path on a machine.
+
+    Public because a second reader needs the same answer: the visual lane's
+    record references captures by id and must refuse a path
+    (`services.visual_qa_result`). Two copies of the pattern would be two
+    answers to the same question, and the laxer one wins the day it drifts.
+    """
+    return bool(_CAPTURE_ID.match(value))
+
+
 class ReviewKitError(ValueError):
     """The kit cannot be accepted; the message names what to fix."""
+
+
+class CapturesCollisionError(ValueError):
+    """`snapshot_captures` was asked to replace the live captures root itself.
+
+    Its own class because the caller's line differs: nothing has been touched,
+    so the phase REFUSES rather than reporting a failed copy, and must not then
+    run its cleanup `rmtree` on a directory that is the live one.
+    """
+
+
+class CapturesVanishedError(ValueError):
+    """The live captures root disappeared while its copy was being replaced.
+
+    Not a refusal — the replace had already begun — and not a success either:
+    the `else` arm that creates an empty `target` would otherwise report a
+    snapshot of a source that no longer exists, which is how one `rmtree` on a
+    case-folding volume returned exit 0 with every screenshot gone.
+    """
 
 
 class HttpMethod(StrEnum):
@@ -280,15 +311,54 @@ def snapshot_captures(target: Path) -> Path:
     copied database without them shows a broken image for each one. ``target``
     is replaced, and exists (empty) when nothing has been captured, so that
     server never reads or writes the original's files.
+
+    Replacing ``target`` is destructive, so a ``target`` that IS the live
+    captures root — by identity or by containment, in either direction — is
+    refused with ``CapturesCollisionError`` before anything is removed, and a
+    replace that takes the source with it raises ``CapturesVanishedError``
+    rather than returning an empty directory as a snapshot.
     """
     source = captures_root().resolve()
     resolved = target.resolve()
+    # Two axes, both before the `rmtree`. CONTAINMENT, in both directions,
+    # answers the overlaps identity cannot: `--into <repo>/data` makes `target`
+    # the PARENT of the live root, two directories with two inodes, and must
+    # keep refusing — it is the protection the description credits with hiding
+    # the database hole. It also answers the plain equal case, so that keeps
+    # its wording.
     if resolved.is_relative_to(source) or source.is_relative_to(resolved):
-        raise ValueError(f"refusing to replace {target}: it overlaps the live captures in {source}")
+        raise CapturesCollisionError(
+            f"refusing to replace {target}: it overlaps the live captures in {source}"
+        )
+    # IDENTITY, from the shared comparison every destructive site in the
+    # sandbox snapshot uses, answers the overlaps containment cannot: a case
+    # variant on APFS/HFS+, a symlink or a hardlinked directory spells the live
+    # root under a second name, which `is_relative_to` reads as two unrelated
+    # paths — so `rmtree` deleted the live root, `source.is_dir()` was then
+    # False, and the `else` arm below recreated it empty and reported a
+    # successful snapshot: exit 0, clean transcript, every screenshot gone.
+    collision = collides(source, target)
+    if collision is not None:
+        live, typed = collision
+        raise CapturesCollisionError(
+            f"refusing to replace {typed}: it IS the live captures root {live}, the same "
+            "directory under a second name"
+        )
+    had_source = source.is_dir()
     if target.exists():
         shutil.rmtree(target)
     if source.is_dir():
         shutil.copytree(source, target, symlinks=True)
+    elif had_source:
+        # The source was a directory a moment ago and is not one now, so the
+        # removal above took it: the one corner the two checks leave open is a
+        # target both nested under the live root and spelled differently. The
+        # collision goes undetected there by design; reporting a successful
+        # snapshot of it does not.
+        raise CapturesVanishedError(
+            f"the live review screenshots vanished while their copy was being replaced, so "
+            f"there is nothing to snapshot: {source}"
+        )
     else:
         target.mkdir(parents=True)
     return target
@@ -304,6 +374,16 @@ def _sniff_image(data: bytes) -> tuple[str, str]:
 
 
 def _store_capture(ticket_id: str, source: Path) -> str:
+    return store_image_file(captures_root() / ticket_id, source)
+
+
+def store_image_file(target_dir: Path, source: Path) -> str:
+    """Copy one image into ``target_dir`` under a fresh capture id, and return the id.
+
+    The one set of rules every capture store follows: the file must exist, be
+    1..``MAX_CAPTURE_BYTES`` long and sniff as PNG, JPEG, GIF or WebP; its name
+    is never kept. Raises ``ReviewKitError`` naming what to fix.
+    """
     if not source.is_file():
         raise ReviewKitError(f"screenshot {source} does not exist or is not a file")
     size = source.stat().st_size
@@ -317,7 +397,6 @@ def _store_capture(ticket_id: str, source: Path) -> str:
     except ReviewKitError as exc:
         raise ReviewKitError(f"screenshot {source} {exc}") from exc
     capture_id = f"{uuid4().hex}{suffix}"
-    target_dir = captures_root() / ticket_id
     target_dir.mkdir(parents=True, exist_ok=True)
     (target_dir / capture_id).write_bytes(data)
     return capture_id
@@ -381,6 +460,28 @@ def capture_path(ticket_id: str, capture_id: str) -> Path | None:
         return None
     path = captures_root() / ticket_id / capture_id
     return path if path.is_file() else None
+
+
+def capture_exists(ticket_id: str, capture_id: str) -> bool:
+    """Whether the bytes behind ``capture_id`` are in ``ticket_id``'s store.
+
+    Shape is not existence: `is_capture_id` says a string is spellable by this
+    store, and only this says the store ever wrote it. Delegated to
+    `capture_path` deliberately — that is the one function that knows the store
+    is PER-TICKET, and a second `captures_root() / ...` expression here would
+    drift from it the day the layout changes. It also inherits `capture_path`'s
+    id regexes, so a traversal attempt is refused by shape before any path is
+    built, which matters because callers pass ids straight from a record.
+    """
+    return capture_path(ticket_id, capture_id) is not None
+
+
+def is_capture_owner_id(value: str) -> bool:
+    """Whether `value` can name a capture directory: a ticket or chat session UUID.
+
+    Checked before any path is built from it, so a traversal is refused by shape.
+    """
+    return bool(_TICKET_ID.match(value))
 
 
 def capture_mime(capture_id: str) -> str:
@@ -452,3 +553,58 @@ class _ArtifactContent(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     review: ReviewKit | None = None
+
+
+class EvidenceShots(BaseModel):
+    """One evidence artifact's screenshots, as its agent attached them."""
+
+    artifact_id: str
+    title: str
+    #: Naive UTC, as every artifact row stores it.
+    created_at: datetime
+    screenshots: list[ReviewScreenshot]
+
+
+class TicketVisuals(BaseModel):
+    """Every picture agents attached to one ticket, newest artifact first.
+
+    Unlike `review_kits_for`, nothing is merged or hidden by ``replaces_earlier``:
+    this is the record of what was shown, and an old build's pictures are still
+    the ones a person may be looking for.
+    """
+
+    #: The ticket's UUID, which its captures are filed under; the request may
+    #: have named it by external id.
+    ticket_id: str
+    items: list[EvidenceShots] = Field(default_factory=list)
+    #: Kits that no longer parse, by artifact id — shown, never dropped quietly.
+    unreadable: list[str] = Field(default_factory=list)
+
+
+def ticket_visuals(session: Session, ticket_id: str) -> TicketVisuals:
+    rows = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket_id, Artifact.kind == ArtifactKind.EVIDENCE)
+        .order_by(col(Artifact.created_at).desc())
+    ).all()
+    visuals = TicketVisuals(ticket_id=ticket_id)
+    for artifact in rows:
+        if f'"{REVIEW_KEY}"' not in artifact.content_json:
+            continue
+        try:
+            kit = _ArtifactContent.model_validate_json(artifact.content_json).review
+        except ValidationError:
+            logger.warning("review kit on artifact %s does not parse", artifact.id)
+            visuals.unreadable.append(artifact.id)
+            continue
+        if kit is None or not kit.screenshots:
+            continue
+        visuals.items.append(
+            EvidenceShots(
+                artifact_id=artifact.id,
+                title=artifact.title,
+                created_at=artifact.created_at,
+                screenshots=kit.screenshots,
+            )
+        )
+    return visuals

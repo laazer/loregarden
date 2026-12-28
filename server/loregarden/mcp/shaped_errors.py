@@ -10,7 +10,7 @@ Two properties hold this module together, and both are load-bearing.
 **Classification is on exception TYPE.** This repo interpolates the caller's
 own string into exception messages at sixteen sites, so a substring classifier
 would let any caller forge any shaped reply simply by naming it — the same
-hazard `services/stage_report.py` already has with its sentinel `findall` over
+hazard `services/stages/stage_report.py` already has with its sentinel `findall` over
 caller text.
 
 **The default branch is a default, not a deny-list.** Anything unrecognised

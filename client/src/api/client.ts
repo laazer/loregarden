@@ -9,6 +9,7 @@ import { referenceLibraryApi } from "./referenceLibraryApi";
 import { operatorQuestionApi } from "./operatorQuestionApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
 import { ticketLandingApi } from "./ticketLandingApi";
+import { ticketCriteriaApi } from "./ticketCriteriaApi";
 import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction, BaxterChatThreadMode } from "./chatTypes";
@@ -32,12 +33,16 @@ export type {
   ScheduleProposal,
   AutopilotTicketRef,
   SubtreeAutopilot,
+  StartWorkOutcome,
+  StartWorkStatus,
 } from "./initiativeApi";
 export type * from "./memoryApi";
 export type * from "./referenceAreasApi";
 export type * from "./referenceResearchApi";
 export type * from "./referenceLibraryApi";
 import type {
+  FallbackChainEntry,
+  FallbackChainState,
   WorkflowReassignmentPreview,
   BlockedOn,
   TicketState,
@@ -47,6 +52,7 @@ import type {
   TicketSummary,
   TicketTreeNode,
   TicketDetail,
+  ValidationReference,
   ExternalHarness,
   ExternalHarnessPrompt,
   CalendarEventView,
@@ -71,6 +77,7 @@ import type {
   GitAutomationView,
   WorkspaceWorkflow,
   Approval,
+  BaxterChatMessagePage,
   BaxterChatSessionSummary,
   BaxterChatSnapshot,
   ChatAttachment,
@@ -100,11 +107,6 @@ import type {
   TicketImportItem,
   TicketImportPreviewResponse,
   TicketImportResult,
-  TicketStudioCommitResult,
-  TicketStudioDraftItem,
-  TicketStudioSession,
-  TicketStudioSurveyFinding,
-  ReferenceRepo,
   UsageSnapshot,
   CIStatusResponse,
   DoneTicketShipResponse,
@@ -114,6 +116,7 @@ import type {
   BtwExchange,
   RunMessage,
   TicketLedger,
+  TicketArtifactItem,
   TicketArtifactsFeed,
   HandoffFeed,
   McpServerInput,
@@ -236,6 +239,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  fallbackChain: (slug: string) =>
+    request<FallbackChainState>(`/api/workspaces/${encodeURIComponent(slug)}/fallback-chain`),
+  setFallbackChain: (slug: string, entries: FallbackChainEntry[]) =>
+    request<FallbackChainState>(`/api/workspaces/${encodeURIComponent(slug)}/fallback-chain`, {
+      method: "PUT",
+      body: JSON.stringify({ entries }),
+    }),
+  clearProviderUnavailable: (slug: string, adapter: string) =>
+    request<FallbackChainState>(
+      `/api/workspaces/${encodeURIComponent(slug)}/provider-unavailability/${encodeURIComponent(adapter)}`,
+      { method: "DELETE" },
+    ),
   /** The most recent runs, newest first; `limit` defaults to the server's 50 (max 200). */
   runs: (ticketId?: string, limit?: number) => {
     const params = new URLSearchParams();
@@ -299,6 +314,9 @@ export const api = {
     request<TicketLedger>(`/api/tickets/${ticketId}/ledger`),
   ticketArtifacts: (ticketId: string) =>
     request<TicketArtifactsFeed>(`/api/tickets/${ticketId}/artifacts`),
+  /** One artifact with the whole of its content — the feed's rows are bounded. */
+  ticketArtifact: (ticketId: string, artifactId: string) =>
+    request<TicketArtifactItem>(`/api/tickets/${ticketId}/artifacts/${artifactId}`),
   /** Newest first: one ticket's handoffs, one workspace's, or (neither given) every workspace's; `q` narrows by agent or ticket. */
   handoffs: (scope: { ticketId?: string | null; workspace?: string; q?: string }) => {
     const q = new URLSearchParams();
@@ -382,13 +400,49 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  previewTicketImportPaths: (body: { workspace_slug: string; file_paths: string[] }) =>
+  previewTicketImportPaths: (body: {
+    workspace_slug: string;
+    file_paths: string[];
+    /** The directory the picker was browsing, so the server can answer `source_relative_path`. */
+    browse_root?: string;
+  }) =>
     request<TicketImportPreviewResponse>("/api/tickets/import/preview-paths", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  importTickets: (body: { workspace_slug: string; tickets: TicketImportItem[] }) =>
+  importTickets: (body: {
+    workspace_slug: string;
+    tickets: TicketImportItem[];
+    /** Default parent for items carrying none of their own; never an override. */
+    parent_external_id?: string;
+  }) =>
     request<TicketImportResult>("/api/tickets/import", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /**
+   * Set or clear a piece's conceptual flag — the recorded "resolved" moment.
+   *
+   * Clearing is refused (400) unless the piece has criteria, identified
+   * prerequisites, an estimate inside its own range, and a validation
+   * reference showing the approach was tried or built; on success the estimate
+   * is snapshotted as the piece's baseline. Re-setting the flag needs a written
+   * reason, because a scope sliding back is a decision and not a no-op. Each
+   * transition is one domain event on the ticket's history.
+   */
+  setTicketConceptual: (
+    id: string,
+    body: {
+      is_conceptual: boolean;
+      /** Clearing only: what shows the approach was tried or built. */
+      validation_reference?: ValidationReference;
+      /** Clearing only: the point inside the piece's range to keep as its baseline. */
+      baseline_estimate_cycles?: number;
+      /** Re-setting only: why the scope slid back. */
+      reason?: string;
+    },
+  ) =>
+    request<TicketDetail>(`/api/tickets/${id}/conceptual`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -398,11 +452,25 @@ export const api = {
       title?: string;
       description?: string;
       acceptance_criteria?: string[];
+      /** The id each of `acceptance_criteria` was read with ("" for a new one). */
+      acceptance_criterion_ids?: string[];
       /** Replaces which criteria are checked off; text not among the criteria is dropped. */
       checked_acceptance_criteria?: string[];
       /** Replaces the stored tags; omit to leave them alone, [] to clear them. */
       tags?: string[];
       state?: TicketState;
+      /** What the ticket waits for: required with state "parked"; alone on a parked
+       * ticket it replaces the wait. */
+      wait_reason?: string;
+      /** With wait_reason: the day to look again, ISO date or date-time, still ahead. */
+      wake_at?: string;
+      /** With wait_reason: the ticket it waits for (UUID or external id). */
+      waits_for?: string;
+      /** With wait_reason: the pull request whose merge ends the wait, in any repository
+       * (a URL, owner/repo#91, or owner/repo@branch before it is opened). */
+      waits_for_pr?: string;
+      /** With wait_reason: date, ticket, person or external; defaults from the rest. */
+      wait_kind?: "date" | "ticket" | "person" | "external";
       priority?: number;
       workflow_stage_key?: string;
       workflow_stage_status?: StageStatus;
@@ -525,6 +593,7 @@ export const api = {
   ...operatorQuestionApi,
   ...ticketPullRequestApi,
   ...ticketLandingApi,
+  ...ticketCriteriaApi,
   ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
@@ -623,10 +692,19 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  sendTriageMessage: (ticketId: string, content: string, options?: { auto_approve?: boolean }) =>
+  sendTriageMessage: (
+    ticketId: string,
+    content: string,
+    options?: { auto_approve?: boolean; answers_question?: string; queue_if_busy?: boolean },
+  ) =>
     request<TriageSendResult>(`/api/tickets/${ticketId}/triage/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, auto_approve: options?.auto_approve ?? false }),
+      body: JSON.stringify({
+        content,
+        auto_approve: options?.auto_approve ?? false,
+        answers_question: options?.answers_question ?? null,
+        queue_if_busy: options?.queue_if_busy ?? false,
+      }),
     }),
   /**
    * Settle the in-flight triage turn so the composer unlocks.
@@ -644,20 +722,33 @@ export const api = {
     ),
   baxterChatSession: (scope: string, sessionId: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`),
-  createBaxterChatSession: (scope: string, title = "") =>
+  /** The page of settled messages just older than `before`, a thread's message id. */
+  baxterChatMessagesBefore: (scope: string, sessionId: string, before: string) =>
+    request<BaxterChatMessagePage>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}/messages?${new URLSearchParams({ before })}`,
+    ),
+  /** `workspaceSlugs` focuses the new thread on those workspaces in the same request. */
+  createBaxterChatSession: (scope: string, title = "", workspaceSlugs: string[] = []) =>
     request<BaxterChatSnapshot>(
       `${baxterChatSessionsPath(scope)}${baxterChatArchiveQuery(scope)}`,
-      { method: "POST", body: JSON.stringify({ title }) },
+      {
+        method: "POST",
+        body: JSON.stringify(
+          workspaceSlugs.length ? { title, workspace_slugs: workspaceSlugs } : { title },
+        ),
+      },
     ),
   renameBaxterChatSession: (scope: string, sessionId: string, title: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
     }),
-  deleteBaxterChatSession: (scope: string, sessionId: string) =>
-    request<{ deleted: string }>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
-      method: "DELETE",
-    }),
+  /** `confirmUnpublished` answers the 409 a thread whose branch holds unlanded commits returns. */
+  deleteBaxterChatSession: (scope: string, sessionId: string, confirmUnpublished = false) =>
+    request<{ deleted: string }>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}${confirmUnpublished ? "?confirm_unpublished=true" : ""}`,
+      { method: "DELETE" },
+    ),
   /** Switch a thread between general and research; its next turn gets that mode's tools. */
   setBaxterChatMode: (scope: string, sessionId: string, mode: BaxterChatThreadMode) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/mode`, {
@@ -676,10 +767,18 @@ export const api = {
     content: string,
     skill = "",
     attachmentIds: string[] = [],
+    answersQuestion?: string,
+    queueIfBusy = false,
   ) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, skill, attachment_ids: attachmentIds }),
+      body: JSON.stringify({
+        content,
+        skill,
+        attachment_ids: attachmentIds,
+        answers_question: answersQuestion ?? null,
+        queue_if_busy: queueIfBusy,
+      }),
     }),
   /** Store one file for the next turn in this conversation. */
   uploadBaxterChatAttachment: (scope: string, sessionId: string, file: File) => {
@@ -748,10 +847,18 @@ export const api = {
     description?: string;
     stages: StudioWorkflowStage[];
     transitions?: WorkflowTransition[];
+    gate_commands?: string[];
   }) => request<StudioWorkflow>("/api/studio/workflows", { method: "POST", body: JSON.stringify(body) }),
   updateStudioWorkflow: (
     slug: string,
-    body: Partial<{ name: string; description: string; stages: StudioWorkflowStage[]; transitions: WorkflowTransition[] }>,
+    body: Partial<{
+      name: string;
+      description: string;
+      stages: StudioWorkflowStage[];
+      transitions: WorkflowTransition[];
+      /** Replaces the workflow's own gate commands; omitted, they are kept. */
+      gate_commands: string[];
+    }>,
   ) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}`, {
       method: "PATCH",
@@ -787,102 +894,6 @@ export const api = {
   restoreStudioWorkflowVersion: (slug: string, version: number) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}/versions/${version}/restore`, {
       method: "POST",
-    }),
-  ticketStudioSessions: (workspace?: string) => {
-    const q = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
-    return request<TicketStudioSession[]>(`/api/ticket-studio/sessions${q}`);
-  },
-  createTicketStudioSession: (body: {
-    workspace_slug: string;
-    title: string;
-    brief?: string;
-    parent_ticket_id?: string | null;
-    is_preview?: boolean;
-    imported_tickets?: TicketImportItem[];
-    reference_repo_ids?: string[];
-  }) =>
-    request<TicketStudioSession>("/api/ticket-studio/sessions", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  ticketStudioSession: (id: string) => request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}`),
-  updateTicketStudioSession: (
-    id: string,
-    body: { title?: string; brief?: string; parent_ticket_id?: string | null },
-  ) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-  deleteTicketStudioSession: (id: string) =>
-    request<{ ok: boolean }>(`/api/ticket-studio/sessions/${id}`, { method: "DELETE" }),
-  setTicketStudioRuntime: (id: string, body: WorkspaceRuntimeSettings) =>
-    request<WorkspaceRuntimeSettings>(`/api/ticket-studio/sessions/${id}/runtime`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-  updateTicketStudioDraft: (id: string, items: TicketStudioDraftItem[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/draft`, {
-      method: "PATCH",
-      body: JSON.stringify({ items }),
-    }),
-  sendTicketStudioMessage: (id: string, content: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content }),
-    }),
-  /**
-   * `autoScope` bootstraps a new session: the server generates the breakdown
-   * itself when the scoper has nothing to ask, so the chain survives a reload
-   * that an await here would not.
-   */
-  requestTicketStudioClarifications: (id: string, autoScope = false) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/clarify`, {
-      method: "POST",
-      body: JSON.stringify({ auto_scope: autoScope }),
-    }),
-  saveTicketStudioClarifications: (id: string, answers: string[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/clarifications`, {
-      method: "PATCH",
-      body: JSON.stringify({ answers }),
-    }),
-  /**
-   * Settle the in-flight scoper turn so the panel unlocks.
-   *
-   * A pending turn blocks every later one on the session, and the restart
-   * reaper that would clear it only runs at boot — so without this a hung
-   * model call makes the session unusable until the server is restarted.
-   */
-  stopTicketStudioTurn: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/stop`, { method: "POST" }),
-  generateTicketStudioScope: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/scope`, { method: "POST" }),
-  commitTicketStudioSession: (id: string) =>
-    request<TicketStudioCommitResult>(`/api/ticket-studio/sessions/${id}/commit`, { method: "POST" }),
-  referenceRepos: (workspace: string) =>
-    request<ReferenceRepo[]>(`/api/reference-repos?workspace=${encodeURIComponent(workspace)}`),
-  addReferenceRepo: (body: { workspace_slug: string; url: string; notes?: string }) =>
-    request<ReferenceRepo>("/api/reference-repos", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  syncReferenceRepo: (id: string) =>
-    request<ReferenceRepo>(`/api/reference-repos/${id}/sync`, { method: "POST" }),
-  deleteReferenceRepo: (id: string, removeClone = false) =>
-    request<{ ok: boolean }>(`/api/reference-repos/${id}?remove_clone=${removeClone}`, {
-      method: "DELETE",
-    }),
-  setTicketStudioReferenceRepos: (id: string, referenceRepoIds: string[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/reference-repos`, {
-      method: "PATCH",
-      body: JSON.stringify({ reference_repo_ids: referenceRepoIds }),
-    }),
-  generateTicketStudioSurvey: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/survey`, { method: "POST" }),
-  saveTicketStudioSurvey: (id: string, findings: TicketStudioSurveyFinding[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/survey`, {
-      method: "PATCH",
-      body: JSON.stringify({ findings }),
     }),
   usage: (refresh = false) =>
     request<UsageSnapshot>(`/api/usage${refresh ? "?refresh=true" : ""}`),

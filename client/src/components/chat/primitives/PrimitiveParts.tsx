@@ -1,16 +1,19 @@
 import { PrimitiveSlot } from "./PrimitiveSlot";
 import { renderChatPart } from "./registry";
-import type { ChatPart, LaterUserReply, UnknownPart } from "./types";
+import type { ChatPart, LaterUserReply, PrimitiveSubmit, UnknownPart } from "./types";
 import { isChatPart } from "./types";
 import "./PrimitiveCard.css";
 
 export function PrimitiveParts({
   parts,
   onSubmit,
+  submitFor,
   laterUserReply,
 }: {
   parts: Array<ChatPart | UnknownPart | unknown> | undefined;
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
+  /** Per card, in place of `onSubmit`: a settled message's cards (`replyFor`). */
+  submitFor?: (part: ChatPart) => PrimitiveSubmit | undefined;
   /**
    * The first user message after the message these parts came from, or null.
    *
@@ -29,7 +32,7 @@ export function PrimitiveParts({
     const key = `${part.primitive}-${index}`;
     return [
       <PrimitiveSlot key={key} kind={part.primitive}>
-        {renderChatPart(part, key, { onSubmit, laterUserReply })}
+        {renderChatPart(part, key, { onSubmit: submitFor ? submitFor(part) : onSubmit, laterUserReply })}
       </PrimitiveSlot>,
     ];
   });

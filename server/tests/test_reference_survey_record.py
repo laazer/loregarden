@@ -13,7 +13,7 @@ from loregarden.models.domain.survey_enums import (
     SurveyFindingStatus,
     SurveyUnknownStatus,
 )
-from loregarden.services.reference_survey.errors import StaleRevision, SurveyError
+from loregarden.services.reference_survey.errors import StaleRevision, SurveyError, SurveyNotFound
 from loregarden.services.reference_survey.record import (
     finding_evidence,
     open_unknown,
@@ -167,6 +167,36 @@ def test_an_observed_finding_cannot_rest_on_an_inference(ctx):
     assert render_finding(inferred, [guess]).startswith("**Inferred, not observed**")
 
 
+def _assertion(source_id, evidence_ids, *, pass_id=None):
+    return FindingIn(
+        source_id=source_id, pass_id=pass_id, claim=SurveyFindingClaim.ASSERTION,
+        epistemic=SurveyEpistemic.OBSERVED, statement="gates run pre-commit", evidence_ids=evidence_ids,
+    )  # fmt: skip
+
+
+def test_a_finding_and_its_evidence_are_committed_for_another_session(ctx, isolated_db):
+    session, source, survey_pass = ctx
+    ev = _evidence(session, source, survey_pass)
+
+    found = record_finding(session, _assertion(source.id, [ev.id], pass_id=survey_pass.id))
+
+    with Session(isolated_db) as other:
+        assert [row.id for row in finding_evidence(other, found.id)] == [ev.id]
+
+
+@pytest.mark.parametrize("which", ["source", "pass"])
+def test_a_finding_on_an_unknown_source_or_pass_is_not_found(ctx, which):
+    session, source, survey_pass = ctx
+    ev = _evidence(session, source, survey_pass)
+    body = (
+        _assertion("no-such-source", [ev.id])
+        if which == "source"
+        else _assertion(source.id, [ev.id], pass_id="no-such-pass")
+    )
+    with pytest.raises(SurveyNotFound):
+        record_finding(session, body)
+
+
 def test_retraction_keeps_the_row_with_why_and_what_replaced_it(ctx):
     session, source, survey_pass = ctx
     ev = _evidence(session, source, survey_pass, corpus=["client/src"])
@@ -200,6 +230,43 @@ def test_retraction_keeps_the_row_with_why_and_what_replaced_it(ctx):
     assert render_finding(retracted, [ev]).startswith("~~")
     with pytest.raises(SurveyError, match="already retracted"):
         retract_finding(session, RetractIn(finding_id=wrong.id, reason="again"))
+
+
+@pytest.mark.parametrize("replacement", ["itself", "retracted", "missing"])
+def test_a_retraction_is_replaced_only_by_a_different_active_finding(ctx, replacement):
+    session, source, survey_pass = ctx
+    ev = _evidence(session, source, survey_pass, corpus=["client/src"])
+
+    def finding():
+        return record_finding(
+            session,
+            FindingIn(
+                source_id=source.id,
+                claim=SurveyFindingClaim.ASSERTION,
+                epistemic=SurveyEpistemic.OBSERVED,
+                statement="s",
+                evidence_ids=[ev.id],
+            ),
+        )
+
+    wrong = finding()
+    if replacement == "itself":
+        replaced_by, refused = wrong.id, SurveyError
+    elif replacement == "retracted":
+        gone = finding()
+        retract_finding(session, RetractIn(finding_id=gone.id, reason="also wrong"))
+        replaced_by, refused = gone.id, SurveyError
+    else:
+        replaced_by, refused = "no-such-finding", SurveyNotFound
+
+    with pytest.raises(refused):
+        retract_finding(
+            session, RetractIn(finding_id=wrong.id, reason="wrong", replaced_by_id=replaced_by)
+        )
+
+    session.refresh(wrong)
+    assert wrong.status is SurveyFindingStatus.ACTIVE
+    assert wrong.replaced_by_id is None
 
 
 def test_unknowns_keep_contradicting_evidence_and_resolve_only_on_observation(ctx):

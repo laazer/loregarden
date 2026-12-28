@@ -20,7 +20,7 @@ from unittest import mock
 
 import pytest
 from loregarden.config import settings
-from loregarden.services.docker_subprocess import (
+from loregarden.services.capacity.docker_subprocess import (
     DockerVerbRefused,
     assert_read_only,
     run_docker,
@@ -37,6 +37,8 @@ from loregarden.services.docker_subprocess import (
         ["version"],
         ["compose", "-p", "proj", "ps"],
         ["--context", "desktop", "ps"],
+        ["--debug", "ps"],
+        ["compose", "--dry-run", "ps"],
     ],
 )
 def test_read_verbs_are_allowed(args: list[str]) -> None:
@@ -53,6 +55,8 @@ def test_read_verbs_are_allowed(args: list[str]) -> None:
         ["kill", "abc"],
         ["rm", "-f", "abc"],
         ["system", "prune", "-f"],
+        ["--debug", "rm", "abc"],
+        ["compose", "--dry-run", "down"],
         [],
     ],
 )

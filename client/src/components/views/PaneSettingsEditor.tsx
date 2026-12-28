@@ -142,6 +142,10 @@ export function PaneSettingsEditor({
   }
 
   return (
+    // ux-ok: Form/Modal split, not a form on a page — its only call site,
+    // components/PaneSettingsModal.tsx (note the path: not under components/views/),
+    // portals this editor to document.body and already opens it as a dialog; the gate's
+    // check is file-local so it cannot see a wrapper in a sibling file.
     <form className="pane-settings" onSubmit={submit} aria-label={`${primitive.displayName} settings`}>
       {primitive.settingsFields.map((field) => {
         const inputId = `${fieldId}-${field.key}`;

@@ -19,9 +19,9 @@ from typing import Any
 import pytest
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services.ticket_discovery import list_tickets_mcp
-from loregarden.services.ticket_ids import resolve
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_discovery import list_tickets_mcp
+from loregarden.services.tickets.ticket_ids import resolve
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -39,7 +39,7 @@ def _initiative() -> WorkItemType:
 
 
 def _helpers():
-    from loregarden.services import ticket_ids as tid
+    from loregarden.services.tickets import ticket_ids as tid
 
     missing = [
         name

@@ -1,10 +1,10 @@
 /**
  * The confirm step for discrediting or restoring a learning — the reason is
- * stored with the change (see `ReasonConfirmDialog`).
+ * stored with the change (see `ConfirmDialog`).
  */
 
 import type { MemoryNode } from "../../api/memoryApi";
-import { ReasonConfirmDialog } from "./ReasonConfirmDialog";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 export function DiscreditConfirmModal({
   node,
@@ -20,7 +20,7 @@ export function DiscreditConfirmModal({
 }) {
   const restoring = node?.discredited ?? false;
   return (
-    <ReasonConfirmDialog
+    <ConfirmDialog
       open={node !== null}
       title={restoring ? "Restore this learning?" : "Discredit this learning?"}
       subtitle={node?.title}

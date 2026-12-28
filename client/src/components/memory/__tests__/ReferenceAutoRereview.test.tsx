@@ -30,6 +30,8 @@ const OFF: AutoRereviewSettings = {
   max_commits_per_review: 50,
   max_commits_ceiling: 100,
   due: 44,
+  max_per_day: 6,
+  started_last_day: 0,
   in_flight: null,
   excluded: [],
   updated_at: null,
@@ -71,7 +73,7 @@ it("opens from the quick action's link, turns on with both numbers, and says wha
   const dialog = await screen.findByRole("form", { name: "Auto re-review" });
   // One-shot, like the add form: the URL no longer asks for it once it is open.
   await waitFor(() => expect(screen.getByTestId("search")).toHaveTextContent(/^$/));
-  expect(within(dialog).getByText("44 repositories are due at the saved threshold.")).toBeInTheDocument();
+  expect(within(dialog).getByText("44 repositories are due at the saved threshold. At most 6 start a day (0 in the last 24 hours), so 6 would start next.")).toBeInTheDocument();
 
   fireEvent.click(within(dialog).getByRole("checkbox", { name: /Review a reference again/ }));
   fireEvent.change(within(dialog).getByRole("spinbutton", { name: /after this many new commits/ }), { target: { value: "100" } });
@@ -82,7 +84,11 @@ it("opens from the quick action's link, turns on with both numbers, and says wha
     expect(mockApi.saveAutoRereviewSettings).toHaveBeenCalledWith({ enabled: true, min_new_commits: 100, max_commits_per_review: 20 }),
   );
   await waitFor(() => expect(screen.queryByRole("form", { name: "Auto re-review" })).not.toBeInTheDocument());
-  expect(useToastStore.getState().toasts[0]).toMatchObject({ tone: "success", title: "Auto re-review is on" });
+  expect(useToastStore.getState().toasts[0]).toMatchObject({
+    tone: "success",
+    title: "Auto re-review is on",
+    message: "12 repositories are due; 6 start in the next 24 hours, one at a time.",
+  });
   expect(screen.getByRole("button", { name: "Auto re-review: on" })).toHaveAttribute("aria-expanded", "false");
 });
 

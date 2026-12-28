@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.sql_like import LikePattern, like_contains
 from loregarden.testing.prod_shape import build_prod_shape
 from sqlmodel import Session

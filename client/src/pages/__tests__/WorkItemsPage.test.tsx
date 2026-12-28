@@ -256,7 +256,7 @@ describe("WorkItemsPage", () => {
     const count = () => Number(screen.getByText(/\d+ tickets?$/).textContent!.split(" ")[0]);
     const narrowed = count();
     expect(narrowed).toBeGreaterThan(0);
-    expect(bodyRows().every((row) => within(row).queryByText("P1") !== null)).toBe(true);
+    expect(bodyRows().every((row) => within(row).queryByRole("img", { name: "Priority P1 — High" }) !== null)).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: /Type/ }));
     fireEvent.click(screen.getByRole("option", { name: /Milestones/ }));

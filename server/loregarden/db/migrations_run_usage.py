@@ -6,7 +6,7 @@ more migrations ahead of it than behind it.
 
 See ``models.domain.schemas.RunUsage`` for what the columns mean,
 ``agents.run_usage`` for how each CLI's numbers are read, and
-``services.run_token_usage`` for how they are aggregated.
+``services.runs.run_token_usage`` for how they are aggregated.
 """
 
 from __future__ import annotations

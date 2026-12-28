@@ -5,11 +5,10 @@ cap. The seam is real rather than arbitrary: everything here reads a raw
 JSON-RPC ``arguments`` object and nothing here knows a tool's behaviour, while
 the module it left knows tools and no longer restates how to read an argument.
 
-``isinstance`` is waived throughout. These functions exist to inspect a payload
-that arrived over the wire from someone else's client — the "third-party
-payload not yet modelled" the organization gate names as its own exception.
-Modelling it away is not available here: the whole job is deciding what an
-untyped value *is* before anything typed can hold it.
+These functions exist to inspect a payload that arrived over the wire from
+someone else's client: the whole job is deciding what an untyped value *is*
+before anything typed can hold it. That decision goes through the strict
+adapters in ``core.json_payload`` rather than hand-written ``isinstance``.
 """
 
 from __future__ import annotations
@@ -17,52 +16,66 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any
+from enum import StrEnum
+from typing import Any, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
+from loregarden.core.json_payload import (
+    as_bool,
+    as_float,
+    as_int,
+    as_list,
+    as_object,
+    as_text,
+    parse_object,
+)
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
-from loregarden.services.ticket_documents import DEFAULT_DOCUMENT_KIND, MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.named_tests import TEST_ID_SHAPE
+from loregarden.services.tickets.document_delivery import (
+    DeliveryFrequency,
+    DeliveryMode,
+    parse_enum,
+)
+from loregarden.services.tickets.ticket_documents import (
+    DEFAULT_DOCUMENT_KIND,
+    MAX_ARTIFACT_LIST_LIMIT,
+)
 
 logger = logging.getLogger(__name__)
 
+_E = TypeVar("_E", bound=StrEnum)
+
 
 def coerce_mapping(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):  # py-org: allow-isinstance
-        return dict(raw)
-    if isinstance(raw, str):  # py-org: allow-isinstance
-        stripped = raw.strip()
-        if not stripped:
-            return {}
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            # An empty mapping makes the schema report every field as missing,
-            # which sends the caller hunting a schema bug that was a typo.
-            logger.warning("tool arguments were not valid JSON; treating as empty", exc_info=True)
-            return {}
-        if isinstance(parsed, dict):  # py-org: allow-isinstance
-            return parsed
-    return {}
+    mapping = as_object(raw)
+    if mapping is not None:
+        return mapping
+    text = as_text(raw)
+    if text is None or not text.strip():
+        return {}
+    try:
+        return parse_object(text.strip()) or {}
+    except json.JSONDecodeError:
+        # An empty mapping makes the schema report every field as missing,
+        # which sends the caller hunting a schema bug that was a typo.
+        logger.warning("tool arguments were not valid JSON; treating as empty", exc_info=True)
+        return {}
 
 
 def coerce_string(value: Any, *, field: str) -> str:
     if value is None:
         raise ValueError(f"{field} is required")
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
-        if not text:
-            raise ValueError(f"{field} is required")
-        return text
-    return str(value).strip()
+    text = str(value).strip()
+    if not text and as_text(value) is not None:
+        raise ValueError(f"{field} is required")
+    return text
 
 
 def coerce_optional_string(value: Any) -> str:
     if value is None:
         return ""
-    if isinstance(value, str):  # py-org: allow-isinstance
-        return value.strip()
     return str(value).strip()
 
 
@@ -107,39 +120,40 @@ def reject_truncated_call(text: str, *, field: str) -> str:
 def coerce_optional_int(value: Any, *, field: str = "max_stages") -> int | None:
     if value is None or value == "":
         return None
-    if isinstance(value, bool):  # py-org: allow-isinstance
-        raise ValueError(f"{field} must be an integer")
-    if isinstance(value, int):  # py-org: allow-isinstance
-        return value
-    if isinstance(value, float):  # py-org: allow-isinstance
-        if not value.is_integer():
+    whole = as_int(value)
+    if whole is not None:
+        return whole
+    number = as_float(value)
+    if number is not None:
+        if not number.is_integer():
             raise ValueError(f"{field} must be an integer")
-        return int(value)
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            return int(text)
-        except ValueError as exc:
-            raise ValueError(f"{field} must be an integer: {exc}") from exc
-    raise ValueError(f"{field} must be an integer")
-
-
-def _json_string_list(text: str, *, field: str) -> list[Any]:
+        return int(number)
+    text = as_text(value)
+    if text is None:
+        raise ValueError(f"{field} must be an integer")
+    if not text.strip():
+        return None
     try:
-        value = json.loads(text)
+        return int(text.strip())
+    except ValueError as exc:
+        raise ValueError(f"{field} must be an integer: {exc}") from exc
+
+
+def json_string_list(text: str, *, field: str) -> list[Any]:
+    try:
+        value = as_list(json.loads(text))
     except json.JSONDecodeError as exc:
         raise ValueError(f"{field} looks like JSON but is not valid JSON: {text[:80]!r}") from exc
-    if not isinstance(value, list):  # py-org: allow-isinstance
+    if value is None:
         raise ValueError(f"{field} must be a JSON array of strings, got {text[:80]!r}")
     return value
 
 
 def _clean_items(value: Any, *, field: str) -> list[str]:
-    if not isinstance(value, list):  # py-org: allow-isinstance
+    items = as_list(value)
+    if items is None:
         raise ValueError(f"{field} must be a list of strings")
-    return [str(item).strip() for item in value if str(item).strip()]
+    return [str(item).strip() for item in items if str(item).strip()]
 
 
 def coerce_string_list(value: Any, *, field: str) -> list[str]:
@@ -148,12 +162,13 @@ def coerce_string_list(value: Any, *, field: str) -> list[str]:
     An empty result is preserved rather than treated as absent — clearing a list is
     a legitimate edit, and the caller decides whether the field was sent at all.
     """
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
+    raw = as_text(value)
+    if raw is not None:
+        text = raw.strip()
         if not text:
             return []
         if text.startswith("["):
-            value = _json_string_list(text, field=field)
+            value = json_string_list(text, field=field)
         else:
             value = [line.lstrip("-*").strip() for line in text.splitlines()]
     return _clean_items(value, field=field)
@@ -171,22 +186,51 @@ def coerce_tag_list(value: Any, *, field: str) -> list[str]:
     JSON-looking text must parse as an array or the call is rejected — never
     split on commas, which stores fragments of the JSON as tags.
     """
-    if isinstance(value, str):  # py-org: allow-isinstance
-        text = value.strip()
+    raw = as_text(value)
+    if raw is not None:
+        text = raw.strip()
         if not text:
             return []
         if text.startswith(_JSON_OPENERS):
-            value = _json_string_list(text, field=field)
+            value = json_string_list(text, field=field)
         else:
             value = text.split(",")
     return _clean_items(value, field=field)
 
 
+def coerce_anchor_list(value: Any, *, field: str) -> list[str]:
+    """Symbol anchors: the same shapes tags take, but strings only.
+
+    An agent that sends the anchor RECORD (`[{"qualified_name": ...}]`) rather
+    than the name has asked for grounding, and `_clean_items`' `str(item)`
+    would turn that into an anchor literally named `{'qualified_name': ...}`
+    — refused later with a message quoting a dict. Rejecting it here is what
+    keeps the whole write from landing ungrounded or landing at all.
+
+    Duplicates collapse, order is the author's: a model repeating itself in a
+    comma list is not worth refusing a learning over, but two identical
+    records in the column name the same symbol twice on one line.
+    """
+    items = coerce_tag_list(value, field=field)
+    for item in as_list(value) or []:
+        if as_text(item) is None:
+            raise ValueError(f"{field} must be a list of symbol names, got {item!r}")
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
 def coerce_optional_bool(value: Any) -> bool:
-    if isinstance(value, bool):  # py-org: allow-isinstance
-        return value
-    if isinstance(value, str):  # py-org: allow-isinstance
-        return value.strip().lower() in {"1", "true", "yes", "on"}
+    flag = as_bool(value)
+    if flag is not None:
+        return flag
+    text = as_text(value)
+    if text is not None:
+        return text.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
 
 
@@ -284,18 +328,17 @@ def normalize_docker_capacity_status(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_force_release_docker_lease(args: dict[str, Any]) -> dict[str, Any]:
+def _normalize_lease_and_reason(args: dict[str, Any]) -> dict[str, Any]:
+    """An operator's action on one capacity lease: which lease, and the reason
+    the ledger records for it. Both are required."""
     return {
         "lease_id": coerce_string(args.get("lease_id"), field="lease_id"),
         "reason": coerce_string(args.get("reason"), field="reason"),
     }
 
 
-def normalize_prioritize_capacity_lease(args: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "lease_id": coerce_string(args.get("lease_id"), field="lease_id"),
-        "reason": coerce_string(args.get("reason"), field="reason"),
-    }
+normalize_force_release_docker_lease = _normalize_lease_and_reason
+normalize_prioritize_capacity_lease = _normalize_lease_and_reason
 
 
 def normalize_list_instances(args: dict[str, Any]) -> dict[str, Any]:
@@ -346,7 +389,25 @@ def normalize_write_document(args: dict[str, Any]) -> dict[str, Any]:
         "body": coerce_string(args.get("body"), field="body"),
         "kind": coerce_optional_string(args.get("kind")) or DEFAULT_DOCUMENT_KIND,
         "summary": coerce_optional_string(args.get("summary")),
+        # None means "keep the previous version's value", so an omitted field
+        # must stay None rather than coerce to False or "".
+        "critical": (
+            None if args.get("critical") in (None, "") else coerce_optional_bool(args["critical"])
+        ),
+        "delivery_frequency": _optional_enum(
+            DeliveryFrequency, args.get("delivery_frequency"), field="delivery_frequency"
+        ),
+        "delivery_mode": _optional_enum(
+            DeliveryMode, args.get("delivery_mode"), field="delivery_mode"
+        ),
     }
+
+
+def _optional_enum(enum: type[_E], value: Any, *, field: str) -> _E | None:
+    """*value* as a member of *enum*; None when omitted; `ValueError` naming the
+    allowed values when it is none of them, before anything is written."""
+    text = coerce_optional_string(value)
+    return parse_enum(enum, text, field=field) if text else None
 
 
 def normalize_list_artifacts(args: dict[str, Any]) -> dict[str, Any]:
@@ -439,7 +500,11 @@ FINDING_SCHEMA: dict[str, Any] = {
         },
         "test": {
             "type": "string",
-            "description": "A test you wrote that fails now because of it, as path::test_name.",
+            # Identical, word for word, to `StageFinding.test`'s attribute docstring
+            # (`services/operations/run_callbacks.py`), which Pydantic reads out of the
+            # source and so cannot interpolate. `test_provenance.py
+            # ::test_the_finding_test_field_teaches_one_shape_everywhere` pins the two equal.
+            "description": f"A test you wrote that fails now because of it, as {TEST_ID_SHAPE}.",
         },
         "judgment": {
             "type": "string",

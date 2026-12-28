@@ -1,7 +1,26 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { BAR_CELLS, failedToday, filledCells, needsYouRows, parseApprovals, parseRuns, parseTickets, readGarden, waitText } from '../hooks/garden-data'
+import {
+  BAR_CELLS,
+  LIGHT as LIGHT_SOURCES,
+  CLAIM_MS,
+  failedToday,
+  filledCells,
+  type Light,
+  needsYouRows,
+  parseApprovals,
+  parseRuns,
+  parseTickets,
+  readGarden,
+  SHARE_MS,
+  SHARED_KEY,
+  type SharedRead,
+  shareStep,
+  statusText,
+  waitText,
+  withLight,
+} from '../hooks/garden-data'
 
 const PANE = {
   plugin: 'loregarden',
@@ -150,8 +169,35 @@ const ok = (body: unknown): Answer => ({ status: 200, ok: true, headers: {}, tex
 const down: Answer = { status: 502, ok: false, headers: {}, text: '' }
 
 /** The engine beneath the plugin: a server answering by path, and a record of the panes, status line and toasts. */
-function engine(on: On, answer: (path: string) => Answer, paneRefusal = '') {
-  const seen = { opened: [] as string[], status: [] as (string | undefined)[], toasts: [] as string[] }
+/** `claimsLose`: another session's write lands between every read of the store and this one's claim. */
+function engine(
+  on: On,
+  answer: (path: string) => Answer,
+  paneRefusal = '',
+  stored: Record<string, unknown> = {},
+  claimsLose = false,
+) {
+  const seen = {
+    opened: [] as string[],
+    status: [] as (string | undefined)[],
+    toasts: [] as string[],
+    fetched: [] as string[],
+    stored: [] as { key: string; value: unknown; ifVersion?: number }[],
+  }
+  // The plugin's store, in memory (so no test touches the one live sessions
+  // share), versioned as the engine keeps it, and every write recorded.
+  const store = new Map(Object.entries(stored).map(([k, v]) => [k, { value: v, version: 1 }]))
+  on('store.get', (_, e) => {
+    const held = store.get(e.key)
+    return e.isVersioned ? { value: held?.value, version: held?.version ?? 0 } : { value: held?.value }
+  })
+  on('store.set', (_, e) => {
+    seen.stored.push({ key: e.key, value: e.value, ifVersion: e.ifVersion })
+    const version = (store.get(e.key)?.version ?? 0) + (claimsLose ? 1 : 0)
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    store.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version: version + 1 })
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: version + 1 } }
+  })
   on('command.register', () => ({ value: { command: 'garden' } }))
   on('ui.open', (_, e) => {
     seen.opened.push(e.id)
@@ -160,7 +206,11 @@ function engine(on: On, answer: (path: string) => Answer, paneRefusal = '') {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // Held until a test moves it, so no timer outlives a test.
   const clock = mock.clock(on, { now: NOW })
-  on('http.fetch', (_, e) => ({ value: answer(e.url.replace('http://127.0.0.1:8000', '')) }))
+  on('http.fetch', (_, e) => {
+    const path = e.url.replace('http://127.0.0.1:8000', '')
+    seen.fetched.push(path)
+    return { value: answer(path) }
+  })
   on('ui.status', (_, e) => {
     seen.status.push(e.text)
     return { value: undefined }
@@ -395,4 +445,122 @@ test('a capacity wait shows the range it likely falls in, and only where there i
   expect(wait(600, null, null)).toBe('~10m')
   expect(wait(600, 605, 610)).toBe('~10m')
   expect(wait(null, null, null)).toBe('')
+})
+
+// ── One light read for every session ──
+
+const SHARED_LIGHT: Light = {
+  approvals: [],
+  counts: { running: 3, inProgress: 9, blocked: 2 },
+  ships: [],
+  queue: [],
+  lanes: [],
+  laneQueue: [],
+  laneTotal: 6,
+  names: {},
+  failed: [],
+}
+const shared = (over: Partial<SharedRead>): Record<string, unknown> => ({
+  [SHARED_KEY]: { readAt: NOW - 10_000, claimedAt: NOW - 10_000, error: '', light: SHARED_LIGHT, ...over },
+})
+/** Each light source once: a full read's, ticket names aside. */
+const lightRead = (fetched: string[]) => fetched.filter(p => !p.startsWith('/api/tickets/') || p.includes('status-summary'))
+const LIGHT_PATHS = Object.values(LIGHT_SOURCES).sort()
+
+test('a fresh read another session shared is shown, and nothing is fetched', async ($, on) => {
+  const seen = engine(on, SERVER, '', shared({}))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(seen.fetched).toEqual([])
+  expect(seen.status.at(-1)).toBe(statusText(withLight(null, SHARED_LIGHT, NOW - 10_000), ''))
+})
+
+test('with nothing shared a session reads, and publishes what it read for the others', async ($, on) => {
+  const seen = engine(on, SERVER)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  expect(lightRead(seen.fetched).sort()).toEqual(LIGHT_PATHS)
+
+  // A claim against the key's version (0: unset), then the read itself.
+  expect(seen.stored.map(w => [w.key, w.ifVersion])).toEqual([
+    [SHARED_KEY, 0],
+    [SHARED_KEY, undefined],
+  ])
+  const published = seen.stored.at(-1)!.value as SharedRead
+  expect(published).toMatchObject({ readAt: NOW, claimedAt: NOW, error: '' })
+  expect(published.light?.counts).toEqual({ running: 1, inProgress: 68, blocked: 31 })
+})
+
+test('the next tick past the share window reads again: one read a minute in all', async ($, on) => {
+  const seen = engine(on, SERVER, '', shared({ readAt: NOW - SHARE_MS, claimedAt: NOW - SHARE_MS }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(lightRead(seen.fetched).sort()).toEqual(LIGHT_PATHS)
+})
+
+test('a session reading now is waited on: its last read is shown, nothing is fetched', async ($, on) => {
+  const seen = engine(on, SERVER, '', shared({ readAt: NOW - 120_000, claimedAt: NOW - 5_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(seen.fetched).toEqual([])
+  expect(seen.status.at(-1)).toBe(statusText(withLight(null, SHARED_LIGHT, NOW - 120_000), ''))
+})
+
+test('two sessions claiming at once: the one that loses fetches nothing and shows what was there', async ($, on) => {
+  const stale = { readAt: NOW - 120_000, claimedAt: NOW - CLAIM_MS }
+  const seen = engine(on, SERVER, '', shared(stale), true)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(seen.stored.map(w => w.ifVersion)).toEqual([1])
+  expect(seen.fetched).toEqual([])
+  expect(seen.status.at(-1)).toBe(statusText(withLight(null, SHARED_LIGHT, NOW - 120_000), ''))
+})
+
+test('a claim abandoned past its window is taken over', async ($, on) => {
+  const seen = engine(on, SERVER, '', shared({ readAt: NOW - 120_000, claimedAt: NOW - CLAIM_MS }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(lightRead(seen.fetched).sort()).toEqual(LIGHT_PATHS)
+})
+
+test('a shared failure says the server is out of reach, and toasts once across the outage', async ($, on) => {
+  const error = 'Loregarden server at http://127.0.0.1:8000 did not answer'
+  const seen = engine(on, () => down, '', shared({ error, light: null }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  expect(seen.fetched).toEqual([])
+  expect(seen.status.at(-1)).toBe('🥀 Loregarden unreachable')
+
+  // A minute on the shared failure is stale: this session reads, fails too, and does not toast again.
+  await seen.clock.advance(60_000)
+  expect(lightRead(seen.fetched).sort()).toEqual(LIGHT_PATHS)
+  expect(seen.status.at(-1)).toBe('🥀 Loregarden unreachable')
+  expect(seen.toasts).toHaveLength(1)
+})
+
+test('the panel in use reads for itself, heavy sources included, whatever is shared', async ($, on) => {
+  const seen = engine(on, SERVER, '', shared({}))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run(GARDEN)
+
+  expect(seen.fetched).toContain('/api/docker/capacity')
+  expect(seen.fetched).toContain('/api/inbox/approvals')
+})
+
+test('shareStep shows a fresh read, waits on a live claim, and claims otherwise', () => {
+  const at = (readAgo: number, claimAgo: number): SharedRead => ({
+    readAt: NOW - readAgo,
+    claimedAt: NOW - claimAgo,
+    error: '',
+    light: SHARED_LIGHT,
+  })
+  expect(shareStep(undefined, NOW)).toBe('claim')
+  expect(shareStep(at(SHARE_MS - 1, SHARE_MS - 1), NOW)).toBe('show')
+  expect(shareStep(at(SHARE_MS, 1_000), NOW)).toBe('wait')
+  expect(shareStep(at(SHARE_MS, CLAIM_MS), NOW)).toBe('claim')
 })

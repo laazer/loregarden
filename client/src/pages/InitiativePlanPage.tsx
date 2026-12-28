@@ -1,13 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import type { KeyboardEvent } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { ApiError } from "../api/http";
-import type { AutopilotChange, InitiativePlan, MilestoneSchedule, ScheduleTargetInput } from "../api/initiativeApi";
+import type { InitiativePlan, MilestoneSchedule, ScheduleTargetInput } from "../api/initiativeApi";
+import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSwitch";
+import { AskBaxterToFinish } from "../components/initiatives/keepGoing/AskBaxterToFinish";
 import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAutopilot";
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
+import { InitiativeFriction } from "../components/initiatives/plan/InitiativeFriction";
 import { InitiativeGantt } from "../components/initiatives/plan/InitiativeGantt";
+import { InitiativeOutcome } from "../components/initiatives/plan/InitiativeOutcome";
 import { ProposalReview } from "../components/initiatives/plan/ProposalReview";
 import { RedraftConfirmModal } from "../components/initiatives/plan/RedraftConfirmModal";
 import { ScheduleSummary } from "../components/initiatives/plan/ScheduleSummary";
@@ -18,9 +23,11 @@ import { PageTopbar } from "../components/TopbarPageSlot";
 import { TicketRouteResolver } from "../components/TicketRouteResolver";
 import { Button } from "../components/ui/Button";
 import { StaleReadNotice } from "../components/ui/StaleReadNotice";
+import { useInitiativeBaxterSession } from "../hooks/useInitiativeBaxterSession";
 import { planQueryKey, useInitiativePlanner } from "../hooks/useInitiativePlanner";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { initiativeDrivePath } from "../lib/appNavigation";
 import { boardQueryKey } from "../lib/initiativeBoard";
 import { navigateToPage, ticketUuidForRef } from "../lib/useAppNavigation";
 import { scheduleToReplace } from "../lib/scheduleFormat";
@@ -29,7 +36,7 @@ import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import "../components/initiatives/plan/InitiativePlan.css";
 
-type PlanTab = "schedule" | "gantt" | "board";
+type PlanTab = "schedule" | "gantt" | "board" | "friction" | "outcome";
 
 /** Past roughly three lines the brief is clamped, with a toggle to read it all. */
 const BRIEF_PREVIEW_CHARS = 240;
@@ -41,9 +48,11 @@ const TAB_LABEL: Record<PlanTab, string> = {
   schedule: "Schedule",
   gantt: "Gantt",
   board: "Board",
+  friction: "Friction",
+  outcome: "Outcome",
 };
 
-const TABS: PlanTab[] = ["schedule", "gantt", "board"];
+const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction", "outcome"];
 
 /**
  * `/initiatives/:initiativeId`, addressed by the initiative's shareable id
@@ -80,10 +89,37 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
   const qc = useQueryClient();
   const narrow = useMediaQuery(NARROW);
   const [tab, setTab] = useState<PlanTab>("schedule");
+  // Arrow keys move between the plan's views as a tablist's do, wrapping both
+  // ways, so the tabs answer the arrows and not only Tab and click. Same
+  // ArrowRight/ArrowLeft shape as the dock's tablist (CopilotDock's
+  // `DockTabs`), moving selection and focus together.
+  //
+  // Deliberately WITHOUT that tablist's roving `tabIndex`: every tab here is
+  // its own tab stop, which `InitiativePlanPageFriction.test.tsx` asserts
+  // ("reached by Tab ... like its three siblings") and the bounded-scroll
+  // census in `scrollRegionsAreReachable.test.ts` depends on. Arrow keys are
+  // added beside Tab, never in place of it.
+  //
+  // The step is taken from the tab the key was pressed ON, not from the
+  // selected one: focus can sit on an unselected tab, and reading the
+  // selection there would move the operator somewhere they were not.
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const from = (event.target as HTMLElement).closest('[role="tab"]')?.id.replace("plan-tab-", "");
+    const index = TABS.indexOf(from as PlanTab);
+    const step = event.key === "ArrowRight" ? 1 : TABS.length - 1;
+    const next = TABS[((index === -1 ? TABS.indexOf(tab) : index) + step) % TABS.length];
+    setTab(next);
+    document.getElementById(`plan-tab-${next}`)?.focus();
+  };
   const [showBrief, setShowBrief] = useState(false);
   const [confirmingDraft, setConfirmingDraft] = useState(false);
   // Same query key the omnibar binds, so the Draft button costs no request.
   const planner = useInitiativePlanner(initiativeId);
+  // The thread the Baxter tab shows, so a message sent from here is waiting there.
+  const baxter = useInitiativeBaxterSession(initiativeId);
+  const navigate = useNavigate();
 
   // The omnibar is this page's agent panel: open it on arrival, on the right
   // where the panel was. The edge is the screen's, not the operator's saved
@@ -153,12 +189,6 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
     onError: () => void qc.invalidateQueries({ queryKey: planQueryKey(initiativeId) }),
   });
 
-  const autopilot = useMutation({
-    meta: { errorTitle: "Change the autopilot" },
-    mutationFn: (change: AutopilotChange) => api.setAutopilot(initiativeId, change),
-    onSuccess: applyPlan,
-  });
-
   const needsPerson = useMutation({
     meta: { errorTitle: "Mark work for a person" },
     mutationFn: ({ ids, value }: { ids: string[]; value: boolean }) =>
@@ -172,7 +202,7 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
     onSettled: () => void qc.invalidateQueries({ queryKey: planQueryKey(initiativeId) }),
   });
 
-  const busy = edit.isPending || resolve.isPending || autopilot.isPending || needsPerson.isPending || untrack.isPending;
+  const busy = edit.isPending || resolve.isPending || needsPerson.isPending || untrack.isPending;
   const data = plan.data;
 
   const draftSchedule = () => {
@@ -216,7 +246,9 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             {data ? data.title : "Initiative"}
           </span>
         }
-      />
+      >
+        <InitiativeViewSwitch initiativeId={initiativeId} current="plan" />
+      </PageTopbar>
 
       {/* A deleted initiative is not a transient poll failure, so this branch is
           evaluated BEFORE any data check and renders over rows the cache still
@@ -303,8 +335,9 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             <InitiativeAutopilot
               plan={data}
               busy={busy}
-              onAutopilot={(change) => autopilot.mutate(change)}
-              onAutopilotTiming={(change) => autopilot.mutateAsync(change)}
+              action={
+                <AskBaxterToFinish chat={baxter} onSent={() => navigate(initiativeDrivePath(initiativeId))} />
+              }
               onNeedsPerson={(ids, value) => needsPerson.mutate({ ids, value })}
             />
 
@@ -316,7 +349,12 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             />
 
             <div className="tab-bar">
-              <div className="tab-bar-scroll" role="tablist" aria-label="Plan views">
+              <div
+                className="tab-bar-scroll"
+                role="tablist"
+                aria-label="Plan views"
+                onKeyDown={onTabKeyDown}
+              >
                 {TABS.map((key) => (
                   <Button
                     key={key}
@@ -374,6 +412,10 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
                 </div>
               ) : tab === "gantt" ? (
                 <InitiativeGantt plan={data} />
+              ) : tab === "friction" ? (
+                <InitiativeFriction initiativeId={data.id} friction={data.friction} />
+              ) : tab === "outcome" ? (
+                <InitiativeOutcome outcome={data.outcome} />
               ) : (
                 <InitiativeBoard
                   initiativeId={data.id}

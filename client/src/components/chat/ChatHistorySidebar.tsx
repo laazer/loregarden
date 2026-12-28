@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import { baxterChatSessionsKey } from "../../hooks/useBaxterChatSession";
 import { useDialogDismiss } from "../../hooks/useDialogDismiss";
+import { ChatArchiveCapNote } from "./ChatArchiveCapNote";
 import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -190,6 +191,8 @@ export function ChatHistorySidebar({
               )}
             </div>
           ))}
+
+          <ChatArchiveCapNote count={entries.length} className="baxter-history-note" />
 
           <Button
             variant="plain"

@@ -6,15 +6,18 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.executors import permission_bridge
-from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner, _LoopState
+from loregarden.agents.executors.bridge_state import LoopState
+from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
     RunMessage,
     RunStatus,
     Ticket,
+    Workspace,
 )
-from loregarden.services.run_steering import (
+from loregarden.services import cli_settings
+from loregarden.services.runs.run_steering import (
     MAX_MESSAGE_CHARS,
     POLL_INTERVAL_SECONDS,
     pending_messages,
@@ -37,7 +40,14 @@ class _FakeClock:
         self.now += seconds
 
 
-def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStatus.RUNNING):
+def _run(
+    session: Session,
+    ticket: Ticket,
+    *,
+    agent_id="planner",
+    status=RunStatus.RUNNING,
+    adapter="claude",
+):
     run = AgentRun(
         run_code="run_steer",
         ticket_id=ticket.id,
@@ -45,6 +55,7 @@ def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStat
         agent_id=agent_id,
         stage_key="plan",
         status=status,
+        runtime_exit_action_snapshot_json=json.dumps({"adapter": adapter}) if adapter else "",
     )
     session.add(run)
     session.commit()
@@ -52,8 +63,13 @@ def _run(session: Session, ticket: Ticket, *, agent_id="planner", status=RunStat
     return run
 
 
-def test_a_running_claude_agent_accepts_a_message(db_session: Session):
+def test_a_running_claude_agent_accepts_a_message(db_session: Session, monkeypatch):
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
     ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "claude"
+    db_session.add(workspace)
+    db_session.commit()
     run = _run(db_session, ticket)
 
     assert steer_refusal(run) == ""
@@ -71,18 +87,48 @@ def test_a_finished_run_cannot_be_steered(db_session: Session):
         queue_message(db_session, run, "too late")
 
 
-def test_a_cursor_agent_is_refused_with_the_reason(db_session: Session):
-    """cursor-agent exposes stream-json output but no --input-format, so there
-    is no channel to write into a run it is executing. Saying so beats
-    accepting a message that would never arrive."""
+def test_a_cursor_selected_run_is_refused_with_the_reason(db_session: Session, monkeypatch):
+    """R7.2 — steerability follows the selected harness, not get_agent().adapter."""
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
     ticket = db_session.exec(select(Ticket)).first()
-    run = _run(db_session, ticket, agent_id="backend_implementer")
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "cursor"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner", adapter="cursor")
 
     refusal = steer_refusal(run)
     assert "cursor" in refusal
     assert "cannot receive input" in refusal
     with pytest.raises(ValueError):
         queue_message(db_session, run, "stop touching that file")
+
+
+def test_a_claude_selected_run_stays_steerable(db_session: Session, monkeypatch):
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "claude"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner")
+    assert steer_refusal(run) == ""
+
+
+def test_an_unpinned_inherit_run_is_unsteerable_as_local(db_session: Session, monkeypatch):
+    """R7.2 — an inherit run on a local process default is not in STEERABLE_ADAPTERS.
+    Not a leftover empty string. The shipped default is claude (2843); pin local here."""
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    monkeypatch.setattr(cli_settings.settings, "cli_adapter", "local")
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    workspace.cli_adapter = "default"
+    db_session.add(workspace)
+    db_session.commit()
+    run = _run(db_session, ticket, agent_id="planner", adapter="")
+    refusal = steer_refusal(run)
+    assert "cannot receive input" in refusal
+    assert "local" in refusal
 
 
 def test_an_empty_message_is_rejected(db_session: Session):
@@ -122,7 +168,7 @@ def test_delivery_writes_the_message_into_the_agents_stdin(db_session: Session):
     queue_message(db_session, run, "prefer the existing seam")
 
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="sess-1", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="sess-1", last_persist=0.0)
     PermissionBridgeRunner(db_session)._deliver_steer_messages(
         run_id=run.id, proc=proc, state=state, streamer=None
     )
@@ -143,7 +189,7 @@ def test_a_delivered_message_is_not_sent_twice(db_session: Session):
 
     bridge = PermissionBridgeRunner(db_session)
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     bridge._deliver_steer_messages(run_id=run.id, proc=proc, state=state, streamer=None)
     # Reset the poll clock so the second call is not simply throttled out.
     state.last_steer_poll = 0.0
@@ -168,7 +214,7 @@ def test_delivery_is_throttled(db_session: Session):
     run = _run(db_session, ticket)
     bridge = PermissionBridgeRunner(db_session)
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     clock = _FakeClock(1_000.0)
 
     with mock.patch.object(permission_bridge, "_now", clock):
@@ -209,7 +255,7 @@ def test_a_broken_stdin_does_not_kill_the_run(db_session: Session):
             def flush():
                 pass
 
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     PermissionBridgeRunner(db_session)._deliver_steer_messages(
         run_id=run.id, proc=_ExplodingProc(), state=state, streamer=None
     )
@@ -222,7 +268,7 @@ def test_a_broken_stdin_does_not_kill_the_run(db_session: Session):
 
 def test_the_api_reports_why_a_run_cannot_be_steered(client, db_session: Session):
     ticket = db_session.exec(select(Ticket)).first()
-    run = _run(db_session, ticket, agent_id="backend_implementer")
+    run = _run(db_session, ticket, agent_id="backend_implementer", adapter="cursor")
 
     listing = client.get(f"/api/runs/{run.id}/messages")
     assert listing.status_code == 200
@@ -327,7 +373,7 @@ def test_a_run_with_no_transport_keeps_the_answer_it_has_today(db_session: Sessi
 
 def test_the_steerable_adapters_set_is_unchanged(db_session: Session):
     """AC34's scope line: the refusal string only, no delivery mechanism."""
-    from loregarden.services.run_steering import STEERABLE_ADAPTERS
+    from loregarden.services.runs.run_steering import STEERABLE_ADAPTERS
 
     assert STEERABLE_ADAPTERS == frozenset({"claude"})
 

@@ -30,6 +30,7 @@ import { ReferenceSourceCapabilities } from "./ReferenceSourceCapabilities";
 import { ReferenceSourceInitiatives } from "./ReferenceSourceInitiatives";
 import { KeepOrDrop } from "./ReferenceKeepDrop";
 import { ReferenceLinkButton } from "./ReferenceLinkModal";
+import { ReferenceSourceDelete } from "./ReferenceSourceDelete";
 import { ReferenceSourceUpstream } from "./ReferenceSourceUpstream";
 import { TicketLink } from "../TicketLink";
 
@@ -534,6 +535,12 @@ export function ReferenceSourceDetail({
         <h2 id="rl-detail-heading" ref={heading} tabIndex={-1}>
           {detail ? detail.source.name : "Source"}
         </h2>
+        {/* The same menu the row carries, at the right of the head — not beside
+            "← Back to sources", which is the panel's most-used control. Absent
+            until the source has loaded: a source that is already gone has
+            nothing to delete. `LibraryDetail.source` is a `LibraryRow`, so both
+            surfaces read one answer about what the delete destroys. */}
+        {detail ? <ReferenceSourceDelete source={detail.source} /> : null}
         {detail ? (
           <>
             <p className="rl-detail-meta">

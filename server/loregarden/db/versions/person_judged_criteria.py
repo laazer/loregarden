@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from loregarden.db.migration_utils import add_columns_if_missing, table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection, text
 
@@ -29,13 +29,13 @@ logger = logging.getLogger(__name__)
 MIGRATION_ID = "20261125_person_judged_criteria"
 
 #: Each refreshed role's seed file and the words that mark the change in it.
-ROLES: dict[str, tuple[str, str]] = {
-    "ac_gatekeeper": (
+ROLES: dict[str, RoleRefresh] = {
+    "ac_gatekeeper": RoleRefresh(
         "agents/acceptance_criteria_gatekeeper.md",
         "## What may reach the person at the gate",
     ),
-    "verifier": ("agents/misc_agents/verifier_v1.md", "- **A person's judgment:**"),
-    "spec": ("agents/2_spec/spec_v1.md", "**A person is not a test rig.**"),
+    "verifier": RoleRefresh("agents/misc_agents/verifier_v1.md", "- **A person's judgment:**"),
+    "spec": RoleRefresh("agents/2_spec/spec_v1.md", "**A person is not a test rig.**"),
 }
 
 SKILL_SLUG = "human-verification-brief"
@@ -88,10 +88,8 @@ def m_person_judged_criteria(conn: Connection) -> None:
                 ),
             },
         )
-    for slug, (role_file, marker) in ROLES.items():
-        refresh_role_from_seed(
-            conn, migration_id=MIGRATION_ID, slug=slug, role_file=role_file, marker=marker
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())
     _append_skill_section(conn)
 
 

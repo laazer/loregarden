@@ -1,8 +1,26 @@
-import type { StageStatus, WorkflowStageView } from "../../api/client";
-import { stageStatusMeta } from "../stageDisplay";
+/**
+ * The Hive world, built from the live runs holding a lane.
+ *
+ * `lg-hive-workplace-900`, R5. This used to take one ticket's own stage views
+ * and fold them to one entry per agent, which answered a per-ticket question;
+ * the Floor is machine-wide and asks who is working right now, so the input is
+ * `HiveRunBody[]` — one body per run, keyed on the run id. There is one entry
+ * point and no adapter kept for the old shape: every caller moved in the same
+ * change.
+ *
+ * Crews are not expanded. A station staffed by a cast multiplied bodies per
+ * agent, which breaks "one character per live run" on any skin that has one.
+ *
+ * Desks come from `deskAllocation`, so a body keeps its desk while its run is
+ * in the feed and status never moves anybody. Surplus bodies stand at the
+ * layout's waiting position and are counted, never dropped.
+ */
+
+import { allocateDesks } from "./deskAllocation";
+import type { HiveCharacterId } from "./cast";
 import { getHiveLayout, type HiveLayout } from "./layouts";
-import { crewForStation, type HiveCharacterId } from "./cast";
 import { mapAgentToRole, type HiveCastVariant } from "./roleMap";
+import type { HiveRunBody, HiveRunStatus } from "./runBodies";
 import {
   HIVE_SKINS,
   HIVE_STATION_IDS,
@@ -14,27 +32,12 @@ import {
   skinLabel,
 } from "./skins";
 
-const STATUS_RANK: Record<StageStatus, number> = {
-  running: 5,
-  blocked: 4,
-  awaiting: 3,
-  done: 2,
-  pending: 1,
-  wont_do: 0,
-};
-
 /** Default world positions in tile units (16px tiles). Map is 40×28 tiles. */
 export const HIVE_MAP = {
   tileSize: 16,
   width: 40,
   height: 28,
 } as const;
-
-export const STATION_POSITIONS = getHiveLayout("officeplace").stationPositions;
-
-export const WAITING_POSITION = getHiveLayout("officeplace").waitingPosition;
-
-export const DESK_ROW = getHiveLayout("officeplace").deskRow;
 
 export type HiveAgentMotion =
   | "idle"
@@ -44,20 +47,37 @@ export type HiveAgentMotion =
   | "success"
   | "ghost";
 
+/** What a body's status is called where there is room for a word. */
+const STATUS_LABEL: Record<HiveRunStatus, string> = {
+  running: "Running",
+  awaiting: "Awaiting",
+  blocked: "Blocked",
+  finished: "Finished",
+  pending: "Idle",
+  wont_do: "Not done",
+  unknown: "Unknown",
+};
+
+/** The dot beside a body's name. Tokens only; a literal would not reach a theme. */
+const STATUS_COLOR: Record<HiveRunStatus, string> = {
+  running: "var(--ac)",
+  awaiting: "var(--amb)",
+  blocked: "var(--red)",
+  finished: "var(--grn)",
+  pending: "var(--txm)",
+  wont_do: "var(--amb)",
+  unknown: "var(--txm)",
+};
+
 export interface HiveAgentState {
-  /** Unique per body. A crewed agent contributes several bodies. */
+  /** The run id. One run is one body, so this is the body's identity. */
   id: string;
-  /** The orchestrator agent this body belongs to; shared across its crew. */
-  agentId: string;
-  /**
-   * Lead body of the crew. Only the lead shows a status card and drives
-   * artifact flights, so a crewed agent still reads as one agent.
-   */
-  lead: boolean;
-  /** Named sprite, when the skin staffs stations with a cast. */
+  /** The agent on the run, or null when the feed named neither a name nor an id. */
+  agentId: string | null;
+  /** Named sprite, when the skin staffs a station with a cast. */
   character: HiveCharacterId | null;
   name: string;
-  status: StageStatus;
+  status: HiveRunStatus;
   statusLabel: string;
   stage: string;
   skill: string;
@@ -66,10 +86,13 @@ export interface HiveAgentState {
   motion: HiveAgentMotion;
   target: { x: number; y: number };
   desk: { x: number; y: number };
+  /** False for a surplus body standing at the waiting position (R8). */
+  hasDesk: boolean;
   color: string;
   showTool: boolean;
   active: boolean;
-  pulsing: boolean;
+  /** The run this body is, so the view can label it without a second lookup. */
+  body: HiveRunBody;
 }
 
 export interface HiveStationState {
@@ -118,34 +141,41 @@ export interface HiveWorldModel {
     character: HiveCharacterId;
   } | null;
   idle: boolean;
+  /** Run id → desk index, to hand back as `previousDesks` on the next build. */
+  deskIndices: Record<string, number>;
+  /** How many bodies the desk row could not seat. Never negative. */
+  withoutDesk: number;
 }
 
 export interface BuildHiveWorldOptions {
   skin: HiveSkinId | string;
   hasErrorArtifact?: boolean;
-  /** Previous agent status snapshot for flight detection: agentId → status */
-  previousStatuses?: Record<string, StageStatus>;
+  /** Previous status snapshot for flight detection: run id → status. */
+  previousStatuses?: Record<string, HiveRunStatus>;
+  /** The desks bodies held last build: run id → desk index. */
+  previousDesks?: Record<string, number>;
 }
 
-function isHumanAgent(agentId: string): boolean {
-  const normalized = agentId.toLowerCase();
-  return !normalized || normalized === "—" || normalized.includes("human");
+function formatAgentName(agentId: string | null): string {
+  if (agentId === null) return "Unknown agent";
+  return agentId.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-function formatAgentName(agentId: string): string {
-  return agentId
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function motionForStatus(status: StageStatus): HiveAgentMotion {
-  switch (status) {
+/**
+ * What the body is doing, as a pose.
+ *
+ * Liveness decides before status does: a run whose lease stopped renewing is
+ * standing still, not working, or a stalled feed reads as twelve busy agents.
+ */
+function motionForBody(body: HiveRunBody): HiveAgentMotion {
+  if (body.liveness !== "live") return "idle";
+  switch (body.status) {
     case "running":
       return "working";
     case "awaiting":
     case "blocked":
       return "waiting";
-    case "done":
+    case "finished":
       return "success";
     case "wont_do":
       return "ghost";
@@ -154,107 +184,60 @@ function motionForStatus(status: StageStatus): HiveAgentMotion {
   }
 }
 
-function targetForAgent(
-  status: StageStatus,
-  station: HiveStationId,
-  desk: { x: number; y: number },
-  layout: HiveLayout,
-): { x: number; y: number } {
-  if (status === "running") {
-    return { ...layout.stationPositions[station] };
-  }
-  if (status === "awaiting" || status === "blocked") {
-    return { ...layout.waitingPosition };
-  }
-  if (status === "done") {
-    return { ...layout.stationPositions.planner_hq };
-  }
-  return { ...desk };
-}
-
 export function buildHiveWorld(
-  stages: WorkflowStageView[],
+  bodies: readonly HiveRunBody[],
   options: BuildHiveWorldOptions,
 ): HiveWorldModel {
   const skin = resolveHiveSkinId(options.skin);
-  const { hasErrorArtifact = false, previousStatuses = {} } = options;
+  const { hasErrorArtifact = false, previousStatuses = {}, previousDesks = {} } = options;
   const layout = getHiveLayout(skin);
-  const agentMap = new Map<
-    string,
-    { agentId: string; status: StageStatus; stage: string; skill: string }
-  >();
 
-  for (const stage of stages) {
-    const agentId = stage.agent_id?.trim();
-    if (!agentId || isHumanAgent(agentId) || stage.stage_type === "gate") continue;
-
-    const existing = agentMap.get(agentId);
-    if (!existing || STATUS_RANK[stage.status] > STATUS_RANK[existing.status]) {
-      agentMap.set(agentId, {
-        agentId,
-        status: stage.status,
-        stage: stage.name,
-        skill: stage.skill_name,
-      });
-    }
-  }
-
-  const entries = [...agentMap.values()];
+  const allocation = allocateDesks(
+    previousDesks,
+    bodies.map((body) => body.id),
+    layout.deskRow.length,
+  );
   const occupation = new Map<HiveStationId, string[]>();
 
-  // Desks are a finite row shared by every body on the floor. A crewed agent
-  // claims one per member, so walk a single cursor and stop when the row runs
-  // out rather than letting later bodies collapse onto desk zero.
-  const agents: HiveAgentState[] = [];
-  let deskCursor = 0;
-
-  for (const entry of entries) {
-    const role = mapAgentToRole(entry.agentId);
-    const meta = stageStatusMeta(entry.status);
+  const agents: HiveAgentState[] = bodies.map((body): HiveAgentState => {
+    const role = mapAgentToRole(body.agentId ?? "");
     const active =
-      entry.status === "running" ||
-      entry.status === "blocked" ||
-      entry.status === "awaiting";
-    const motion = motionForStatus(entry.status);
+      body.status === "running" || body.status === "blocked" || body.status === "awaiting";
 
-    if (entry.status === "running") {
+    if (body.status === "running") {
       const list = occupation.get(role.station) ?? [];
-      list.push(entry.agentId);
+      list.push(body.id);
       occupation.set(role.station, list);
     }
 
-    const crew = crewForStation(skin, role.station);
-    const members: (HiveCharacterId | null)[] = crew ?? [null];
+    const deskIndex = allocation.indices[body.id];
+    const seat = deskIndex === undefined ? layout.waitingPosition : layout.deskRow[deskIndex]!;
+    const stage = body.stageKey ?? "";
 
-    for (const [memberIndex, character] of members.entries()) {
-      const desk = layout.deskRow[deskCursor];
-      if (!desk) break;
-      deskCursor += 1;
-
-      agents.push({
-        id: character ? `${entry.agentId}#${character}` : entry.agentId,
-        agentId: entry.agentId,
-        lead: memberIndex === 0,
-        character,
-        name: formatAgentName(entry.agentId),
-        status: entry.status,
-        statusLabel: meta.label,
-        stage: entry.stage,
-        skill: entry.skill,
-        station: role.station,
-        cast: role.cast,
-        motion,
-        target: targetForAgent(entry.status, role.station, desk, layout),
-        desk: { ...desk },
-        color: meta.dot,
-        showTool: active && Boolean(entry.skill),
-        active,
-        pulsing: entry.status === "running",
-      });
-    }
-
-    if (deskCursor >= layout.deskRow.length) break;
-  }
+    return {
+      id: body.id,
+      agentId: body.agentId,
+      // No crew: one run is one body, so nobody brings colleagues.
+      character: null,
+      name: formatAgentName(body.agentId),
+      status: body.status,
+      statusLabel: STATUS_LABEL[body.status],
+      stage,
+      skill: stage,
+      station: role.station,
+      cast: role.cast,
+      motion: motionForBody(body),
+      // The desk, always: blocked and awaiting are marked in place rather than
+      // walked to the waiting prop (R6-d).
+      target: { ...seat },
+      desk: { ...seat },
+      hasDesk: deskIndex !== undefined,
+      color: STATUS_COLOR[body.status],
+      showTool: active && Boolean(stage),
+      active,
+      body,
+    };
+  });
 
   const stations: HiveStationState[] = HIVE_STATION_IDS.map((id) => {
     const pos = layout.stationPositions[id];
@@ -269,41 +252,37 @@ export function buildHiveWorld(
     };
   });
 
+  // Keyed on the run id: two runs of the same agent are two bodies and two
+  // independent transitions.
   const flights: HiveArtifactFlight[] = [];
-  // Keyed on agentId, and only for the lead: previousStatuses is a per-agent
-  // snapshot, so iterating every body would fire one duplicate flight per
-  // crew member on the same status change.
   for (const agent of agents) {
-    if (!agent.lead) continue;
-    const prev = previousStatuses[agent.agentId];
+    const prev = previousStatuses[agent.id];
     if (!prev || prev === agent.status) continue;
 
     if (prev === "pending" && agent.status === "running") {
       flights.push({
-        id: `${agent.agentId}-ctx-${agent.status}`,
+        id: `${agent.id}-ctx-${agent.status}`,
         kind: "context",
         label: skinLabel(skin, "context"),
         from: { ...layout.stationPositions.planner_hq },
         to: { ...layout.stationPositions[agent.station] },
-        triggerKey: `${agent.agentId}:pending->running`,
+        triggerKey: `${agent.id}:pending->running`,
       });
     }
 
-    if (prev === "running" && (agent.status === "done" || agent.status === "blocked")) {
+    if (prev === "running" && (agent.status === "finished" || agent.status === "blocked")) {
       flights.push({
-        id: `${agent.agentId}-diff-${agent.status}`,
+        id: `${agent.id}-diff-${agent.status}`,
         kind: "diff",
         label: skinLabel(skin, "diff"),
         from: { ...layout.stationPositions[agent.station] },
         to: { ...layout.stationPositions.planner_hq },
-        triggerKey: `${agent.agentId}:running->${agent.status}`,
+        triggerKey: `${agent.id}:running->${agent.status}`,
       });
     }
   }
 
-  const hasWaiting = agents.some(
-    (a) => a.status === "awaiting" || a.status === "blocked",
-  );
+  const hasWaiting = agents.some((a) => a.status === "awaiting" || a.status === "blocked");
   const hasBlocked = agents.some((a) => a.status === "blocked");
   const events: HiveWorldEvent[] = [];
 
@@ -326,8 +305,6 @@ export function buildHiveWorld(
     });
   }
 
-  const orchestratorActive = agents.some((a) => a.active);
-
   return {
     skin,
     floorTitle: HIVE_SKINS[skin].floorTitle,
@@ -336,7 +313,7 @@ export function buildHiveWorld(
     stations,
     flights,
     events,
-    orchestratorActive,
+    orchestratorActive: agents.some((a) => a.active),
     orchestratorLabel: skinLabel(skin, "planner_hq"),
     waitingProp: {
       x: layout.waitingPosition.x,
@@ -346,19 +323,23 @@ export function buildHiveWorld(
     },
     receptionist: layout.receptionist ? { ...layout.receptionist } : null,
     idle: agents.length === 0,
+    deskIndices: allocation.indices,
+    withoutDesk: allocation.withoutDesk.length,
   };
 }
 
-/** Snapshot helper for transition detection across polls. */
 /**
- * Snapshot for the next frame's flight detection. Keyed by agentId, not by the
- * per-body id: buildHiveWorld looks transitions up per agent, so keying by body
- * would make every lookup miss and silently stop all flights on crewed skins.
+ * Snapshot for the next build's flight detection, keyed by the run id.
+ *
+ * One run is one body, so the body id and the transition key are the same
+ * thing; keying by agent would collapse two runs of one agent into one.
  */
-export function agentStatusSnapshot(agents: HiveAgentState[]): Record<string, StageStatus> {
-  const out: Record<string, StageStatus> = {};
+export function agentStatusSnapshot(
+  agents: readonly HiveAgentState[],
+): Record<string, HiveRunStatus> {
+  const out: Record<string, HiveRunStatus> = {};
   for (const agent of agents) {
-    out[agent.agentId] = agent.status;
+    out[agent.id] = agent.status;
   }
   return out;
 }

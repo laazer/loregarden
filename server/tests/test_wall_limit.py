@@ -78,10 +78,23 @@ def test_a_run_past_the_limit_is_stopped_and_names_its_slowest_files(tmp_path: P
     assert "still running" in result.stderr
     # The whole group goes, not only the direct child: xdist workers are grandchildren.
     pid = int(child_pid.read_text(encoding="utf-8"))
-    time.sleep(0.2)
-    assert (
-        subprocess.run(["kill", "-0", str(pid)], capture_output=True, check=False).returncode != 0
-    )
+    assert _gone_within(pid, seconds=30), f"grandchild {pid} outlived the stop"
+
+
+def _gone_within(pid: int, *, seconds: float) -> bool:
+    """Whether `pid` stops answering signal 0 before `seconds` pass.
+
+    A polled wait, not a fixed head start: a signalled grandchild answers until
+    launchd or init reaps it, which a loaded host can put off well past any
+    fixed pause. A pass returns at the first look that finds it gone.
+    """
+    give_up = time.monotonic() + seconds
+    while time.monotonic() < give_up:
+        probe = subprocess.run(["kill", "-0", str(pid)], capture_output=True, check=False)
+        if probe.returncode != 0:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def test_time_already_spent_counts_against_the_limit():

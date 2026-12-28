@@ -226,6 +226,39 @@ def test_a_licence_file_that_escapes_the_tree_is_refused(tmp_path):
     assert verdict.refused == ("LICENSE (resolves outside the tree)",)
 
 
+@pytest.mark.parametrize(
+    "files, kind, claim",
+    [
+        (
+            {"Cargo.toml": '[package]\nlicense = "GPL-3.0-only"\n'},
+            LicenceKind.LIMITED,
+            "GPL-3.0-only",
+        ),
+        ({"pyproject.toml": '[project]\nlicense = "MIT"\n'}, LicenceKind.OPEN, "MIT"),
+        # Unparseable: no claim, so the next manifest is read.
+        (
+            {"package.json": "{", "pyproject.toml": '[project]\nlicense = "MIT"\n'},
+            LicenceKind.OPEN,
+            "MIT",
+        ),
+    ],
+    ids=["cargo", "pyproject", "unparseable-falls-through"],
+)
+def test_each_manifest_is_read_in_its_own_format(tmp_path, files, kind, claim):
+    verdict = classify_tree(write_tree(tmp_path, files))
+    assert (verdict.kind, verdict.basis, verdict.name) == (kind, LicenceBasis.MANIFEST, claim)
+
+
+def test_a_manifest_that_escapes_the_tree_makes_no_claim(tmp_path):
+    outside = tmp_path / "package.json"
+    outside.write_text('{"license": "MIT"}')
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    os.symlink(outside, tree / "package.json")
+    verdict = classify_tree(tree)
+    assert (verdict.kind, verdict.basis) == (LicenceKind.NONE, None)
+
+
 def test_a_hand_recorded_licence_is_the_weakest_basis():
     verdict = recorded_verdict("GPL-3.0-only")
     assert (verdict.basis, verdict.use) == (LicenceBasis.RECORDED_BY_HAND, LicenceUse.PATTERNS_ONLY)

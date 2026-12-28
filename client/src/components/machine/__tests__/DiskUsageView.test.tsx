@@ -231,8 +231,9 @@ describe("DiskUsageView", () => {
     const map = await screen.findByRole("group", {
       name: /Disk use inside All scanned folders/,
     });
+    // The frame renders before it is measured, and tiles only after; wait for them.
     expect(
-      within(map).getByRole("button", {
+      await within(map).findByRole("button", {
         name: /^\.worktrees, Folder, [\d.]+ GB\. Open$/,
       }),
     ).toBeTruthy();

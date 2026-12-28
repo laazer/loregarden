@@ -227,3 +227,191 @@ describe("S7.5 — a clipboard refusal does not take the source toast with it", 
     expect(messages.map((node) => node.textContent)).toContain(CHAT_DELETE_REFUSAL_MESSAGE);
   });
 });
+
+/**
+ * lg-work-model-2935 AC8 — the seam that keeps AC7's notice honest.
+ *
+ * The board's refusal toast renders a truncation notice FIRST — "<shown> of
+ * <refused> shown — Copy message for all." — and then at most ONE refusal line
+ * (AC7, amended round 2 on a measured 258px toast). `ToastItem` copies
+ * `toast.message`, so that notice would be a false statement: Copy would hand
+ * back the one line already on screen. `copyMessage` is the additive, optional
+ * field that carries the uncapped list, and `ToastHost` prefers it as the copy
+ * value.
+ *
+ * Two things stay exactly as they are, and both are asserted here because an
+ * additive field is the kind of change that quietly moves them:
+ *
+ *  - the GATE on the copy control is `toast.message`, so a message-less toast
+ *    still renders no control (UX8) even if something handed it a
+ *    `copyMessage`;
+ *  - the store's dedupe key is tone + title + message, with `copyMessage` out
+ *    of it, so a repeated refusal still refreshes its twin in place rather than
+ *    stacking.
+ *
+ * `copyMessage` is typed locally rather than read off `Toast`, so this suite
+ * compiles before the field lands; the assertions are the contract.
+ */
+
+type WithCopyMessage = { copyMessage?: string };
+
+/** The capped-vs-full pair the board produces, at the shape AC7 specifies. */
+const CAPPED_TITLE = "5 of 6 not started";
+const FULL_LINES = [
+  "lg-board-a: It has no success criteria, so nothing says when it is done. — Add criteria",
+  "lg-board-b: It has no success criteria, so nothing says when it is done. — Add criteria",
+  "lg-board-c: It is still conceptual: the approach has not been tried. — Resolve conceptual",
+  "lg-board-d: not ready: waiting on lg-board-a",
+  "lg-board-e: It has no success criteria, so nothing says when it is done. — Add criteria",
+];
+const NOTICE = `1 of ${FULL_LINES.length} shown — Copy message for all.`;
+// Notice FIRST, then one refusal line: the clamp can then never be what hides
+// the notice (AC7 round 2).
+const CAPPED_MESSAGE = [NOTICE, FULL_LINES[0]].join("\n");
+const FULL_MESSAGE = FULL_LINES.join("\n");
+
+function raiseCapped(over: Partial<WithCopyMessage> = {}) {
+  act(() => {
+    pushToast({
+      tone: "warning",
+      title: CAPPED_TITLE,
+      message: CAPPED_MESSAGE,
+      copyMessage: FULL_MESSAGE,
+      ...over,
+    } as Parameters<typeof pushToast>[0] & WithCopyMessage);
+  });
+}
+
+const CAPPED_COPY_NAME = `Copy message: ${CAPPED_TITLE}`;
+
+describe("AC8 — copyMessage is what the clipboard gets", () => {
+  it("copies the UNCAPPED list, not the capped message on screen", async () => {
+    // The whole point. MUTANT KILLED: leaving `value={toast.message}` alone
+    // passes every existing assertion in this file and makes AC7's trailer a
+    // lie — this is the only test that can tell the two apart.
+    const user = setupUser();
+    renderHost();
+    raiseCapped();
+
+    await user.click(screen.getByRole("button", { name: CAPPED_COPY_NAME }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = writeText.mock.calls[0][0];
+    expect(copied).toBe(FULL_MESSAGE);
+    expect(copied.split("\n")).toHaveLength(5);
+    expect(copied).not.toContain("shown — Copy message");
+  });
+
+  it("renders the CAPPED message, so the field changes nothing on screen", async () => {
+    // MUTANT KILLED: rendering `copyMessage ?? message` in `.toast__message`
+    // satisfies the clipboard test above and re-opens the silent 4-line clip
+    // AC7 exists to close.
+    renderHost();
+    raiseCapped();
+
+    const message = await screen.findByText(/1 of 5 shown — Copy message for all\./);
+    expect(message.textContent).toBe(CAPPED_MESSAGE);
+    expect(message.textContent).not.toContain("lg-board-e");
+    // MUTANT KILLED: a host that reorders or re-joins the message could move
+    // the notice below the clip, which is the defect round 2 measured.
+    expect(message.textContent!.split("\n")[0]).toBe(NOTICE);
+  });
+
+  it("falls back to message for every toast that carries no copyMessage", async () => {
+    // MUTANT KILLED: `value={toast.copyMessage}` with no fallback hands the
+    // clipboard `undefined` on all 82 of the tree's other push sites.
+    const user = setupUser();
+    renderHost();
+    raiseRefusal();
+
+    await user.click(screen.getByRole("button", { name: COPY_NAME }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toBe(CHAT_DELETE_REFUSAL_MESSAGE);
+  });
+
+  it("renders no copy control for a message-less toast that carries a copyMessage", () => {
+    // MUTANT KILLED: moving the gate to `toast.copyMessage ?? toast.message`
+    // puts a control on a toast with nothing on screen to copy — UX8's
+    // "nothing, not a disabled button" quietly inverted by an additive field.
+    renderHost();
+    act(() => {
+      pushToast({
+        tone: "warning",
+        title: "Nothing on screen",
+        copyMessage: FULL_MESSAGE,
+      } as Parameters<typeof pushToast>[0] & WithCopyMessage);
+    });
+
+    expect(screen.queryByRole("button", { name: /^Copy/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss: Nothing on screen" })).toBeInTheDocument();
+  });
+});
+
+describe("AC8 — the refusal toast's own announcement and controls", () => {
+  it("is role=alert for the warning tone, with Copy and Close as tab stops", async () => {
+    // A refusal nobody is told about is the silent failure this toast exists to
+    // prevent (`ToastHost.tsx:144`: error and warning are alerts, info and
+    // success are statuses).
+    const user = setupUser();
+    renderHost();
+    raiseCapped();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CAPPED_TITLE);
+
+    const copy = screen.getByRole("button", { name: CAPPED_COPY_NAME });
+    const close = screen.getByRole("button", { name: `Dismiss: ${CAPPED_TITLE}` });
+    await user.tab();
+    expect(document.activeElement).toBe(copy);
+    await user.tab();
+    expect(document.activeElement).toBe(close);
+  });
+
+  it("does not move focus when it is raised over whatever the operator is doing", async () => {
+    // AC8: "focus moves only when the operator closes it". A toast that stole
+    // focus would take the keyboard away mid-edit on a 30s board poll.
+    renderHost();
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+
+    raiseCapped();
+
+    await screen.findByRole("alert");
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+});
+
+describe("AC8 — the dedupe key is unchanged", () => {
+  it("refreshes the twin in place when the same refusal is raised again", async () => {
+    // tone + title + message, with `copyMessage` deliberately out of it: a
+    // repeat keeps its id so React keeps the DOM node under the operator's
+    // pointer mid-selection. An additive field added to the key would stack two
+    // identical toasts instead.
+    renderHost();
+    raiseCapped();
+    const first = useToastStore.getState().toasts[0].id;
+
+    raiseCapped();
+
+    const { toasts } = useToastStore.getState();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].id).toBe(first);
+  });
+
+  it("still dedupes two pushes whose copyMessage differs, and keeps the later list", async () => {
+    // Derived from the same refusal set as `message`, so two pushes that dedupe
+    // on message cannot legitimately disagree on `copyMessage`. If one ever
+    // does, the toast on screen must not be left describing one batch while its
+    // clipboard carries another — the refreshed value wins, like every other
+    // field in the refreshed bundle.
+    renderHost();
+    raiseCapped();
+    raiseCapped({ copyMessage: `${FULL_MESSAGE}\nlg-board-f: refused` });
+
+    const { toasts } = useToastStore.getState();
+    expect(toasts).toHaveLength(1);
+    expect((toasts[0] as unknown as WithCopyMessage).copyMessage).toContain("lg-board-f");
+  });
+});

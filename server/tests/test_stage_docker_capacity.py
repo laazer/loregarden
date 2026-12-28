@@ -23,8 +23,8 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     WorkflowStageDef,
 )
-from loregarden.services import docker_leases
-from loregarden.services.stage_docker_capacity import (
+from loregarden.services.capacity import docker_leases
+from loregarden.services.stages.stage_docker_capacity import (
     DockerCapacityUnavailable,
     docker_capacity_for_stage,
     stage_def_for_run,
@@ -117,7 +117,9 @@ def test_a_stage_that_cannot_get_capacity_fails_rather_than_running_anyway(sessi
 
     stage = WorkflowStageDef(key="e2e", name="E2E", docker_footprint=DockerFootprint.STACK)
     with pytest.raises(DockerCapacityUnavailable, match="stack"):
-        with docker_capacity_for_stage(session, run, stage, wait_seconds=0.3):
+        # A zero stall budget gives up after one poll, which still counts as a poll and
+        # still renews: nothing ahead ever ends here, so a longer budget only spends wall time.
+        with docker_capacity_for_stage(session, run, stage, wait_seconds=0):
             pytest.fail("the stage body must not run without capacity")
 
 
@@ -128,7 +130,7 @@ def test_a_refused_stage_does_not_leave_a_waiter_wedging_the_queue(session, run)
     stage = WorkflowStageDef(key="e2e", name="E2E", docker_footprint=DockerFootprint.STACK)
 
     with pytest.raises(DockerCapacityUnavailable):
-        with docker_capacity_for_stage(session, run, stage, wait_seconds=0.3):
+        with docker_capacity_for_stage(session, run, stage, wait_seconds=0):
             pass
 
     session.expire_all()

@@ -132,7 +132,9 @@ export function FeatureCard({
         <TicketLink ticketId={ticket.id} className="chat-wb-row-link" state={ticket.state}>
           {ticket.title}
         </TicketLink>
-        <span className="chat-wb-tag">{ticket.external_id}</span>
+        <span className="chat-wb-tag" title={ticket.external_id}>
+          {ticket.external_id}
+        </span>
         <span className="chat-wb-tag">{ticket.state.replace("_", " ")}</span>
       </p>
       {/* At the cap both strings are _capacity_message's output over the same counts, so

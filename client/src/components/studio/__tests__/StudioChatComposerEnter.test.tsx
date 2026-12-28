@@ -71,3 +71,19 @@ it("keeps the composer editable while sending", () => {
 
   expect(textarea).not.toBeDisabled();
 });
+
+it("sends a draft on Enter mid-turn where the conversation takes one, and keeps Stop", () => {
+  const { onSubmit, onStop, textarea } = renderComposer({
+    value: "this is stuck",
+    isSending: true,
+    sendsWhileBusy: true,
+  });
+
+  pressEnter(textarea);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+  expect(onStop).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(onStop).toHaveBeenCalledTimes(1);
+});

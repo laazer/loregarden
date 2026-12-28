@@ -5,8 +5,8 @@
  * calls are: that file is already the app's largest surface, and this group is
  * self-contained.
  *
- * Launching is slow by nature — it waits for N agent runs — so callers should
- * expect minutes, not milliseconds.
+ * Launching returns once the attempts are queued; they run in the background
+ * for minutes, so a caller re-reads the group (`read`) until none is in flight.
  */
 
 import { request } from "../api/http";
@@ -38,6 +38,8 @@ export interface FanoutDiff {
   files_changed: number;
   additions: number;
   deletions: number;
+  /** The attempt's final message, minus its stage report; "" until it finishes. */
+  summary: string;
 }
 
 export interface FanoutFilePatch {

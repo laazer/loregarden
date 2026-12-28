@@ -28,7 +28,7 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 #: `cwd`** — a gate invoked with `--repo <workspace>` from a context that has
 #: GIT_DIR set reads the *other* repository, finds nothing, and reports a pass.
 #: Same list, same reason, as `GIT_LOCATION_ENV_VARS` in
-#: `loregarden.services.git_subprocess`; it is repeated rather than imported
+#: `loregarden.services.git.git_subprocess`; it is repeated rather than imported
 #: because these scripts install into workspaces that have no such module.
 GIT_LOCATION_ENV_VARS = (
     "GIT_DIR",
@@ -58,6 +58,35 @@ def scrubbed_git_env() -> dict[str, str]:
     for name in [n for n in env if n.startswith(GIT_CONFIG_ENV_PREFIXES)]:
         env.pop(name, None)
     return env
+
+
+def git_common_checkout(inside: Path) -> Path | None:
+    """The checkout holding the git directory ``inside`` belongs to, or None.
+
+    A linked worktree's `--git-common-dir` still names the primary checkout, so
+    a gate run from a worktree's copy of these scripts can find what only the
+    primary checkout holds: the shared kit beside it, the client toolchain
+    installed in it. None when ``inside`` is not in a git checkout at all; the
+    caller reports the path it tried.
+    """
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(inside),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=scrubbed_git_env(),
+    )
+    if result.returncode != 0:
+        return None
+    common = result.stdout.strip()
+    return Path(common).parent if common else None
 
 
 class UnexaminableError(RuntimeError):
@@ -97,7 +126,17 @@ class UnexaminableFileError(UnexaminableError):
 
 
 #: git's C-quoting escapes, as `quote_c_style` writes them.
-_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+_C_ESCAPES = {
+    "a": 7,
+    "b": 8,
+    "f": 12,
+    "n": 10,
+    "r": 13,
+    "t": 9,
+    "v": 11,
+    "\\": 92,
+    '"': 34,
+}
 _OCTAL_DIGITS = "01234567"
 
 
@@ -670,7 +709,8 @@ class _RunQueries:
                 ""
                 if self.unborn(diff_scope)
                 else _run_git(
-                    [*_scope_args(diff_scope, base_ref), "--no-color", "-U0", "--"], self.repo
+                    [*_scope_args(diff_scope, base_ref), "--no-color", "-U0", "--"],
+                    self.repo,
                 )
             )
         return self._unified[key]
@@ -753,13 +793,15 @@ def git_empty_tree(repo: Path) -> str:
     return _git(["hash-object", "-t", "tree", os.devnull], repo).strip()
 
 
-def git_merge_base(repo: Path, base_ref: str) -> str | None:
+def git_merge_base(repo: Path, base_ref: str, *also: str) -> str | None:
     """The commit this branch forked from, or None when there is no such commit.
 
-    None covers two cases the caller must tell apart — see `git_rev_exists`.
+    ``also`` names other copies of the base (``origin/main``); the newest fork
+    point from any of them wins. None covers two cases the caller must tell
+    apart — see `git_rev_exists`.
     """
     proc = subprocess.run(
-        ["git", "merge-base", _validated_ref(base_ref), "HEAD"],
+        ["git", "merge-base", "HEAD", *(_validated_ref(ref) for ref in (base_ref, *also))],
         cwd=repo,
         env=scrubbed_git_env(),
         capture_output=True,
@@ -853,7 +895,8 @@ def _resolve_scope(queries: _RunQueries, diff_scope: str, base_ref: str) -> Reso
     if diff_scope == WORKTREE:
         # Both questions this scope opens with, in one git call. A ref that reads
         # as an option is left to raise where it always has, at its first use.
-        queries.known_revs("HEAD", *([] if base_ref.startswith("-") else [_commit_rev(base_ref)]))
+        refs = [] if base_ref.startswith("-") else [base_ref, f"origin/{base_ref}"]
+        queries.known_revs("HEAD", *(_commit_rev(ref) for ref in refs))
     base_ref = _effective_base_ref(queries, base_ref)
     if diff_scope != WORKTREE:
         return ResolvedScope(
@@ -871,7 +914,11 @@ def _resolve_scope(queries: _RunQueries, diff_scope: str, base_ref: str) -> Reso
             queries.changed_paths(WORKTREE, base_ref),
             "worktree changes (no commits yet)",
         )
-    merge_base = git_merge_base(repo, base_ref)
+    # The dev server's checkout holds `main` and follows `origin/main` on its own
+    # schedule; a branch that already merged the newer remote trunk forked there.
+    remote = f"origin/{_validated_ref(base_ref)}"
+    also = [remote] if queries.rev_exists(base_ref) and queries.rev_exists(remote) else []
+    merge_base = git_merge_base(repo, base_ref, *also)
     if merge_base is None and queries.rev_exists(base_ref):
         # The ref resolves; the histories are disjoint (orphan branch,
         # re-initialised repo, shallow clone). There is no fork point to diff
@@ -924,6 +971,17 @@ class GateInvocation:
     diff_scope: str
     base_ref: str
     label: str
+
+    def scope(self, select: GateFileSelector) -> GateRun:
+        """`resolve_gate_scope` for this invocation, the call every gate makes."""
+        return resolve_gate_scope(
+            label=self.label,
+            repo=self.repo,
+            diff_scope=self.diff_scope,
+            base_ref=self.base_ref,
+            explicit_files=self.files,
+            select=select,
+        )
 
 
 def parse_gate_argv(argv: Sequence[str], *, suffix: str = ".py") -> GateInvocation:
@@ -1070,6 +1128,24 @@ class GateRun:
             # `.gitattributes` `-diff` entry pass every violation in the repo.
             return all_line_numbers(path, repo=self.repo)
         return self.additions.get(rel, set())
+
+    def touched_findings(
+        self, located: Callable[[Path, Path | None], Iterable[tuple[int, int, str]]]
+    ) -> list[str]:
+        """``   path:line: message`` for each finding on a line this run touched.
+
+        ``located(path, repo)`` yields ``(start, end, message)``; a finding is
+        this change's when any of its lines is, so a moved argument or a new
+        waiver line counts as an edit to the statement it belongs to.
+        """
+        failures: list[str] = []
+        for path in self.files:
+            touched = self.touched_lines(path)
+            for start, end, message in located(path, self.repo):
+                if touched is not None and not touched & set(range(start, end + 1)):
+                    continue
+                failures.append(f"   {path}:{start}: {message}")
+        return failures
 
     def net_growing(self, path: Path) -> bool:
         """True when this change adds more lines to ``path`` than it removes.

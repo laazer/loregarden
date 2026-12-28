@@ -13,13 +13,16 @@ runs on a CLI that can never authenticate.
 """
 
 import json
+import logging
 
+import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
     RunStatus,
     RunUsageStatus,
+    StageBudgetArtifactKind,
     StageStatus,
     Ticket,
     TicketState,
@@ -28,16 +31,22 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_retry_budget import count_stage_dispatches
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
+from loregarden.services.stages.stage_transient_retry import (
+    INFRASTRUCTURE,
+    armed_for_run,
     count_transient_retries,
+    record_transient_retry,
     stage_rearmed_for_latest_run,
+    transient_failure_reason,
+    transient_retry_artifact_title,
 )
 from loregarden.services.workflow_state import initial_stages_json
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 TRANSIENT_RETRIES = RetryBudgetConfig().max_transient_retries
 
@@ -326,9 +335,10 @@ def test_the_retries_are_bounded_and_the_block_names_the_environment(db_session:
     # Over the inline limit, so the prose is filed for the Timeline tab and
     # `blocking_issues` holds the pointer to it.
     error = db_session.exec(
-        select(Artifact).where(Artifact.ticket_id == ticket.id).where(Artifact.kind == "error")
-    ).first()
-    assert error is not None
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == "error")
+        .where(col(Artifact.title).startswith("Stage blocked"))
+    ).one()
     blocked_message = json.loads(error.content_json)["message"]
     assert str(TRANSIENT_RETRIES) in blocked_message
     assert "environment" in blocked_message
@@ -414,12 +424,12 @@ def test_disabling_the_transient_budget_restores_the_old_behaviour(
 ):
     """`max_transient_retries: 0` must read as "off", not as "exhausted": the
     operator needs the provider's error, not prose about a budget."""
-    from loregarden.services import run_completion
     from loregarden.services.orchestration_profile import OrchestrationProfile
+    from loregarden.services.runs import run_provider_recovery
 
     off = OrchestrationProfile(slug="off")
     off.retry_budget.max_transient_retries = 0
-    monkeypatch.setattr(run_completion, "resolve_orchestration_profile", lambda ws: off)
+    monkeypatch.setattr(run_provider_recovery, "resolve_orchestration_profile", lambda ws: off)
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)
@@ -436,7 +446,7 @@ def test_the_retry_reaches_the_ticket_payload_the_ui_reads(db_session: Session):
     ticket is deliberately unblocked and `blocking_issues` is empty, so nothing
     the detail view already renders says the stage was attempted twice.
     """
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)
@@ -458,8 +468,55 @@ def test_a_ticket_with_no_retries_reports_an_empty_list_not_a_missing_key(
 ):
     """An absent key and an empty list read differently in TypeScript, and the
     view distinguishes "nothing happened" from "retries happened"."""
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
 
     assert artifacts_grouped(db_session, ticket)["transient_retries"] == []
+
+
+@pytest.mark.parametrize(
+    "status, stderr, expected",
+    [
+        (RunStatus.CANCELLED, "429 rate limit exceeded", ""),
+        (RunStatus.FAILED, INTERRUPTED_RUN_MESSAGE, ""),
+        (RunStatus.FAILED, "Traceback: KeyError 'x'", ""),
+        (RunStatus.FAILED, "429 rate limit exceeded", INFRASTRUCTURE),
+    ],
+)
+def test_the_retry_reason_is_always_a_string_and_empty_when_the_work_died(
+    status: RunStatus, stderr: str, expected: str
+):
+    reason = transient_failure_reason(status, stdout="", stderr=stderr)
+    assert type(reason) is str
+    assert reason == expected
+
+
+def test_only_the_run_a_marker_names_is_armed_and_an_unreadable_marker_arms_nothing(
+    db_session: Session, caplog: pytest.LogCaptureFixture
+):
+    ticket = _ticket_on_stage(db_session)
+    record_transient_retry(
+        db_session, ticket.id, "testing", run_id="run-1", reason=INFRASTRUCTURE, message="m"
+    )
+    unreadable = Artifact(
+        ticket_id=ticket.id,
+        kind=StageBudgetArtifactKind.TRANSIENT_RETRY,
+        title=transient_retry_artifact_title("testing"),
+        content_json="{not json",
+    )
+    empty = Artifact(
+        ticket_id=ticket.id,
+        kind=StageBudgetArtifactKind.TRANSIENT_RETRY,
+        title=transient_retry_artifact_title("testing"),
+        content_json="",
+    )
+    db_session.add_all([unreadable, empty])
+    db_session.commit()
+
+    assert armed_for_run(db_session, ticket.id, "testing", "run-1") is True
+    with caplog.at_level(logging.WARNING):
+        assert armed_for_run(db_session, ticket.id, "testing", "run-2") is False
+    # The empty marker is skipped quietly; only the unreadable one is reported.
+    [said] = [record.getMessage() for record in caplog.records]
+    assert unreadable.id in said and ticket.id in said

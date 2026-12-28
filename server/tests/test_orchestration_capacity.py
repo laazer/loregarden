@@ -74,8 +74,8 @@ from loregarden.services.autopilot_sign_off import (
     signer_for_gate,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
-from loregarden.services.docker_ledger import OCCUPYING, load_pool
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.docker_ledger import OCCUPYING, load_pool
 from loregarden.services.exit_actions import resolve_exit_actions
 from loregarden.services.orchestration_profile import (
     GatesConfig,
@@ -322,7 +322,7 @@ def _autopilot_dispatched(session, ticket) -> InitiativePlan:
 
 
 #: One row per row of the ticket's table. `park` names the row; `hold` is the
-#: lease's fate. The two HOLD rows are the only ones where automation owns the
+#: lease's fate. The three HOLD rows are the only ones where automation owns the
 #: approval; everything else is a person's, and a person has no dead pid.
 PARK_CASES = [
     pytest.param(
@@ -334,7 +334,11 @@ PARK_CASES = [
     pytest.param([AUTHORITY_GRANT], True, True, None, id="authority-grant"),
     pytest.param([RECHECK], True, True, None, id="recheck"),
     pytest.param([LEGACY_SIGN_OFF, AUTHORED_QUESTION], True, True, None, id="mixed-gate"),
-    pytest.param([LEGACY_SIGN_OFF], False, False, None, id="both-automations-off"),
+    # lg-tickets-reach-2981: how the run was started no longer decides; the gate
+    # policy signs an agent stage's legacy sign-off with both automations off.
+    pytest.param(
+        [LEGACY_SIGN_OFF], False, False, GateSignerKind.GATE_POLICY, id="both-automations-off"
+    ),
 ]
 
 
@@ -652,7 +656,7 @@ def test_no_park_leaves_a_held_parent_after_execute_returns(
         ),
     )
     if exit_path == "budget_block":
-        from loregarden.services.stage_retry_budget import record_stage_dispatch
+        from loregarden.services.stages.stage_retry_budget import record_stage_dispatch
 
         record_stage_dispatch(session, runnable.id, "implement")
     if exit_path == "nothing_to_run":

@@ -250,6 +250,26 @@ def mark_a_code_site(repo: Path, relpath: str, *, line: str = "500 tickets") -> 
     Re-baselining 26 contract assertions to cover one filter is the wrong
     trade; a test that needs a scanned member available to leak asks for one.
     """
+    pointer = _write_marked_site(repo, relpath, line)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"a marked site in {relpath}")
+    return pointer
+
+
+def mark_code_sites(repo: Path, relpaths: list[str]) -> list[str]:
+    """`mark_a_code_site` for many files in one commit; return their pointers.
+
+    One commit, not one per file: 200 files at two git calls each put
+    `test_a_ticket_filter_returns_only_that_tickets_members` over the slow-test
+    ceiling on CI (5.36 s against 5.31 s, PR 1077).
+    """
+    pointers = [_write_marked_site(repo, relpath, "500 tickets") for relpath in relpaths]
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"{len(relpaths)} marked sites")
+    return pointers
+
+
+def _write_marked_site(repo: Path, relpath: str, line: str) -> str:
     target = repo / relpath
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
@@ -258,6 +278,47 @@ def mark_a_code_site(repo: Path, relpath: str, *, line: str = "500 tickets") -> 
         "    return 1\n",
         encoding="utf-8",
     )
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", f"a marked site in {relpath}")
     return f"{relpath}:2"
+
+
+# --------------------------------------------------------------------------- #
+# The jest half (lg-carry-product-3010 R7/R8). The owed artifact of a
+# document-shaped member is a checked-in test, and a checked-in test is not
+# necessarily a python one: `schemas.py` refused every jest pointer, while the
+# closability resolver beside it could not have opened one anyway.
+# --------------------------------------------------------------------------- #
+
+#: A jest test's exact name, as jest itself takes it: a string, not an
+#: identifier. Deliberately carrying spaces, which is what makes the quotes
+#: part of the POINTER rather than decoration around a name.
+JEST_TEST_NAME = "keeps a stored value while the options are still loading"
+JEST_OWED = f'client/src/components/__tests__/select.test.ts::"{JEST_TEST_NAME}"'
+
+
+def jest_pointer(name: str, relpath: str = "client/src/components/__tests__/select.test.ts") -> str:
+    """A jest owed-artifact pointer naming ``name`` in ``relpath``."""
+    return f'{relpath}::"{name}"'
+
+
+def land_owed_jest_test(repo: Path, reference: str) -> None:
+    """Make an owed `path.test.ts::"exact name"` resolve in the checkout.
+
+    The file is written the way jest reads it — the name as the first argument
+    to `it(...)` — rather than with the name on a line of its own, so a resolver
+    that only works against a contrived layout does not pass.
+    """
+    path, _, quoted = reference.partition("::")
+    name = quoted.strip().strip('"')
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        'import { render } from "@testing-library/react";\n\n'
+        'describe("Select", () => {\n'
+        f'  it("{name}", () => {{\n'
+        "    render(null);\n"
+        "  });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"land a jest test in {path}")

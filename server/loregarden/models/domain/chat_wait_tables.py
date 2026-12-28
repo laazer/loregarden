@@ -1,4 +1,4 @@
-"""The `chat_waits` table: one outstanding background operation per chat thread."""
+"""The `chat_waits` table: every background operation a chat thread is watching."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ class ChatWait(SQLModel, table=True):
 
     __tablename__ = "chat_waits"
     __table_args__ = (
+        # Not unique: a turn that starts a push and a merge-queue wait registers
+        # both, and each exit wakes the thread once (lg-carry-product-3302).
         Index(
-            "ux_chat_waits_outstanding_thread",
+            "ix_chat_waits_outstanding_thread",
             "surface",
             "thread_key",
-            unique=True,
             sqlite_where=text("status = 'outstanding'"),
         ),
     )

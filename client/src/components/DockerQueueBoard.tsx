@@ -104,14 +104,21 @@ const POOL_PLACE: Record<CapacityShortfall["pool"], string> = {
   docker: "in Docker",
 };
 
-/** "needs 4 cpus, 3 cpus free on the machine" — the reason the head is not running. */
+/**
+ * "needs 4 cpus, 3 cpus free on the machine" — the reason the head is not running.
+ * When outside load is what took the cpus, it says so, or "0 free" beside a
+ * meter showing most of the pool unbooked reads as a bug.
+ */
 function describeShortfall(gaps: CapacityShortfall[]): string {
   return gaps
     .map((gap) => {
       const where = POOL_PLACE[gap.pool];
       if (gap.resource === "slots") return `needs a slot, none free ${where}`;
       const format = gap.resource === "cpus" ? formatCpus : formatMemory;
-      return `needs ${format(gap.needed)}, ${format(gap.free)} free ${where}`;
+      const free = `needs ${format(gap.needed)}, ${format(gap.free)} free ${where}`;
+      return gap.outside_load > 0
+        ? `${free} (${formatCpus(gap.outside_load)} busy outside the ledger)`
+        : free;
     })
     .join("; ");
 }

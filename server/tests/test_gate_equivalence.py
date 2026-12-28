@@ -6,8 +6,15 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.gate_equivalence import CanonicalCommand, canonical, running_equivalents
+from loregarden.services.gates.gate_equivalence import (
+    CanonicalCommand,
+    canonical,
+    running_equivalents,
+)
+from loregarden.services.orchestration_profile import OrchestrationProfile
+from ruamel.yaml import YAML
 from sqlmodel import Session
+from tests.repo_paths import REPO_ROOT
 
 
 @pytest.fixture(name="repo")
@@ -25,6 +32,8 @@ def repo_fixture(tmp_path: Path) -> Path:
     [
         # The shell wrapper loregarden's own profile uses.
         ('bash -c "cd server && uv run ruff check ."', ("server", ("ruff", "check"))),
+        # No `cd`: it runs where the wrapper was started.
+        ("bash -c 'ruff check'", (".", ("ruff", "check"))),
         ("uv run --directory server ruff check", ("server", ("ruff", "check"))),
         ("sh -c 'cd {workspace_root}/server && ruff check'", ("server", ("ruff", "check"))),
         ("uvx ruff format --check server", (".", ("ruff", "format", "--check", "server"))),
@@ -39,6 +48,15 @@ def repo_fixture(tmp_path: Path) -> Path:
             ("src-tauri", ("cargo", "clippy", "--", "-D", "warnings")),
         ),
         ("go -C api vet ./...", ("api", ("go", "vet", "./..."))),
+        # loregarden's own client gates are the tool they run, where they run it.
+        (
+            "bash {loregarden_root}/.lefthook/scripts/client-oxlint.sh --repo {workspace_root}",
+            ("client", ("oxlint",)),
+        ),
+        (
+            "bash {loregarden_root}/.lefthook/scripts/client-typecheck.sh --repo {workspace_root}",
+            (".", ("tsc", "--build", "client")),
+        ),
     ],
 )
 def test_reduces_each_spelling_to_what_runs_and_where(repo, command, expected):
@@ -59,6 +77,10 @@ def test_reduces_each_spelling_to_what_runs_and_where(repo, command, expected):
         "npm --prefix nowhere run lint",
         # Placeholders and paths outside the repository.
         "bash {loregarden_root}/.lefthook/scripts/workspace-gates.sh --repo {workspace_root}",
+        # A client gate against another repository, or with a flag it does not
+        # model, is not the preset that lints this one.
+        "bash {loregarden_root}/.lefthook/scripts/client-oxlint.sh --repo /elsewhere",
+        "bash {loregarden_root}/.lefthook/scripts/client-oxlint.sh --repo {workspace_root} --fix",
         'bash -c "cd ../elsewhere && ruff check"',
         "uv run --directory /abs/path ruff check",
         'bash -c "unterminated',
@@ -120,3 +142,12 @@ def test_workspace_presets_report_what_already_runs(client, isolated_db, repo):
         == 'bash -c "cd server && uv run ruff check ."'
     )
     assert commands["uv run --directory server ruff format --check"] is None
+
+
+def test_loregardens_profile_ticks_the_client_lint_and_typecheck_presets(repo):
+    """The profile lints and type-checks through wrappers; the panel still sees both presets run."""
+    profile = OrchestrationProfile.model_validate(
+        YAML(typ="safe").load(REPO_ROOT / "agent_context" / "orchestration" / "loregarden.yaml")
+    )
+    presets = ["npm --prefix client run lint", "npx --prefix client tsc --build client"]
+    assert set(running_equivalents(presets, profile.gates.commands, repo)) == set(presets)

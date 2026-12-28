@@ -170,6 +170,77 @@ def is_test_fixture(path: str) -> bool:
     return path.startswith("server/tests/") and not path.endswith(".py")
 
 
+#: How a test module says it cannot run without `client/node_modules`: it depends
+#: on `server/tests/toolchain.py`, which is where `require_client_modules` and
+#: `NPM_CI =` live. A *dependency*, not a mention — this read the file's whole
+#: text for those two names until lg-carry-product-3301, and so answered yes for
+#: the two modules that only write them into fixture strings (this selector's own
+#: tests, and `test_push_prerequisites.py`), which meant a push that changed
+#: either half of the "does this push need `npm ci`" pair never ran that half's
+#: own tests. `push-prerequisites.sh` greps the selection for the same
+#: dependency, anchored the same way, so the hook's answer ("does this push need
+#: `npm ci`") and this selection cannot drift — there is no list of filenames in
+#: either place.
+CLIENT_TOOLCHAIN_MODULE = ("tests", "toolchain")
+
+
+def needs_client_modules(test_file: Path) -> bool:
+    """Whether this test module cannot run without `client/node_modules`."""
+    # `errors="replace"`: a fixture holding non-UTF-8 bytes still declares its
+    # imports, and the replacement characters land inside the string literal.
+    text = test_file.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = parse_python_source(text, test_file)
+    # silent-ok: pytest names the parse failure when it collects the file
+    except (SyntaxError, UnexaminableError):
+        # Half-written on disk during a pre-push. Keeping it in the selection is
+        # the selector's bias everywhere else, and pytest reports the parse
+        # failure itself; raising here refuses the push with a traceback.
+        return False
+    return any(_imports_client_toolchain(node) for node in ast.walk(tree))
+
+
+def _imports_client_toolchain(node: ast.AST) -> bool:
+    """Whether `node` is an import of the client toolchain module, however spelled.
+
+    `import tests.toolchain`, `from tests.toolchain import X`, `from tests import
+    toolchain`, aliased, or written inside a test body (hence `ast.walk`). Not
+    `tests.toolchain_helpers`, whose name merely starts with it.
+    """
+    package, module = CLIENT_TOOLCHAIN_MODULE
+    dotted = f"{package}.{module}"
+    # `type(...) is`, as this module's other AST walks do: an `ast` node's class
+    # is its kind, and a grammar nobody here defines has nothing to dispatch on.
+    kind = type(node)
+    if kind is ast.Import:
+        return any(_is_or_is_inside(name.name, dotted) for name in node.names)
+    if kind is ast.ImportFrom:
+        if _is_or_is_inside(node.module or "", dotted):
+            return True
+        return node.module == package and any(name.name == module for name in node.names)
+    return False
+
+
+def _is_or_is_inside(name: str, dotted: str) -> bool:
+    """`dotted` itself or a module inside it — never one whose name merely starts
+    with it, which is why the dot is part of the comparison."""
+    return name == dotted or name.startswith(f"{dotted}.")
+
+
+def diff_needs_client_toolchain(paths: list[str]) -> bool:
+    """Whether anything in this diff is a reason to have `client/node_modules`.
+
+    A push from a worktree that had never run `npm ci` once queued 1h26m and
+    then failed in `test_gate_scope_visibility.py`, which drives the real `.cjs`
+    gates — while its diff reached neither `client/` nor a gate script, so
+    nothing about the change needed the toolchain. The *selection* did
+    (lg-carry-product-831). A diff that does reach either still selects those
+    tests: excluding them unconditionally would leave the `.cjs` gates untested
+    locally for exactly the changes that reach them.
+    """
+    return any(path.startswith(f"{CLIENT_DIR}/") or path.endswith(".cjs") for path in paths)
+
+
 #: Longest string constant kept as a possible script name; prose is longer.
 _MAX_NAME_LENGTH = 200
 
@@ -193,9 +264,21 @@ def _run_git(args: list[str], repo: Path) -> str:
     return proc.stdout
 
 
-def changed_files(repo: Path, base: str) -> list[str]:
+def changed_files(repo: Path, base: str, worktree: bool = False) -> list[str]:
+    """The branch's changed paths since it left `base`.
+
+    `worktree` adds what is not committed yet: tracked edits and new untracked
+    files. A stage agent leaves its work in the tree for the orchestrator's
+    commit, so without it the selector cannot see the change it is asked about.
+    """
     out = _run_git(["diff", "--name-only", f"{base}...HEAD"], repo)
-    return [line for line in out.splitlines() if line.strip()]
+    paths = [line for line in out.splitlines() if line.strip()]
+    if worktree:
+        merge_base = _run_git(["merge-base", base, "HEAD"], repo).strip()
+        if merge_base:
+            paths += _run_git(["diff", "--name-only", merge_base], repo).splitlines()
+        paths += _run_git(["ls-files", "--others", "--exclude-standard"], repo).splitlines()
+    return list(dict.fromkeys(path for path in paths if path.strip()))
 
 
 def full_suite_reason(paths: list[str]) -> str | None:
@@ -311,32 +394,23 @@ def _package_exports(known: dict[str, Path], trees: dict[str, ast.Module]) -> Ex
     return exports
 
 
-def _imported_modules(tree: ast.AST, exports: Exports) -> set[str]:
-    """Package modules this file names — through imports and through strings.
+def _import_names(node: ast.AST, exports: Exports, found: set[str]) -> None:
+    """The package modules one `import` statement names, added to `found`.
 
-    The string scan is what keeps `importlib.import_module("loregarden.mcp.x")`
-    and the MCP tool registry from being invisible to the graph. A name imported
-    from a package that re-exports it names the module defining it; one nobody is
-    seen to define names the whole package.
+    A name imported from a package that re-exports it names the module defining
+    it; one nobody is seen to define names the whole package. Strings name
+    modules too (`importlib.import_module("loregarden.mcp.x")`, the MCP tool
+    registry); `_scan` reads those.
     """
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith(f"{PACKAGE}."):
-                    found.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module and node.module.startswith(PACKAGE):
-                defined = exports.get(node.module, {})
-                for alias in node.names:
-                    # `from loregarden.services import doctor` names a module too.
-                    found.add(f"{node.module}.{alias.name}")
-                    found.update(defined.get(alias.name, {node.module}))
-                found.add(_init_file(node.module))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value.startswith(f"{PACKAGE}."):
-                found.add(node.value)
-    return found
+    if type(node) is ast.Import:
+        found.update(a.name for a in node.names if a.name.startswith(f"{PACKAGE}."))
+    elif node.module and node.module.startswith(PACKAGE):
+        defined = exports.get(node.module, {})
+        for alias in node.names:
+            # `from loregarden.services import doctor` names a module too.
+            found.add(f"{node.module}.{alias.name}")
+            found.update(defined.get(alias.name, {node.module}))
+        found.add(_init_file(node.module))
 
 
 def _is_tree_path(value: str, tree: str) -> bool:
@@ -372,7 +446,9 @@ class _PathNames:
     source: bool = False
 
 
-class _PathFinder(ast.NodeVisitor):
+class _PathFinder:
+    """Collects `_PathNames` from the nodes `_scan` hands it, one at a time."""
+
     def __init__(self) -> None:
         self.client = False
         self.context_tree = False
@@ -380,27 +456,21 @@ class _PathFinder(ast.NodeVisitor):
         self.scripts: set[str] = set()
         self.source = False
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def call(self, node: ast.Call) -> None:
         called = node.func.attr if type(node.func) is ast.Attribute else ""
         if called in ("glob", "rglob"):
             patterns = [arg.value for arg in node.args if type(arg) is ast.Constant]
             self.source = self.source or any(str(value).endswith(".py") for value in patterns)
-        self.generic_visit(node)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def import_(self, node: ast.Import) -> None:
         # `import select_pytest_targets` after a sys.path insert names the script.
         self.scripts.update(alias.name for alias in node.names)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def import_from(self, node: ast.ImportFrom) -> None:
         if node.module and not node.level:
             self.scripts.add(node.module)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        value = node.value
-        # A literal's value is any of str/bytes/int/float/complex/None/Ellipsis:
-        # a stdlib union this repo does not own, and only a str can be a path.
-        if not isinstance(value, str):  # py-org: allow-isinstance
-            return
+    def string(self, value: str) -> None:
         self.client = self.client or _is_client_path(value)
         self.context_tree = self.context_tree or _is_tree_path(value, CONTEXT_DIR)
         if value.endswith(".md"):
@@ -408,17 +478,47 @@ class _PathFinder(ast.NodeVisitor):
         if len(value) <= _MAX_NAME_LENGTH and value.strip() and not any(c.isspace() for c in value):
             self.scripts.add(value)
 
+    def names(self) -> _PathNames:
+        return _PathNames(
+            client=self.client,
+            context_tree=self.context_tree,
+            markdown=frozenset(self.markdown),
+            scripts=frozenset(self.scripts),
+            source=self.source,
+        )
+
+
+def _scan(tree: ast.AST, exports: Exports) -> tuple[set[str], _PathNames]:
+    """One walk of `tree` for both questions the graph asks of a file.
+
+    Asking them separately walked every file twice, once through a recursive
+    `NodeVisitor`; the two walks were most of `build_graph` (7.4s of the
+    selection over this repository, measured 2026-11-29).
+    """
+    found: set[str] = set()
+    finder = _PathFinder()
+    for node in ast.walk(tree):
+        kind = type(node)
+        if kind is ast.Constant:
+            # Only a str can be a path or a module name; a literal's other values
+            # (bytes, numbers, None, Ellipsis) are skipped.
+            if type(node.value) is str:
+                if node.value.startswith(f"{PACKAGE}."):
+                    found.add(node.value)
+                finder.string(node.value)
+        elif kind is ast.Call:
+            finder.call(node)
+        elif kind is ast.Import:
+            _import_names(node, exports, found)
+            finder.import_(node)
+        elif kind is ast.ImportFrom:
+            _import_names(node, exports, found)
+            finder.import_from(node)
+    return found, finder.names()
+
 
 def _path_names(tree: ast.AST) -> _PathNames:
-    finder = _PathFinder()
-    finder.visit(tree)
-    return _PathNames(
-        client=finder.client,
-        context_tree=finder.context_tree,
-        markdown=frozenset(finder.markdown),
-        scripts=frozenset(finder.scripts),
-        source=finder.source,
-    )
+    return _scan(tree, {})[1]
 
 
 def names_context_file(constants: frozenset[str], rel: str) -> bool:
@@ -551,8 +651,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     module_markdown: dict[str, frozenset[str]] = {}
     module_scripts: dict[str, frozenset[str]] = {}
     for name, tree in trees.items():
-        module_edges[name] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(tree, exports)
+        module_edges[name] = imported & nodes
         module_markdown[name] = names.markdown
         module_scripts[name] = names.scripts
 
@@ -563,9 +663,8 @@ def build_graph(package_root: Path, test_root: Path) -> ImportGraph:
     context_tests: set[Path] = set()
     source_tests: set[Path] = set()
     for py in sorted(test_root.rglob("test_*.py")):
-        tree = _parse(py)
-        test_edges[py] = _imported_modules(tree, exports) & nodes
-        names = _path_names(tree)
+        imported, names = _scan(_parse(py), exports)
+        test_edges[py] = imported & nodes
         test_markdown[py] = names.markdown
         test_scripts[py] = names.scripts
         if names.client:
@@ -728,7 +827,7 @@ def select(repo: Path, paths: list[str]) -> list[Path]:
     if not _needs_graph(changes):
         return sorted(changes.tests)
     graph = build_graph(repo / "server" / PACKAGE, repo / "server" / "tests")
-    return sorted(_select(repo, changes, graph))
+    return sorted(_without_client_tests(_select(repo, changes, graph), paths, changes))
 
 
 def select_direct(repo: Path, paths: list[str]) -> list[Path]:
@@ -876,7 +975,23 @@ def run_first(repo: Path, paths: list[str], limit: int | None = None) -> list[Pa
         return []
     for test, hops in _source_readers(changes, graph).items():
         selected[test] = min(hops, selected.get(test, hops))
+    selected = _without_client_tests(selected, paths, changes)
     return sorted(selected, key=lambda test: (selected[test], test))
+
+
+def _without_client_tests(
+    selected: dict[Path, int], paths: list[str], changes: ChangeSet
+) -> dict[Path, int]:
+    """`selected` without the tests that need `client/node_modules`, when the
+    diff gives no reason to have it (see `diff_needs_client_toolchain`).
+
+    A changed test always runs itself, exclusion or not: otherwise editing the
+    gate test is the one change that never runs it.
+    """
+    if diff_needs_client_toolchain(paths):
+        return selected
+    kept = {test: hops for test, hops in selected.items() if not needs_client_modules(test)}
+    return kept | dict.fromkeys(changes.tests, 0)
 
 
 def _write_run_first(out: Path | None, repo: Path, tests: list[Path]) -> None:
@@ -905,15 +1020,23 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def _budgeted(repo: Path, selected: list[Path], budget: int, why: str | None) -> list[Path]:
+def _budgeted(
+    repo: Path, selected: list[Path], budget: int, why: str | None, paths: list[str]
+) -> list[Path]:
     """At most `budget` files, and on stderr what that left out and why.
 
     `why` is the reason a run without a budget would have been the full suite.
+    `paths` is the diff, which decides whether the even sample may contain a
+    test that needs `client/node_modules`: this is the arm the 2026-11-23 push
+    took, so a sample that can hold one is the original failure with a step in
+    front of it.
     """
     if why:
         print(f"{why}; not running the full suite on a push (CI does)", file=sys.stderr)
     if not selected:
         everything = sorted((repo / "server" / "tests").rglob("test_*.py"))
+        if not diff_needs_client_toolchain(paths):
+            everything = [test for test in everything if not needs_client_modules(test)]
         sample = spread(everything, budget)
         print(
             f"budget: nothing narrower to run, so an even sample of {len(sample)} "
@@ -948,6 +1071,11 @@ def main() -> int:
         help=f"keep only the tests within {NEAREST_HOPS} imports of the change (a push)",
     )
     parser.add_argument(
+        "--worktree",
+        action="store_true",
+        help="also count uncommitted edits and new files (a stage run, which does not commit)",
+    )
+    parser.add_argument(
         "--budget",
         type=_positive_int,
         default=None,
@@ -955,9 +1083,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     repo = args.repo.resolve()
-    selected, why = _selection(repo, args.base, args.nearest, args.run_first_out)
+    selected, why, paths = _selection(
+        repo, args.base, args.nearest, args.run_first_out, worktree=args.worktree
+    )
     if args.budget is not None:
-        selected = _budgeted(repo, selected, args.budget, why)
+        selected = _budgeted(repo, selected, args.budget, why, paths)
     elif why:
         print(why, file=sys.stderr)
         return EXIT_RUN_EVERYTHING
@@ -968,14 +1098,20 @@ def main() -> int:
 
 
 def _selection(
-    repo: Path, base: str, nearest: bool, run_first_out: Path | None
-) -> tuple[list[Path], str | None]:
-    """The tests to run first, closest first, and why the run should be the
-    full suite instead, if it should."""
-    paths = changed_files(repo, base)
+    repo: Path, base: str, nearest: bool, run_first_out: Path | None, worktree: bool = False
+) -> tuple[list[Path], str | None, list[str]]:
+    """The tests to run first, closest first, why the run should be the full
+    suite instead, if it should, and the diff those answers came from.
+
+    The diff is returned rather than re-read: `_budgeted` needs it to decide
+    whether its even sample may contain a test that needs `client/node_modules`,
+    and a second `git diff` is a second answer that can differ under a
+    concurrent write.
+    """
+    paths = changed_files(repo, base, worktree)
     if not paths:
         _write_run_first(run_first_out, repo, [])
-        return [], f"no diff against {base}"
+        return [], f"no diff against {base}", paths
 
     reason = full_suite_reason(paths)
     try:
@@ -985,14 +1121,14 @@ def _selection(
         # to the change, so no subset is honest — not even as an order.
         _write_run_first(run_first_out, repo, [])
         prefix = f"{reason}\n" if reason else ""
-        return [], f"{prefix}cannot map the import graph: {exc}"
+        return [], f"{prefix}cannot map the import graph: {exc}", paths
     _write_run_first(run_first_out, repo, selected)
     if reason:
-        return selected, reason
+        return selected, reason, paths
     if not selected:
         # More often a hole in the graph than a module nothing tests.
-        return [], "no test file reaches the changed modules"
-    return selected, None
+        return [], "no test file reaches the changed modules", paths
+    return selected, None, paths
 
 
 if __name__ == "__main__":

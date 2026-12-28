@@ -20,7 +20,6 @@ RECOVERY_STEPS = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_planner_turns",
     "fail_interrupted_asides",
     "resume_chat_waits",
@@ -34,7 +33,10 @@ RECOVERY_STEPS = (
 )
 #: What the full boot does around recovery, in order.
 BOOT_STEPS = (
-    "init_db",
+    # `open_db`, not `init_db`: boot routes through the guard's catching path so a
+    # refused migration from a parked primary checkout is logged rather than raised
+    # (lg-carry-product-824, R6).
+    "open_db",
     "drop_retired_tables",
     "seed_database",
     *RECOVERY_STEPS,
@@ -67,6 +69,26 @@ def test_prepared_test_database_skips_migration_seed_recovery_and_build_discover
         order = _record_boot_steps(stack)
         asyncio.run(_run(lifespan(probe)))
     assert order == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "loops_started"),
+    [(BootMode.FULL, True), (BootMode.PREPARED_TEST_DATABASE, False)],
+)
+def test_only_a_full_boot_starts_the_background_loops(
+    isolated_db, mode: BootMode, loops_started: bool
+) -> None:
+    """A `client` test's database is written by the test alone, not by a tick that
+    lands partway through it."""
+    probe = FastAPI()
+    probe.state.boot_mode = mode
+    with ExitStack() as stack:
+        _record_boot_steps(stack)
+        loops = stack.enter_context(
+            patch.object(main_module, "_start_background_loops", return_value=[])
+        )
+        asyncio.run(_run(lifespan(probe)))
+    assert loops.called is loops_started
 
 
 def test_prepared_test_database_is_refused_outside_pytest(isolated_db, monkeypatch) -> None:

@@ -74,9 +74,12 @@ export function useChatScope(): ChatScopeState {
   );
 
   // Pin the inherited scope so a later Console change cannot silently move an
-  // open conversation to another workspace.
+  // open conversation to another workspace. Read from the store, not this
+  // render: a child's effect runs first and may already have chosen a scope
+  // (Home's hand-off picking workspaces), which pinning the stale fallback over
+  // would undo.
   useEffect(() => {
-    if (!chatScope && scope) setScope(scope);
+    if (!useUiStore.getState().chatScope && scope) setScope(scope);
   }, [chatScope, scope, setScope]);
 
   // A focus on an initiative that has since been deleted would 404 on every

@@ -1,5 +1,10 @@
+import { createContext, useContext } from "react";
+
+import { captureUrl } from "../../api/reviewApi";
 import { MarkdownContent } from "../chat/MarkdownContent";
+import { ReviewShot } from "../review/ReviewShot";
 import {
+  asCapturedShots,
   asDiffLines,
   asKeyValueRows,
   asRecordTable,
@@ -11,6 +16,7 @@ import {
   recordLabel,
   splitRecord,
   unwrapSingleRecord,
+  type CapturedShot,
   type DiffLine,
   type JsonScalar,
   type KeyValueRow,
@@ -29,6 +35,20 @@ import "./Reader.css";
  * deeper than that the headings stop helping and start indenting.
  */
 const MAX_DEPTH = 3;
+
+/** The ticket a document belongs to — the address its screenshots are served from. */
+const TicketContext = createContext<string | undefined>(undefined);
+
+function ShotList({ shots, ticketId }: { shots: CapturedShot[]; ticketId: string }) {
+  return (
+    <ul className="review-shots">
+      {shots.map((shot) => {
+        const src = captureUrl(ticketId, shot.captureId);
+        return <ReviewShot key={src} src={src} caption={shot.caption} scene={shot.scene} />;
+      })}
+    </ul>
+  );
+}
 
 function Facts({ facts }: { facts: [string, JsonScalar][] }) {
   if (!facts.length) return null;
@@ -114,6 +134,11 @@ function RawJson({ value }: { value: unknown }) {
 }
 
 function ListValue({ items, depth }: { items: unknown[]; depth: number }) {
+  const ticketId = useContext(TicketContext);
+  // Without a ticket there is no URL to load a capture from; the table below
+  // still names each one, which is the most this document can say.
+  const shots = ticketId ? asCapturedShots(items) : null;
+  if (shots && ticketId) return <ShotList shots={shots} ticketId={ticketId} />;
   const diff = asDiffLines(items);
   if (diff) return <DiffView lines={diff} />;
   const pairs = asKeyValueRows(items);
@@ -210,13 +235,15 @@ function StructuredValue({
   );
 }
 
-export function StructuredContent({ value }: { value: unknown }) {
+export function StructuredContent({ value, ticketId }: { value: unknown; ticketId?: string }) {
   if (value === null || value === undefined || value === "") {
     return <p className="sc-empty">This document has no content.</p>;
   }
   return (
-    <div className="sc-root">
-      <StructuredValue value={value} depth={0} />
-    </div>
+    <TicketContext.Provider value={ticketId}>
+      <div className="sc-root">
+        <StructuredValue value={value} depth={0} />
+      </div>
+    </TicketContext.Provider>
   );
 }

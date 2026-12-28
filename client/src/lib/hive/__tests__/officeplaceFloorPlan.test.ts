@@ -7,9 +7,8 @@ import {
   OFFICEPLACE_ROOMS,
   isFloorBlocked,
 } from "../layouts/officeplaceFloorPlan";
-import { OFFICEPLACE_PROP_URLS } from "../layouts/officeplaceProps";
 import {
-  OFFICEPLACE_DESKS,
+  OFFICEPLACE_DESK_ROW,
   OFFICEPLACE_ERRANDS,
   OFFICEPLACE_RECEPTIONIST,
   OFFICEPLACE_STATIONS,
@@ -86,10 +85,11 @@ describe("officeplace floor plan", () => {
       piece("pam-wing-r"),
     ];
 
-    // Every piece is desk art. A floor covering here would read as a carpet.
+    // Every piece is still declared desk-wood. `FloorProp.sprite` stays as placement data
+    // after lg-hive-office-2786 deleted the LimeZu prop crops it used to name — there is no
+    // art to resolve it to, and lg-hive-floor-2922 rebuilds the layer that draws it.
     for (const p of [backL, backR, wingL, wingR]) {
       expect(p.sprite).toBe("desk-wood");
-      expect(OFFICEPLACE_PROP_URLS[p.sprite]).toBeTruthy();
     }
     // The back run is continuous and the wings turn inward to enclose the seat.
     expect(backL.x + backL.w).toBe(backR.x);
@@ -128,7 +128,7 @@ describe("officeplace floor plan", () => {
     const reachable = reachableFrom(OFFICEPLACE_RECEPTIONIST, openGrid.isWalkable);
     const targets: Array<[string, Tile]> = [
       ...Object.entries(OFFICEPLACE_STATIONS).map(([id, t]): [string, Tile] => [`station:${id}`, t]),
-      ...OFFICEPLACE_DESKS.map((t, i): [string, Tile] => [`desk:${i}`, t]),
+      ...OFFICEPLACE_DESK_ROW.map((t, i): [string, Tile] => [`desk:${i}`, t]),
       ...OFFICEPLACE_ERRANDS.map((e): [string, Tile] => [`errand:${e.id}`, e.stand]),
       ["waiting", OFFICEPLACE_WAITING],
     ];
@@ -162,14 +162,17 @@ describe("officeplace floor plan", () => {
     }
   });
 
-  it("resolves art for every prop and desk sprite", () => {
-    const unresolved = [
+  // Replaced by lg-hive-office-2786: there is no prop art left to resolve to. What still
+  // matters is that every piece NAMES a sprite, because lg-hive-floor-2922 rebuilds the
+  // tile map from exactly these ids — a piece with no id would be silently undrawable then.
+  it("names a sprite id for every prop and desk", () => {
+    const nameless = [
       ...OFFICEPLACE_PROPS.map((p) => [p.id, p.sprite] as const),
       ...OFFICEPLACE_FLOOR_DESKS.map((d) => [d.id, d.sprite ?? "desk-wood"] as const),
     ]
-      .filter(([, sprite]) => !OFFICEPLACE_PROP_URLS[sprite])
+      .filter(([, sprite]) => !sprite || typeof sprite !== "string")
       .map(([id, sprite]) => `${id} → ${sprite}`);
-    expect(unresolved).toEqual([]);
+    expect(nameless).toEqual([]);
   });
 
   it("keeps furniture from blocking the tiles agents stand on", () => {

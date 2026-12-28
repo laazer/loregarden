@@ -132,6 +132,10 @@ export function TemplateEditor({ initial, saving, error, onSave, onCancel }: Tem
     setParams((rows) => rows.map((row, at) => (at === index ? { ...row, ...patch } : row)));
 
   return (
+    // ux-ok: already inside a dialog two files up, so this is a Form/Modal-split false
+    // positive rather than a form on a page — WorkspaceTemplatesPanel.tsx:95 renders this
+    // editor, and the panel's only non-test importer is
+    // workspaces/WorkspaceSetupDialog.tsx:34, the 880px dialog it all scrolls inside.
     <form className="instances-editor" onSubmit={submit} aria-label={initial ? `Edit ${initial.name}` : "New template"}>
       <div className="instances-editor-grid">
         <Field label="Name" hint={initial ? "Names cannot change; create a new template instead." : "Lowercase, dashes."}>

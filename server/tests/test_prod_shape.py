@@ -12,7 +12,7 @@ from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import BlockKind, Ticket, Workspace
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.workspace_activity import workspace_activity
 from loregarden.testing.prod_shape import CALIBRATION, build_prod_shape
 from loregarden.testing.prod_shape_activity import ACTIVITY_CALIBRATION
@@ -72,6 +72,12 @@ def test_counts_match_the_calibration(prod_shape):
     assert prod_shape.memory_records == CALIBRATION.memory
 
 
+@pytest.mark.slow(
+    reason="the second build of the whole production-shaped scenario is what it tests; "
+    "2.3 s locally, 5.69 s on a CI runner in both attempts of merge-queue run "
+    "51154510689, over the per-test limit (5 s, scaled to 5.62 by load), and a "
+    "sample of the scenario would not prove the full build idempotent"
+)
 def test_building_twice_changes_nothing(prod_shape, isolated_db):
     with Session(isolated_db) as session:
         again = build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)
@@ -137,6 +143,9 @@ def test_memory_proposals_match_production(prod_shape, client):
 
     assert kinds.count("near_duplicate") == 0
     assert 20 <= kinds.count("generic_title") <= 30
+    # Live, 2026-11-30: none gone cold. Records stamped at a fixed date aged
+    # into 18+ cold proposals ninety days on, and Visual QA failed on them.
+    assert kinds.count("cold") == 0
 
 
 def test_initiatives_own_and_track_like_production(prod_shape, client):

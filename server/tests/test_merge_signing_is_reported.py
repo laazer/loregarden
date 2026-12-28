@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.target_branch import refresh_integration_branch, resolve_target_branch
@@ -115,8 +115,11 @@ def test_a_landing_log_line_distinguishes_signed_from_unsigned(
     unsigned_ticket = _ticket_with_work(session, workspace, repo, milestone, "lg-r-unsigned")
 
     with caplog.at_level(logging.INFO, logger=LAND_LOGGER):
+        # `merge_tips` is what the landing calls: it reads the target's tip
+        # itself so the compare-and-swap carries that exact sha, and re-enters
+        # this call when a sibling wins the ref (lg-carry-product-3313).
         with mock.patch(
-            "loregarden.services.land_ticket.merge_without_checkout",
+            "loregarden.services.land_ticket.merge_tips",
             return_value=MergeOutcome(ok=True, sha="a" * 40, signed=True),
         ):
             land_ticket(session, signed_ticket, workspace)

@@ -16,13 +16,13 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import guard_criteria_growth, serialize_criteria
 from loregarden.services.hierarchy_service import validate_parent_assignment
 from loregarden.services.proposal_validator import ProposalValidationError, ProposalValidator
-from loregarden.services.ticket_growth_guard import guard_description_growth
-from loregarden.services.ticket_ids import (
+from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
+from loregarden.services.tickets.ticket_ids import (
     assign_external_id,
     assign_initiative_external_id,
     taken_spellings,
 )
-from loregarden.services.ticket_workspace_binding import validate_workspace_binding
+from loregarden.services.tickets.ticket_workspace_binding import validate_workspace_binding
 from sqlmodel import Session, select
 
 

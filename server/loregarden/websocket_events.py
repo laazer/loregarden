@@ -100,6 +100,37 @@ def emit_run_completed(
     )
 
 
+def emit_provider_switched(
+    run_id: str,
+    *,
+    ticket_id: str | None,
+    stage_key: str,
+    from_adapter: str,
+    to_adapter: str,
+    cause: str,
+) -> None:
+    """A stage run was dispatched on a fallback provider because its own refused.
+
+    On the queue topic, beside `run_completed`, so a client watching runs sees a
+    switched run arrive as one, not as an ordinary dispatch.
+    """
+    event_hub.publish(
+        QUEUE_TOPIC,
+        {
+            "type": "provider_switched",
+            "timestamp": _now_iso(),
+            "data": {
+                "runId": run_id,
+                "ticketId": ticket_id,
+                "stageKey": stage_key,
+                "fromAdapter": from_adapter,
+                "toAdapter": to_adapter,
+                "cause": cause,
+            },
+        },
+    )
+
+
 def build_error_event(
     message: str,
     code: str,

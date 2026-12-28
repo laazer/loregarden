@@ -23,6 +23,14 @@
  *
  * This is the configured `testEnvironment` (jest.config.cjs). A file that names
  * another environment in a docblock opts out of it; none does today.
+ *
+ * A file can also run in a named time zone, with a docblock
+ * `@jest-environment-options {"timezone": "America/Los_Angeles"}`. Assigning
+ * `process.env.TZ` in the test file does nothing: jest hands the file a copy of
+ * `process.env`, so the zone stays the machine's (UTC in CI), and a zone test
+ * passes on a developer's laptop west of UTC while proving nothing. This sets
+ * the real process's TZ for the file and puts it back on teardown; files in a
+ * worker run one at a time, so no other file sees it.
  */
 const { realpathSync } = require("node:fs");
 const os = require("node:os");
@@ -49,6 +57,21 @@ const CEILING_MS = 5000;
 const SLOW_TESTS = Symbol.for("loregarden.slowTests");
 
 const ROOT_DESCRIBE_BLOCK = "ROOT_DESCRIBE_BLOCK";
+
+/** The zone a file asked for, checked: an unknown name would silently run as UTC. */
+function requestedTimezone(options) {
+  const zone = options && options.timezone;
+  if (zone === undefined) return null;
+  if (typeof zone !== "string" || zone.trim() === "") {
+    throw new Error(`@jest-environment-options timezone must be a zone name, got ${JSON.stringify(zone)}`);
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+  } catch {
+    throw new Error(`@jest-environment-options timezone ${JSON.stringify(zone)} is not a time zone this runtime knows`);
+  }
+  return zone;
+}
 
 function loadFactor() {
   const cpus = os.cpus().length || 1;
@@ -93,6 +116,22 @@ class SlowTestEnvironment extends TestEnvironment {
     this.inherited = inherited;
     this.loadFactor = loadFactor;
     this.fail = process.env.CI === "true";
+    this.timezone = requestedTimezone(config.projectConfig.testEnvironmentOptions);
+  }
+
+  async setup() {
+    await super.setup();
+    if (this.timezone === null) return;
+    this.previousTimezone = process.env.TZ;
+    process.env.TZ = this.timezone;
+  }
+
+  async teardown() {
+    if (this.timezone !== null) {
+      if (this.previousTimezone === undefined) delete process.env.TZ;
+      else process.env.TZ = this.previousTimezone;
+    }
+    await super.teardown();
   }
 
   handleTestEvent(event) {
@@ -120,5 +159,6 @@ class SlowTestEnvironment extends TestEnvironment {
 module.exports = SlowTestEnvironment;
 module.exports.overCeilingError = overCeilingError;
 module.exports.testId = testId;
+module.exports.requestedTimezone = requestedTimezone;
 module.exports.CEILING_MS = CEILING_MS;
 module.exports.SLOW_TESTS = SLOW_TESTS;

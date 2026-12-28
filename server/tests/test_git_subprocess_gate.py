@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.source_ast import trees_reused_by
 
 _CHECKER_PATH = REPO_ROOT / ".lefthook" / "scripts" / "py_git_subprocess_check.py"
 
@@ -88,7 +89,7 @@ def f(repo):
 
 ALLOWED = {
     "routed_through_helper": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def f(repo):
     return run_git(["status"], cwd=repo, capture_output=True)
@@ -96,7 +97,7 @@ def f(repo):
     "explicit_env_is_deliberate": """
 import subprocess
 
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 
 def f(repo):
     return subprocess.run(["gh", "pr", "view"], cwd=repo, env=scrubbed_git_env())
@@ -154,13 +155,20 @@ def test_tests_are_exempt(tmp_path):
 
 def test_the_helper_itself_is_exempt():
     """git_subprocess.py must build a raw git argv — it is the chokepoint."""
-    helper = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "git_subprocess.py"
+    helper = (
+        Path(__file__).resolve().parents[1]
+        / "loregarden"
+        / "services"
+        / "git"
+        / "git_subprocess.py"
+    )
     assert helper.exists()
     assert checker.main([str(helper)]) == 0
     # And it does contain the raw call the gate would otherwise flag.
     assert '["git", *args]' in helper.read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_real_services_are_clean():
     """The invariant holds across the actual server tree, not just fixtures.
 
@@ -171,7 +179,8 @@ def test_real_services_are_clean():
     """
     repo_root = REPO_ROOT
     services = Path(__file__).resolve().parents[1] / "loregarden"
-    offenders = [
-        str(py) for py in services.rglob("*.py") if checker.violations_in(py, repo=repo_root)
-    ]
+    with trees_reused_by(checker):
+        offenders = [
+            str(py) for py in services.rglob("*.py") if checker.violations_in(py, repo=repo_root)
+        ]
     assert offenders == []

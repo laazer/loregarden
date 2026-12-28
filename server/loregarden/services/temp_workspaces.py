@@ -1,4 +1,4 @@
-"""Live workspaces on temp-directory repos, found and archived.
+"""Live workspaces on throwaway repos (temp, cache, or no path), found and archived.
 
 `db.workspace_repo_guard` refuses the write; this is the invariant
 `live_workspaces_have_real_repositories` (lg-milestone-that-1319) catching a
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from loregarden.db.workspace_repo_guard import is_temp_repo, writes_live_database
+from loregarden.db.workspace_repo_guard import throwaway_repo, writes_live_database
 from loregarden.models.domain import Workspace
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.active_workspaces import active_workspaces
@@ -20,10 +20,10 @@ logger = logging.getLogger(__name__)
 
 
 def temp_workspaces(session: Session) -> list[Workspace]:
-    """Unarchived workspaces whose repo is in a temp directory, on the live database."""
+    """Unarchived workspaces on a throwaway repo, on the live database."""
     if not writes_live_database(session.connection()):
         return []
-    return [ws for ws in active_workspaces(session) if is_temp_repo(ws.repo_path)]
+    return [ws for ws in active_workspaces(session) if throwaway_repo(ws.repo_path) is not None]
 
 
 def archive_workspaces(session: Session, workspaces: list[Workspace]) -> int:
@@ -32,9 +32,10 @@ def archive_workspaces(session: Session, workspaces: list[Workspace]) -> int:
         workspace.archived_at = utcnow()
         session.add(workspace)
         logger.warning(
-            "Archived workspace %s: its repo %s is in a temp directory",
+            "Archived workspace %s: its repo %r is %s",
             workspace.slug,
             workspace.repo_path,
+            throwaway_repo(workspace.repo_path),
         )
     if workspaces:
         session.commit()

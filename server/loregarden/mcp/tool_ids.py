@@ -28,9 +28,11 @@ class McpTool(StrEnum):
     ATTACH_ARTIFACT = "loregarden_attach_artifact"
     RECORD_UX_ANSWERS = "loregarden_record_ux_answers"
     CLAIM_PATHS = "loregarden_claim_paths"
+    RECORD_VISUAL_QA_RESULT = "loregarden_record_visual_qa_result"
     RECORD_FIX_COVERAGE = "loregarden_record_fix_coverage"
     ASK_OPERATOR = "loregarden_ask_operator"
     LIST_OPERATOR_QUESTIONS = "loregarden_list_operator_questions"
+    RELAY_OPERATOR_ANSWER = "loregarden_relay_operator_answer"
     RECORD_ASSERTED_NOT_PROVEN = "loregarden_record_asserted_not_proven"
     OPEN_CLAIMS = "loregarden_open_claims"
     WRITE_DOCUMENT = "loregarden_write_document"
@@ -39,6 +41,7 @@ class McpTool(StrEnum):
     REQUEST_APPROVAL = "loregarden_request_approval"
     COMPLETE_ORCHESTRATION = "loregarden_complete_orchestration"
     UPDATE_TICKET = "loregarden_update_ticket"
+    SET_TICKET_CONCEPTUAL = "loregarden_set_ticket_conceptual"
     LINK_DEPENDENCY = "loregarden_link_dependency"
     UNLINK_DEPENDENCY = "loregarden_unlink_dependency"
     LINK_RELATION = "loregarden_link_relation"
@@ -49,6 +52,8 @@ class McpTool(StrEnum):
     REQUEUE_TICKET = "loregarden_requeue_ticket"
     PIN_STAGE_AGENT = "loregarden_pin_stage_agent"
     LAND_TICKET = "loregarden_land_ticket"
+    REPAIR_INTEGRATION_BRANCH = "loregarden_repair_integration_branch"
+    RECORD_DELIVERY = "loregarden_record_delivery"
     MERGE_PULL_REQUEST = "loregarden_merge_pull_request"
     MERGE_QUEUE_STATUS = "loregarden_merge_queue_status"
     ENQUEUE_MERGE = "loregarden_enqueue_merge"
@@ -66,8 +71,11 @@ class McpTool(StrEnum):
     SEARCH_MEMORY = "loregarden_search_memory"
     CREATE_MEMORY_RELATION = "loregarden_create_memory_relation"
     CHECK_ORGANIZATION = "loregarden_check_organization"
+    CREATE_WORKSPACE = "loregarden_create_workspace"
+    BOOTSTRAP_WORKSPACE = "loregarden_bootstrap_workspace"
     DOCTOR = "loregarden_doctor"
     DISK_USAGE = "loregarden_disk_usage"
+    INTERVENTION_METRIC = "loregarden_intervention_metric"
     BRANCH_MOVES = "loregarden_branch_moves"
     DEFER_TICKET = "loregarden_defer_ticket"
     FETCH_REFERENCE = "loregarden_fetch_reference"
@@ -84,6 +92,14 @@ class McpTool(StrEnum):
     DOCKER_CAPACITY_STATUS = "loregarden_docker_capacity_status"
     FORCE_RELEASE_DOCKER_LEASE = "loregarden_force_release_docker_lease"
     PRIORITIZE_CAPACITY_LEASE = "loregarden_prioritize_capacity_lease"
+    PUSH_FOOTPRINTS = "loregarden_push_footprints"
+    SET_PUSH_FOOTPRINT = "loregarden_set_push_footprint"
+    FALLBACK_CHAIN = "loregarden_fallback_chain"
+    SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
+    CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
+    WORKTREE_SETUP = "loregarden_worktree_setup"
+    SET_WORKTREE_SETUP = "loregarden_set_worktree_setup"
+    PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -99,9 +115,19 @@ class McpTool(StrEnum):
     MARK_NEEDS_PERSON = "loregarden_mark_needs_person"
     ADD_INITIATIVE_MEMBER = "loregarden_add_initiative_member"
     REMOVE_INITIATIVE_MEMBER = "loregarden_remove_initiative_member"
+    SET_INITIATIVE_ARCHETYPE = "loregarden_set_initiative_archetype"
     PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
+    LIST_BLOCKS = "loregarden_list_blocks"
+    FIND_CODE = "loregarden_find_code"
+    RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
+    RECORD_FRICTION = "loregarden_record_friction"
+    RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
+    DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
+    ATTACH_CHAT_IMAGE = "loregarden_attach_chat_image"
+    RECORD_OCCURRENCE = "loregarden_record_occurrence"
+    PROPOSE_TICKET_PLAN = "loregarden_propose_ticket_plan"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -157,7 +183,7 @@ RESEARCH_MCP_TOOLS: tuple[McpTool, ...] = (
 #:
 #: A stage that declares a `docker_footprint` does not need these — the
 #: orchestrator takes its lease around the whole run
-#: (`services/stage_docker_capacity.py`), so capacity is held before the agent's
+#: (`services/stages/stage_docker_capacity.py`), so capacity is held before the agent's
 #: first turn. These cover the ad-hoc case: a stack started outside a stage that
 #: declared one.
 DOCKER_CAPACITY_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -198,10 +224,21 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # whichever stage settles them (ui-design, or the implementer that built the
     # surface) needs to be able to record them.
     McpTool.RECORD_UX_ANSWERS,
+    # The visual review lane cannot pass without a conforming record, so every
+    # stage that can run that lane needs the tool that writes one.
+    McpTool.RECORD_VISUAL_QA_RESULT,
     # Declares the files a run is about to change, for its siblings' prompts.
     McpTool.CLAIM_PATHS,
     # A bug ticket's spec stage cannot pass without its fix coverage record.
     McpTool.RECORD_FIX_COVERAGE,
+    # Friction is filed DURING a run, by whichever stage met it, without
+    # creating a ticket — so every stage is offered it or "during any run" is
+    # not what the tool does.
+    McpTool.RECORD_FRICTION,
+    # Its correctness twin, for the same reason: a defect in work the pipeline
+    # already completed is found by whichever stage trips over it, which is
+    # rarely the stage that completed it.
+    McpTool.RECORD_WRONG_RESULT,
     # A question the stage would otherwise have buried in a checkpoint: filed
     # in the inbox with the default it carries on with (`operator_questions`).
     McpTool.ASK_OPERATOR,
@@ -214,6 +251,9 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # ticket. Offered to every stage like the fix coverage record; the handler
     # refuses any run but the source ticket's own spec (`mcp.discovery_tools`).
     McpTool.DECIDE_FINDING,
+    # Any stage that may file a finding may find it already filed: the filing
+    # check refuses a repeat and names this as the way to record it.
+    McpTool.RECORD_OCCURRENCE,
     # The verify stage settles each criterion met; the spec delegates. Offered
     # to every stage; the handler admits only that stage on its own ticket
     # (`mcp.criterion_tools`), so no implementer grades its own work.
@@ -235,8 +275,14 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     *LOCAL_INSTANCE_MCP_TOOLS,
     # A fact or a reason an earlier stage on the ticket already has, asked of
     # its session instead of re-derived. Offered to every stage; the handler
-    # refuses a judging one (`services.stage_ask`).
+    # refuses a judging one (`services.stages.stage_ask`).
     McpTool.ASK_EARLIER_STAGE,
+    # What the shared UI library already provides, asked rather than injected.
+    # The inventory is never rendered into a prompt, so this grant is the only
+    # thing that tells an agent the catalog can be asked at all.
+    McpTool.LIST_BLOCKS,
+    # The first hop to a file, and the run's budget of whole ones.
+    McpTool.FIND_CODE,
 )
 
 MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -248,29 +294,21 @@ MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.CREATE_MEMORY_RELATION,
 )
 
-TICKET_STUDIO_MCP_TOOLS: tuple[McpTool, ...] = (
-    McpTool.GET_TICKET,
-    McpTool.GET_TICKET_BY_EXTERNAL,
-    McpTool.LIST_TICKETS,
-    McpTool.CREATE_TICKET,
-    McpTool.UPDATE_TICKET,
-    McpTool.LINK_DEPENDENCY,
-    McpTool.UNLINK_DEPENDENCY,
-    McpTool.LINK_RELATION,
-    McpTool.UNLINK_RELATION,
-    McpTool.SEARCH_PRIOR_WORK,
-    McpTool.SUPERSEDE_TICKET,
-    # Scoping a brief produces the documents its tickets are planned against.
-    McpTool.WRITE_DOCUMENT,
-    McpTool.LIST_ARTIFACTS,
-    McpTool.READ_ARTIFACT,
-)
-
-#: The initiative planner's floor: read the plan and the tickets behind it, and
-#: file a schedule proposal. It is offered nothing that writes a ticket.
+#: The initiative planner: read the plan and the tickets behind it, file a
+#: schedule proposal, drive the work, and grow the initiative when the operator
+#: asks it to. Dates stay proposals; scope does not, because the operator asking
+#: in the initiative's own chat is the request (the same footing a Baxter
+#: chat's ticket plan is created on). Without these the planner could only tell the operator
+#: to go and cut the tickets somewhere else.
 INITIATIVE_PLANNER_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.GET_INITIATIVE_PLAN,
     McpTool.PROPOSE_INITIATIVE_SCHEDULE,
+    # Expanding the initiative: a milestone under it, work under a milestone,
+    # an existing ticket widened or tracked, and the order between them.
+    McpTool.CREATE_TICKET,
+    McpTool.UPDATE_TICKET,
+    McpTool.ADD_INITIATIVE_MEMBER,
+    McpTool.LINK_DEPENDENCY,
     # Driving the plan: these start real agent runs, so on a stage run they go
     # to the inbox like any dispatch; marking a ticket as needing a person only
     # ever stops work, so it does not.
@@ -296,8 +334,14 @@ READ_ONLY_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.DOCTOR,
         # Names and sizes from the disk scan; `rescan` walks metadata only.
         McpTool.DISK_USAGE,
+        # Counts over approvals and state-change events; writes nothing.
+        McpTool.INTERVENTION_METRIC,
         # The branch-move ledger's rows; nothing on disk or in git is touched.
         McpTool.BRANCH_MOVES,
+        # The per-command push footprints a workspace's hooks read.
+        McpTool.PUSH_FOOTPRINTS,
+        # The chain and the live marks; a credential-source probe, no values.
+        McpTool.FALLBACK_CHAIN,
         McpTool.DOCKER_CAPACITY_STATUS,
         # The queue's rows, plus one GitHub read of a testing entry's checks.
         McpTool.MERGE_QUEUE_STATUS,
@@ -327,6 +371,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.PROPOSE_INITIATIVE_SCHEDULE,
         # Same: chat feature-loop criteria are drafts until the operator accepts them.
         McpTool.PROPOSE_FEATURE_CRITERIA,
+        # Same: a chat's ticket plan is a draft until the operator presses Create.
+        McpTool.PROPOSE_TICKET_PLAN,
         # A tag that keeps the autopilot away from a ticket; it starts nothing.
         McpTool.MARK_NEEDS_PERSON,
         McpTool.APPEND_LEARNING,
@@ -335,12 +381,27 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.UPSERT_BLOG_POST,
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
+        McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
+        # Observes a loop and writes no workflow state; an unattended run
+        # that had to wait on a click to file one would spend its timeout
+        # on the record of why it was stuck.
+        McpTool.RECORD_FRICTION,
+        # The same: evidence about finished work, and it moves no ticket by
+        # construction. Every filing waiting on a human click would spend an
+        # unattended run's timeout on the record of what went wrong.
+        McpTool.RECORD_WRONG_RESULT,
+        # Reads the index and the run's own checkout, and records what that cost.
+        McpTool.FIND_CODE,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
         # Files an inbox card, or the decision block a stage would raise anyway;
         # gating the question behind a click would ask whether it may ask.
         McpTool.ASK_OPERATOR,
+        # Answers an inbox item, but only with the operator's own words, which the
+        # handler finds in their chat or labels as given outside it. Gating it
+        # would ask the operator to approve passing on what they just said.
+        McpTool.RELAY_OPERATOR_ANSWER,
         # Filing what we believe without proof must be cheaper than staying
         # quiet about it: an approval card on the record is how the class stays
         # empty. Reading it is a read.
@@ -350,6 +411,9 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # stall it. The handler admits only the finding's own spec run, and
         # every decision carries a reason on the record.
         McpTool.DECIDE_FINDING,
+        # A sighting of a defect already filed adds evidence and priority to an
+        # open ticket; it is the unattended path the filing refusal names.
+        McpTool.RECORD_OCCURRENCE,
         # Verify settles criteria unattended; the handler admits only the
         # disposition's own stage on its own ticket, and each carries a reason.
         McpTool.SETTLE_CRITERION,
@@ -432,6 +496,17 @@ NETWORK_EGRESS_MCP_TOOLS: frozenset[McpTool] = frozenset(
 #: pipeline agents the same way triage ops are.
 CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT})
 
+#: What a chat turn says its work belongs to, so the commit it publishes names
+#: the ticket. Auto-approved for the same reason the wait is: the declaration is
+#: made mid-turn, and an inbox click would expire the turn that has to publish it.
+CHAT_DECLARATION_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.DECLARE_TURN_TICKET})
+
+#: An image a chat turn shows the operator, copied into its thread's capture
+#: store. Auto-approved for the same reason as the two above: the picture is
+#: the turn's answer, and an inbox click would expire the turn that shows it.
+#: It writes only inside that store, and only a file that sniffs as an image.
+CHAT_CAPTURE_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.ATTACH_CHAT_IMAGE})
+
 #: Asking an earlier stage one question. Auto-approved, in a set of its own
 #: because it spends money: it runs a model turn, which no set above does. What
 #: that turn can do is fixed by the handler, not the caller: Read/Glob/Grep in
@@ -441,6 +516,18 @@ CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT}
 #: save time, paid out of that stage's own timeout.
 STAGE_ASK_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.ASK_EARLIER_STAGE})
 
+#: Bringing a tree's integration branch up to its base. Auto-approved, in a set
+#: of its own because it moves a ref, which no set above promises not to do.
+#: Every move it makes is one the next dispatch into the tree makes unasked
+#: (`target_branch.refresh_from_tips`): a clean merge, or a reset to the base
+#: when the base already holds every change on the branch. Both go through
+#: `integration_branch_moves.mover` (compare-and-swap, landing guard, ledger
+#: row), and a branch with work the base lacks is never reset. A real conflict
+#: goes to the merge turn under the switch and per-tip budget the health sweep
+#: already obeys. Gating it would file an approval in order to clear one: the
+#: tool exists so triage can clear a "Merge conflict:" card without a person.
+INTEGRATION_REPAIR_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REPAIR_INTEGRATION_BRANCH})
+
 AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     READ_ONLY_MCP_TOOLS
     | CONTROL_PLANE_WRITE_MCP_TOOLS
@@ -448,7 +535,10 @@ AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     | CAPACITY_LEASE_MCP_TOOLS
     | LOCAL_INSTANCE_WRITE_MCP_TOOLS
     | CHAT_WAIT_MCP_TOOLS
+    | CHAT_DECLARATION_MCP_TOOLS
+    | CHAT_CAPTURE_MCP_TOOLS
     | STAGE_ASK_MCP_TOOLS
+    | INTEGRATION_REPAIR_MCP_TOOLS
 )
 
 #: Tools whose safety depends on *which* action was asked for, not just the tool
@@ -471,6 +561,13 @@ TRIAGE_OPS_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.REQUEUE_TICKET,
     McpTool.PIN_STAGE_AGENT,
     McpTool.LAND_TICKET,
+    # Records the base commit that delivered a ticket closed as already shipped
+    # under another ticket: triage's own reading, which no stage makes about the
+    # ticket it runs (`services.delivery_record`).
+    McpTool.RECORD_DELIVERY,
+    # Repairs the tree's integration branch: the move a "Merge conflict:" card
+    # asks for, when the base already holds the work or the merge is clean.
+    McpTool.REPAIR_INTEGRATION_BRANCH,
     # Squash-merges the ticket's PR once GitHub says it can merge, then removes
     # its branch. Gated like any write (not auto-approved), and never a pipeline
     # stage's to call on the ticket it runs.
@@ -516,6 +613,9 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         #: still be running. An agent that finds the pool full has a legitimate
         #: reason to want this and no way to know whose work it would break.
         McpTool.FORCE_RELEASE_DOCKER_LEASE,
+        # A stage is not talking to the operator, and answering the inbox from
+        # inside one would let it sign off its own gate (`services.operator_relay`).
+        McpTool.RELAY_OPERATOR_ANSWER,
         # CREATE_TICKET was here (a9-create-ticket-mcp-tool) while the review
         # contract told reviewers to file findings with it. Denied the tool, a
         # reviewer filed lg-milestone-that-1315 by curling the REST API instead,
@@ -544,6 +644,19 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only: a pipeline stage has no wait table to write, and granting
         # it here would be the TRIAGE_OPS pattern inverted.
         McpTool.REGISTER_CHAT_WAIT,
+        # Chat-only for the same reason: a stage publishes under its ticket's
+        # own subject, which already carries the trailer.
+        McpTool.DECLARE_TURN_TICKET,
+        # Chat-only: a stage shows its screenshots as evidence on its ticket
+        # (`loregarden_attach_evidence`), where its review reads them.
+        McpTool.ATTACH_CHAT_IMAGE,
+        # Chat-only: a plan is reviewed in the chat it was proposed in, and a
+        # stage has no chat to show it in.
+        McpTool.PROPOSE_TICKET_PLAN,
+        # The stored steps run in the server's own process, with its network and
+        # none of a stage's sandbox, in every later tree of the workspace. An agent
+        # setting them would run what it liked outside the sandbox it is in.
+        McpTool.SET_WORKTREE_SETUP,
     }
 )
 
@@ -563,6 +676,33 @@ ORCHESTRATED_DENIED_MCP_ARGUMENTS: dict[McpTool, frozenset[str]] = {
     # `ignore_prerequisites` starts a ticket past the prerequisites holding it:
     # a person's call, never the call of an agent inside the stage it would start.
     McpTool.START_STAGE: frozenset({"force", "ignore_prerequisites"}),
+    # `create_github` creates a repository on GitHub under a named account and
+    # pushes to it: an outward, irreversible action a person authorizes, from
+    # the CLI or a chat turn. The local bootstrap stays available to a stage
+    # run, so a ticket can still make its own repository.
+    McpTool.BOOTSTRAP_WORKSPACE: frozenset({"create_github"}),
+    # `discard_uncommitted` destroys work that exists in one checkout and
+    # nowhere else. The tool itself stays available — an agent clearing its own
+    # closed ticket's clean checkout is what it is for — and only the argument
+    # that drops the work-losing premises is a person's call.
+    McpTool.RELEASE_TICKET_CHECKOUT: frozenset({"discard_uncommitted"}),
+}
+
+#: Why each tool's arguments above are denied, in the words the refused caller
+#: reads. One entry per tool in `ORCHESTRATED_DENIED_MCP_ARGUMENTS`: the reason
+#: is the whole value of the refusal, and a shared one was wrong for both.
+ORCHESTRATED_DENIAL_REASONS: dict[McpTool, str] = {
+    McpTool.START_STAGE: "it would clear the circuit breaker that stopped this stage. "
+    "Ask a human to force it.",
+    McpTool.BOOTSTRAP_WORKSPACE: "creating a repository on GitHub is an outward action a "
+    "person authorizes, not an orchestrated run. Bootstrap the local repository without it, "
+    "and end `blocked` with a `decision` whose option is the "
+    "`loregarden-cli.sh mcp call loregarden_bootstrap_workspace … create_github=true` command.",
+    McpTool.RELEASE_TICKET_CHECKOUT: "it destroys work that exists in this checkout and "
+    "nowhere else, which is a person's call and not an orchestrated run's. Call the tool "
+    "without the argument to clear a checkout that holds nothing, and end `blocked` with a "
+    "`decision` whose option is the `loregarden-cli.sh mcp call "
+    "loregarden_release_ticket_checkout ticket_id=<id> discard_uncommitted=true` command.",
 }
 
 
@@ -571,9 +711,13 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
     {
         McpTool.UPDATE_TICKET,
         McpTool.BLOCK_TICKET,
+        McpTool.REPAIR_INTEGRATION_BRANCH,
         McpTool.ATTACH_ARTIFACT,
         McpTool.RECORD_UX_ANSWERS,
+        McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
+        McpTool.RECORD_FRICTION,
+        McpTool.RECORD_WRONG_RESULT,
         McpTool.ASK_OPERATOR,
         McpTool.LIST_OPERATOR_QUESTIONS,
         McpTool.RECORD_ASSERTED_NOT_PROVEN,

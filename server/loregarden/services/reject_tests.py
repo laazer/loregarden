@@ -37,9 +37,9 @@ from loregarden.services.named_tests import (
     run_named_tests_in_turn,
 )
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
-from loregarden.services.stage_report import Finding
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.stages.stage_report import Finding
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 
@@ -214,3 +214,20 @@ def reject_tests_by_criterion(session: Session, ticket: Ticket) -> dict[str, lis
             tests = by_criterion.setdefault(criterion, [])
             tests.extend(t for t in recorded.tests if t not in tests)
     return by_criterion
+
+
+def rejected_commit(session: Session, ticket: Ticket, stage_key: str) -> str:
+    """The commit the latest test-backed reject on ``stage_key`` judged, or ""."""
+    for _event, payload in decisions_of(session, [ticket.id]):
+        if (
+            payload.get("decision") == OrchestratorDecision.REJECT_TESTS_RECORDED.value
+            and payload.get("stage_key") == stage_key
+        ):
+            return _RecordedRejectCommit.model_validate(payload).commit_sha
+    return ""
+
+
+class _RecordedRejectCommit(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    commit_sha: str = ""

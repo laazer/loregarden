@@ -38,7 +38,11 @@ from loregarden.models.domain import (
     ClaimOutcome,
     TicketState,
 )
-from loregarden.services.asserted_not_proven.listing import open_claims, owed_test_resolves
+from loregarden.services.asserted_not_proven.listing import (
+    _marker_in,
+    open_claims,
+    owed_test_resolves,
+)
 from loregarden.services.asserted_not_proven.record import (
     claim_slug,
     close_claim,
@@ -51,7 +55,7 @@ from loregarden.services.asserted_not_proven.tree_section import (
     asserted_not_proven_section,
 )
 from loregarden.services.operations.asserted_claims import repo_root as _repo_root
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from loregarden.services.workspace_paths import resolve_workspace_root
 from tests.asserted_not_proven_helpers import (
     BEHAVIOUR_CLAIM,
@@ -63,6 +67,7 @@ from tests.asserted_not_proven_helpers import (
     make_ticket,
     make_workspace,
     mark_a_code_site,
+    mark_code_sites,
     paths_this_change_adds,
     # Fixtures, discovered by pytest once they are in this namespace. They live
     # in the helpers so the suites cannot drift apart on the checkout their
@@ -824,8 +829,7 @@ def test_a_ticket_filter_returns_only_that_tickets_members(db_session, workspace
     one by decision — so no ticket filter can match it.
     """
     marked = 200
-    for index in range(marked):
-        mark_a_code_site(repo, f"server/loregarden/services/mod{index}.py")
+    mark_code_sites(repo, [f"server/loregarden/services/mod{index}.py" for index in range(marked)])
     ticket = make_ticket(db_session, workspace, number=1)
     register_claim(db_session, ticket, parse_claim(claim_values()))
     register_claim(db_session, ticket, parse_claim(claim_values(CODE_SITE_CLAIM)))
@@ -858,3 +862,18 @@ def test_a_ticket_filter_says_it_read_no_tree(db_session, workspace, repo):
     assert filtered["scanned_files"] == 0
     assert filtered["scan_truncated"] is False
     assert filtered["total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "clause"),
+    [
+        ("# ceiling: 500 rows - upgrade: an index", "500 rows - upgrade: an index"),
+        ("x = 1  // ceiling: 10 workers", "10 workers"),
+        ("# a", None),
+        ('MARKER = "ceiling: not a comment"', None),
+        ("# raise the ceiling: later", None),
+    ],
+    ids=["hash", "slashes", "comment-without-marker", "string-literal", "prose-mention"],
+)
+def test_a_ceiling_clause_is_read_only_where_it_opens_a_comment(line, clause):
+    assert _marker_in(line) == clause

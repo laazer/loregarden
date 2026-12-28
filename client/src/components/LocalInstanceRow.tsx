@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { localInstancesApi } from "../api/localInstancesApi";
 import type { LocalInstance, LocalInstanceState } from "../api/localInstancesTypes";
+import { formatRelativeAge } from "../lib/timestamps";
 import { describeError } from "../state/toastStore";
 import { LocalInstanceMenu } from "./LocalInstanceMenu";
 
@@ -80,7 +81,11 @@ export function LocalInstanceRow({ instance, targetName, stopping, onStop }: Loc
             </span>
           ))}
       </div>
-      {instance.last_error && (
+      {instance.idle_stopped_at ? (
+        <p className="modal-hint" title={instance.last_error ?? undefined}>
+          Stopped {formatRelativeAge(instance.idle_stopped_at, new Date()) || "just now"} for being idle.
+        </p>
+      ) : instance.last_error && (
         <p className="local-instances-error" role={exited ? "alert" : undefined}>
           {instance.last_error}
         </p>

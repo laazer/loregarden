@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -36,9 +38,9 @@ from loregarden.agents.executors.agent_spawn import SpawnedAgent
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.config import settings
 from loregarden.models.domain import AgentTransport, RunStatus
-from loregarden.services.run_errors import RunTimeoutKind
-from loregarden.services.run_log_stream import format_stream_payload
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_errors import RunTimeoutKind
+from loregarden.services.runs.run_log_stream import format_stream_payload
+from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     paths_for,
     run_file_stem,
@@ -46,6 +48,7 @@ from loregarden.services.run_output_files import (
     tmux_session_name,
 )
 from sqlmodel import Session
+from tests import toolchain
 
 
 class RunKey(NamedTuple):
@@ -121,7 +124,7 @@ def run_log_dir_fixture(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture(name="pinned_transport")
-def pinned_transport_fixture(monkeypatch, run_key):
+def pinned_transport_fixture(monkeypatch, run_key, request):
     """Pin `settings.agent_detach_transport`, and clean up what tmux leaves.
 
     `run_print_mode` resolves the transport from this setting, so a test that
@@ -131,8 +134,11 @@ def pinned_transport_fixture(monkeypatch, run_key):
     created: list[str] = []
 
     def pin(transport: AgentTransport) -> None:
-        if transport is AgentTransport.TMUX and shutil.which("tmux") is None:
-            pytest.skip("tmux is not installed on this host")
+        if transport is AgentTransport.TMUX:
+            # The optional host tool, asked for by name so the run records it.
+            toolchain.need_optional_commands(
+                request.node.nodeid, "tmux", feature="the tmux transport for detached runs"
+            )
         monkeypatch.setattr(settings, "agent_detach_transport", transport)
         if transport is AgentTransport.TMUX:
             created.append(run_key.session)
@@ -461,7 +467,7 @@ def test_a_pane_its_tmux_server_never_reaped_is_settled_from_rc(
 
 @pytest.mark.parametrize("transport", list(AgentTransport))
 def test_a_silent_run_reports_the_idle_budget_on_every_transport(
-    db_session: Session, run_log_dir, run_key, pinned_transport, transport
+    db_session: Session, run_log_dir, run_key, pinned_transport, transport, tmp_path
 ):
     """AC5 says the two budget clocks are behaviourally unchanged, and the
     transport is what broke that.
@@ -474,11 +480,41 @@ def test_a_silent_run_reports_the_idle_budget_on_every_transport(
     why this is pinned per transport rather than once.
     """
     pinned_transport(transport)
+    silent = tmp_path / "silent"
+    script = f"import pathlib, time\npathlib.Path({str(silent)!r}).touch()\ntime.sleep(30)"
 
-    with pytest.raises(subprocess.TimeoutExpired) as excinfo:
-        _run(db_session, run_key, "import time\ntime.sleep(30)", timeout=1)
+    with (
+        _clock_passing_the_budget_once(silent),
+        pytest.raises(subprocess.TimeoutExpired) as excinfo,
+    ):
+        _run(db_session, run_key, script, timeout=IDLE_BUDGET)
 
     assert excinfo.value.kind is RunTimeoutKind.IDLE
+
+
+#: The idle budget the silent run is given. Only the fake clock is measured against it.
+IDLE_BUDGET = 1
+
+
+@contextmanager
+def _clock_passing_the_budget_once(started: Path) -> Iterator[None]:
+    """`print_mode`'s clock: stopped until the agent writes `started`, then a
+    whole idle budget later at every reading.
+
+    So the deadline passes while the agent is certainly alive and silent, as it
+    did when a real 1s budget was enough head start, and the hard cap three
+    readings after the idle budget, so a run reported as HARD_CAP fails at once
+    rather than at the wall clock's leisure. Only `print_mode`'s `time` is
+    swapped; its beats still sleep for real.
+    """
+    readings = count()
+
+    def clock() -> float:
+        return float(next(readings) * IDLE_BUDGET) if started.exists() else 0.0
+
+    fake = SimpleNamespace(time=clock, sleep=time.sleep, monotonic=time.monotonic)
+    with mock.patch.object(print_mode, "time", fake):
+        yield
 
 
 # --- AC7: output parity ------------------------------------------------------

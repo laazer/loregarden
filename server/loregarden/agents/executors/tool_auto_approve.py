@@ -6,11 +6,15 @@ import shlex
 from pathlib import PurePath
 from typing import Any
 
+from loregarden.agents.broad_kill_guard import denial as broad_kill_denial
+from loregarden.agents.hook_bypass_guard import denial as hook_bypass_denial
 from loregarden.agents.shared_stash_guard import denial as shared_stash_denial
 from loregarden.agents.unleased_suite_guard import denial as unleased_suite_denial
+from loregarden.core.json_payload import as_list, as_text, objects_in
 from loregarden.mcp.tool_ids import (
     ARGUMENT_GATED_MCP_TOOLS,
     AUTO_APPROVED_MCP_TOOLS,
+    ORCHESTRATED_DENIAL_REASONS,
     ORCHESTRATED_DENIED_MCP_ARGUMENTS,
     ORCHESTRATED_DENIED_MCP_TOOLS,
     TICKET_SCOPED_MCP_TOOLS,
@@ -112,51 +116,21 @@ def _looks_like_git_executable(token: str) -> bool:
     return PurePath(token).name == "git"
 
 
-def _has_hook_bypass_flag(args: list[str]) -> bool:
-    return any(
-        arg == "--no-verify" or (arg.startswith("-") and not arg.startswith("--") and "n" in arg)
-        for arg in args
-    )
-
-
-def _has_obvious_hook_bypass_intent(command: str) -> bool:
-    normalized = command.replace("\\\n", " ")
-    return (
-        "git" in normalized
-        and "commit" in normalized
-        and ("--no-verify" in normalized or " -n" in normalized)
-    )
-
-
-def _git_commit_bypasses_hooks(command: str) -> bool:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return _has_obvious_hook_bypass_intent(command)
-
-    for index, token in enumerate(tokens):
-        if not _looks_like_git_executable(token):
-            continue
-        subcommand_index = _git_subcommand_index(tokens, index)
-        if subcommand_index is None or tokens[subcommand_index] != "commit":
-            continue
-        if _has_hook_bypass_flag(tokens[subcommand_index + 1 :]):
-            return True
-    return _has_obvious_hook_bypass_intent(command)
-
-
 def denied_cli_tool_message(tool_name: str, tool_input: dict[str, Any]) -> str:
     """Return a hard-deny reason for CLI tool calls that must never be approved."""
     if tool_name != "Bash":
         return ""
-    command = tool_input.get("command")
-    if not isinstance(command, str):  # py-org: allow-isinstance
+    command = as_text(tool_input.get("command"))
+    if command is None:
         return ""
-    if _git_commit_bypasses_hooks(command):
-        return "git commit hook bypass is forbidden; run git commit without --no-verify/-n."
     # The same answers the shell hooks give, for a call that reaches the bridge:
     # neither this policy nor a click may approve it.
-    return shared_stash_denial(command, agent_run=True) or unleased_suite_denial(command)
+    return (
+        hook_bypass_denial(command)
+        or shared_stash_denial(command, agent_run=True)
+        or unleased_suite_denial(command)
+        or broad_kill_denial(command)
+    )
 
 
 def is_auto_approved_cli_tool(tool_name: str) -> bool:
@@ -174,8 +148,8 @@ def is_chat_auto_approved_cli_tool(tool_name: str, tool_input: dict[str, Any]) -
         return True
     if tool_name != "Bash":
         return False
-    command = tool_input.get("command")
-    if not isinstance(command, str) or not command.strip():  # py-org: allow-isinstance
+    command = as_text(tool_input.get("command"))
+    if command is None or not command.strip():
         return False
     if denied_cli_tool_message(tool_name, tool_input):
         return False
@@ -323,9 +297,16 @@ def orchestrated_denied_mcp_arguments(tool_name: str) -> frozenset[str]:
     return ORCHESTRATED_DENIED_MCP_ARGUMENTS.get(tool, frozenset())
 
 
-def reject_orchestrated_tool_denial(name: str, *, orchestrated: bool) -> None:
-    """Refuse a whole tool an orchestrated agent may not call at all."""
-    if orchestrated and is_orchestrated_agent_denied_mcp_tool(name):
+def reject_orchestrated_tool_denial(
+    name: str, *, orchestrated: bool, sanctioned: bool = False
+) -> None:
+    """Refuse a whole tool an orchestrated agent may not call at all.
+
+    `sanctioned` is True when a ticket- or stage-scoped permission allowlist rule
+    names this exact call: a person decided this ticket may make it, so the
+    denial does not apply (`services.permission_allowlist.ticket_allowlist_sanctions`).
+    """
+    if orchestrated and not sanctioned and is_orchestrated_agent_denied_mcp_tool(name):
         raise ValueError(
             f"{name} is not available to orchestrated pipeline agents. Do not route around "
             "this through the REST API or the database: say in your stage report what you "
@@ -352,9 +333,24 @@ def reject_orchestrated_argument_denial(
         if arguments.get(argument):
             raise ValueError(
                 f"{name} may not be called with {argument}={arguments[argument]!r} by an "
-                "orchestrated pipeline agent: it would clear the circuit breaker that "
-                "stopped this stage. Ask a human to force it."
+                f"orchestrated pipeline agent: {_denial_reason(name)}"
             )
+
+
+def _denial_reason(tool_name: str) -> str:
+    """Why this tool's denied arguments are denied, in the refused caller's words."""
+    bare = bare_mcp_tool_name(tool_name) or tool_name
+    tool = McpTool.try_parse(bare)
+    return (
+        ORCHESTRATED_DENIAL_REASONS.get(tool, _UNSTATED_DENIAL_REASON)
+        if tool
+        else _UNSTATED_DENIAL_REASON
+    )
+
+
+#: A denied argument whose table entry has no reason. Should not happen —
+#: `test_mcp_tool_ids` pairs the two tables — and says so rather than inventing one.
+_UNSTATED_DENIAL_REASON = "a person authorizes it, not an orchestrated run."
 
 
 def enrich_mcp_tool_input(
@@ -419,15 +415,14 @@ def validate_question_answers(
         raise ValueError("Question approval is missing question payload")
     if not answers:
         raise ValueError("Answers required for agent questions")
-    for item in questions:
-        if not isinstance(item, dict):
-            continue
+    for item in objects_in(questions):
         question_text = str(item.get("question") or "").strip()
         if not question_text:
             continue
         answer = answers.get(question_text)
-        if isinstance(answer, list):
-            if not any(str(part).strip() for part in answer):
+        parts = as_list(answer)
+        if parts is not None:
+            if not any(str(part).strip() for part in parts):
                 raise ValueError(f"Answer required for: {question_text}")
             continue
         if not str(answer or "").strip():
@@ -456,10 +451,10 @@ def cli_auto_approve(
     if interactive and is_chat_auto_approved_cli_tool(tool_name, tool_input):
         return DECISION_ALLOWLIST, "chat"
     if policy.safe_commands and tool_name == "Bash":
-        command = tool_input.get("command")
+        command = as_text(tool_input.get("command"))
         # Not `str(command)`: a missing or non-string command is a request this
         # cannot read, and reading it wrongly is the failure that matters.
-        if isinstance(command, str) and is_safe_command(command):  # py-org: allow-isinstance
+        if command is not None and is_safe_command(command):
             return DECISION_ALLOWLIST, "safe command"
     if policy.file_writes and tool_name in FILE_WRITE_TOOLS:
         return DECISION_ALLOWLIST, "workspace policy"

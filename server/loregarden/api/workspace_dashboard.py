@@ -1,4 +1,4 @@
-"""The workspace dashboard's own reads: repo link, open PRs, and the catch-up digest.
+"""The workspace dashboard's own reads: repo link, open PRs, the catch-up digest, metrics.
 
 Everything else the dashboard shows (tickets, approvals, instances, milestones,
 branch cleanup) already has an endpoint, so it is read from those.
@@ -9,13 +9,18 @@ GitHub cannot stall the event loop.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from loregarden.api.operation_inputs import OperationQuery
+from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import ActivityHighlightKind, Workspace
 from loregarden.models.domain.enums import comparable_utc, utcnow
 from loregarden.services.github_pr_listing import GitHubReadError
+from loregarden.services.operations import OperationId
 from loregarden.services.workspace_activity import WorkspaceActivity, workspace_activity
+from loregarden.services.workspace_metrics import WorkspaceMetrics
 from loregarden.services.workspace_pull_requests import (
     WorkspacePullRequests,
     workspace_pull_requests,
@@ -70,3 +75,21 @@ def get_workspace_activity(
     if now - since > MAX_ACTIVITY_WINDOW:
         raise HTTPException(422, f"since is more than {MAX_ACTIVITY_WINDOW.days} days ago")
     return workspace_activity(session, workspace, since, frozenset(kind))
+
+
+class WorkspaceMetricsQuery(
+    OperationQuery, operation=OperationId.WORKSPACE_METRICS, supplied={"workspace_slug"}
+):
+    """The window to read."""
+
+
+@router.get("/{slug}/metrics", response_model=WorkspaceMetrics)
+def get_workspace_metrics(
+    slug: str,
+    query: Annotated[WorkspaceMetricsQuery, Query()],
+    session: Session = Depends(get_session),
+) -> dict:
+    """Is this workspace's test suite getting slower, and where? (`workspace_metrics_operations`)."""
+    return run_rest_operation(
+        session, OperationId.WORKSPACE_METRICS, {**query.model_dump(), "workspace_slug": slug}
+    )

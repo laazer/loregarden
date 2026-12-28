@@ -11,9 +11,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from loregarden.models.domain import AgentSlot, QueuedRun, QueuePosition, Ticket, Workspace
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.queue_admission import QueueAdmissionService
 from sqlmodel import Session, select
-from tests.factories import make_agent_run, make_orchestration_run
+from tests.factories import DEFAULT_CRITERIA, make_agent_run, make_orchestration_run
 
 
 @pytest.fixture(name="session")
@@ -32,7 +33,14 @@ def workspace_fixture(session):
 
 
 def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
-    ticket = Ticket(external_id=code, workspace_id=workspace_id, title=code)
+    # Runnable work: a criteria-less leaf is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lanes, not the hold.
+    ticket = Ticket(
+        external_id=code,
+        workspace_id=workspace_id,
+        title=code,
+        acceptance_criteria_json=serialize_criteria(DEFAULT_CRITERIA),
+    )
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
@@ -235,7 +243,7 @@ def test_orchestrating_binds_the_slot_it_reserved(client, db_session):
     Patched to do nothing at all, which is the worst case for a read-back and
     the normal case for a thread that has not been scheduled yet.
     """
-    with patch("loregarden.api.tickets.schedule_orchestration"):
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration"):
         res = client.post(
             f"/api/tickets/{_ticket_id_by_external_id(client, '04-workflow-template-overrides')}"
             "/orchestrate",
@@ -253,7 +261,7 @@ def test_orchestrating_binds_the_slot_it_reserved(client, db_session):
 def test_a_refused_start_gives_the_slot_back(client, db_session):
     """The claim and the reservation are given up together."""
     with patch(
-        "loregarden.api.tickets.schedule_orchestration",
+        "loregarden.services.detached_orchestration.schedule_orchestration",
         side_effect=ValueError("no workflow for this ticket"),
     ):
         res = client.post(
@@ -387,10 +395,10 @@ def test_the_lane_starts_a_parked_request_with_its_own_options(session, workspac
     session.add(slot)
     session.commit()
 
-    # Patched where it is used, not where it is defined: `queue_dispatch` binds
-    # the name at import now that dispatch lives above the lane, so patching
+    # Patched where it is used, not where it is defined: the hand-off lives in
+    # `detached_orchestration` and binds the name at import, so patching
     # run_service would leave that binding untouched.
-    with patch("loregarden.services.queue_dispatch.schedule_orchestration") as dispatch:
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration") as dispatch:
         lanes.start_lane_head(1)
 
     kwargs = dispatch.call_args.kwargs

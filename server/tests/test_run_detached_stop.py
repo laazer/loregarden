@@ -25,7 +25,7 @@ from loregarden.models.domain import AgentRun, ProcessState, RunStatus, Ticket, 
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.services import process_identity
 from loregarden.services.process_identity import identify
-from loregarden.services.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session
 from tests.process_probe import decided_reading, stamp_of
 
@@ -217,14 +217,28 @@ def test_a_live_pid_that_is_not_a_session_leader_is_not_signalled(session):
 
 
 def test_a_process_that_ignores_sigterm_is_killed(session):
-    """The grace period ends in SIGKILL, or a stop is only a request."""
-    proc = _detached(
-        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    """The grace period ends in SIGKILL, or a stop is only a request.
+
+    A zero grace still takes the SIGKILL path: the escalation is what is under
+    test, not the length of the wait before it. The child says when SIGTERM is
+    ignored, so the signal cannot land before the disposition and end it early.
+    """
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ignoring', flush=True); time.sleep(60)",
+        ],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        text=True,
     )
     try:
+        assert proc.stdout.readline().strip() == "ignoring"
         run = _run(session, pid=proc.pid, identity=stamp_of(proc.pid))
 
-        outcome = stop_detached_process(run, grace_seconds=0.5)
+        outcome = stop_detached_process(run, grace_seconds=0)
 
         assert outcome is DetachedStopOutcome.SIGNALLED
         assert _gone(proc), "a process ignoring SIGTERM was never SIGKILLed"
@@ -232,6 +246,7 @@ def test_a_process_that_ignores_sigterm_is_killed(session):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        proc.stdout.close()
 
 
 # --- lg-durable-remote-336 regression: the recorded pid is now `sh`'s (AC17) ---
@@ -248,7 +263,7 @@ def test_a_process_that_ignores_sigterm_is_killed(session):
 def _wrapper_process(tmp_path, monkeypatch) -> subprocess.Popen:
     """The real spawn shape: the S2 wrapper around a sleeping agent."""
     from loregarden.config import settings
-    from loregarden.services.run_output_files import paths_for, wrap_for_files
+    from loregarden.services.runs.run_output_files import paths_for, wrap_for_files
 
     monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
     (tmp_path / "run-logs").mkdir(parents=True, exist_ok=True)
@@ -275,7 +290,7 @@ def test_stopping_a_wrapped_run_kills_the_agent_too(session, tmp_path, monkeypat
     group = os.getpgid(proc.pid)
     run = _run(session, pid=proc.pid, identity=stamp_of(proc.pid))
 
-    outcome = stop_detached_process(run, grace_seconds=1.0)
+    outcome = stop_detached_process(run)
 
     assert outcome is DetachedStopOutcome.SIGNALLED
     assert _gone(proc), "the wrapper survived its own stop"

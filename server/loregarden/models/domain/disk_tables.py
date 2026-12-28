@@ -62,6 +62,8 @@ class DiskCleanupMethod(StrEnum):
     DOCKER_PRUNE = "docker_prune"
     #: Deleted outright: a model, which its app can download again.
     DELETE = "delete"
+    #: `git worktree remove` by the idle worktree sweep: deleted, branch kept.
+    REMOVE_WORKTREE = "remove_worktree"
 
 
 class DiskCleanupOutcome(StrEnum):

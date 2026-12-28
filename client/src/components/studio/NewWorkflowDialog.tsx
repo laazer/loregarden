@@ -42,10 +42,13 @@ export function NewWorkflowDialog({ open, onClose, onCreated, workflows }: Props
     create: (fields, draft) => {
       const stages = draft?.stages.length ? draft.stages : (source?.stages ?? []);
       const transitions = draft?.stages.length ? [] : (source?.transitions ?? []);
+      // Started from another workflow, it keeps that workflow's every-handoff gates too.
+      const gateCommands = draft?.stages.length ? [] : (source?.gate_commands ?? []);
       return api.createStudioWorkflow({
         ...fields,
         stages: stages.map((stage, index) => ({ ...stage, order: index + 1 })),
         ...(transitions.length ? { transitions } : {}),
+        ...(gateCommands.length ? { gate_commands: gateCommands } : {}),
       });
     },
     extra: (disabled) => (

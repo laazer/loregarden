@@ -22,7 +22,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.finding_bar import admit_run_report, admitted, unadmitted_reason
 from loregarden.services.orchestrator_decisions import decisions_of
-from loregarden.services.stage_report import Finding, parse_stage_report
+from loregarden.services.stages.stage_report import Finding, parse_stage_report
 from loregarden.services.workflow_state import stages_up_to_done_json
 from sqlmodel import Session, select
 
@@ -194,7 +194,7 @@ def _complete(db_session: Session, ticket: Ticket, stdout: str, *, agent_id: str
         workspace_id=ticket.workspace_id,
         agent_id=agent_id,
         stage_key="test-break",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()
@@ -284,3 +284,18 @@ def test_a_run_settled_twice_is_recorded_once(db_session, at_test_break):
 
     assert settled is not None and settled.status == "pass"
     assert len(_decisions(db_session, at_test_break, "reject_not_admitted")) == 1
+
+
+def test_a_resettled_unadmitted_reject_still_tells_the_lane_why(db_session, at_test_break):
+    run = _complete(
+        db_session,
+        at_test_break,
+        _stdout("needs_rework", findings=[], reroute_to_stage="test-design"),
+    )
+    settled = admit_run_report(
+        db_session, at_test_break, run, parse_stage_report(run.stdout or ""), priors=[]
+    )
+
+    assert settled is not None and settled.status == "pass"
+    assert unadmitted_reason([]) in (settled.reroute_context or "")
+    assert "'test-design'" in (settled.reroute_context or "")

@@ -21,7 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "client" / "src" / "assets" / "hive"
 
-SKINS = ("runeplace", "officeplace", "netplace", "starplace")
+# The office skin is not generated here: its art is imported (the office import script, and
+# characters through the sprite bundle), and a procedural pass would overwrite it.
+SKINS = ("runeplace", "netplace", "starplace")
 CASTS = ("worker", "planner", "implementer", "tester", "reviewer")
 STATIONS = ("planner_hq", "research", "coding", "testing", "deploy")
 ARTIFACTS = ("context", "diff")
@@ -37,15 +39,6 @@ PALETTES = {
         "c": (180, 64, 48),
         "d": (240, 220, 160),
         "accent": (80, 160, 220),
-    },
-    "officeplace": {
-        "bg": (200, 184, 150),
-        "ink": (40, 36, 32),
-        "a": (90, 130, 170),
-        "b": (220, 210, 190),
-        "c": (180, 70, 60),
-        "d": (70, 70, 70),
-        "accent": (240, 200, 80),
     },
     "netplace": {
         "bg": (18, 10, 28),
@@ -215,7 +208,6 @@ def draw_floor(skin: str) -> list[list[tuple[int, int, int, int]]]:
 
 PROMPTS = {
     "runeplace": "1990s fantasy RTS pixel art sprite, clean 32x32 game asset, limited palette, hard edges, transparent background, no text",
-    "officeplace": "retro office sitcom pixel art sprite, muted pastel, clean 32x32 game asset, hard edges, transparent background, no text",
     "netplace": "neon cyberpunk pixel art sprite, magenta cyan high contrast, clean 32x32 game asset, hard edges, transparent background, no text",
     "starplace": "sci-fi RTS Terran pixel art sprite, mechanical, clean 32x32 game asset, hard edges, transparent background, no text",
 }
@@ -325,40 +317,11 @@ def write_manifest(rel: dict) -> None:
     path.write_text(json.dumps(rel, indent=2) + "\n")
 
 
-def write_manifest_data_ts(all_rels: list[dict]) -> None:
-    """Keep client/src/lib/hive/manifestData.ts in sync for Jest/TS imports."""
-    ts_path = ROOT / "client" / "src" / "lib" / "hive" / "manifestData.ts"
-    lines = [
-        'import type { HiveSkinId } from "./skins";',
-        "",
-        "export type HiveManifestJson = {",
-        "  skin: string;",
-        "  floor: string;",
-        "  agents: Record<string, string>;",
-        "  stations: Record<string, string>;",
-        "  artifacts: Record<string, string>;",
-        "  events: Record<string, string>;",
-        "};",
-        "",
-        "export const HIVE_MANIFEST_DATA: Record<HiveSkinId, HiveManifestJson> = {",
-    ]
-    for rel in all_rels:
-        skin = rel["skin"]
-        blob = json.dumps(rel, indent=2)
-        # indent body under skin key
-        indented = "\n".join("  " + line if line else line for line in blob.splitlines())
-        lines.append(f"  {skin}: {indented[2:]},")
-    lines.append("};")
-    lines.append("")
-    ts_path.write_text("\n".join(lines))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--nano-banana", action="store_true", help="Attempt Gemini image gen when API key set")
     args = parser.parse_args()
 
-    all_rels: list[dict] = []
     for skin in SKINS:
         print(f"Generating {skin}...")
         rel = generate_procedural(skin)
@@ -376,11 +339,7 @@ def main() -> None:
                         write_png(OUT / skin / folder / f"{name}.png", size[0], size[1], px)
                         print(f"  nano-banana: {skin}/{folder}/{name}")
         write_manifest(rel)
-        all_rels.append(rel)
         print(f"  wrote manifest for {skin}")
-
-    write_manifest_data_ts(all_rels)
-    print("  wrote manifestData.ts")
 
     attribution = OUT / "ATTRIBUTION.md"
     attribution.write_text(

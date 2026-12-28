@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import httpx
 from loregarden.config import settings
+from loregarden.core.json_payload import as_object, objects_in
 from loregarden.services.discovery_cache import (
     ProbeAnswer,
     ProbeCache,
@@ -76,15 +77,9 @@ def _openai_models_url(openai_base_url: str) -> str:
 
 
 def _parse_native_models(payload: object) -> list[LmStudioChatModel]:
-    models = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return []
-
     found: list[LmStudioChatModel] = []
     seen: set[str] = set()
-    for entry in models:
-        if not isinstance(entry, dict):
-            continue
+    for entry in objects_in((as_object(payload) or {}).get("data")):
         model_type = str(entry.get("type") or "").lower()
         if model_type in {"embeddings", "embedding"}:
             continue
@@ -101,15 +96,9 @@ def _parse_native_models(payload: object) -> list[LmStudioChatModel]:
 
 def _parse_openai_models(payload: object) -> list[LmStudioChatModel]:
     """Fallback when native /api/v0 is unavailable — load state unknown."""
-    models = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return []
-
     found: list[LmStudioChatModel] = []
     seen: set[str] = set()
-    for entry in models:
-        if not isinstance(entry, dict):
-            continue
+    for entry in objects_in((as_object(payload) or {}).get("data")):
         model_id = str(entry.get("id") or entry.get("name") or "").strip()
         if not model_id or not is_chat_lmstudio_model(model_id) or model_id in seen:
             continue

@@ -129,27 +129,32 @@ export function collectMilestones(roots: TicketTreeNode[]): TicketTreeNode[] {
 interface Standing {
   approvals: number | undefined;
   blocked: number | undefined;
+  parked: number | undefined;
   pullRequests: WorkspacePullRequest[] | undefined;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const joinAnd = (parts: string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
 /**
  * The header's one sentence: what is waiting on a person, then where the PRs
- * stand. "14 approvals and 11 blocked tickets are waiting on you. 8 pull
- * requests are open and none is approved." Parts still loading are left out.
+ * stand. "14 approvals, 11 blocked tickets and 1 parked ticket are waiting on
+ * you. 8 pull requests are open and none is approved." Parts still loading are left out.
  */
-export function standingSentence({ approvals, blocked, pullRequests }: Standing): string {
+export function standingSentence({ approvals, blocked, parked, pullRequests }: Standing): string {
   const waiting = [
     approvals ? plural(approvals, "approval", "approvals") : "",
     blocked ? plural(blocked, "blocked ticket", "blocked tickets") : "",
+    parked ? plural(parked, "parked ticket", "parked tickets") : "",
   ].filter(Boolean);
   const first =
-    approvals === undefined || blocked === undefined
+    approvals === undefined || blocked === undefined || parked === undefined
       ? ""
       : waiting.length === 0
         ? "Nothing is waiting on you."
-        : `${waiting.join(" and ")} ${approvals + blocked === 1 ? "is" : "are"} waiting on you.`;
+        : `${joinAnd(waiting)} ${approvals + blocked + parked === 1 ? "is" : "are"} waiting on you.`;
 
   let second = "";
   if (pullRequests) {

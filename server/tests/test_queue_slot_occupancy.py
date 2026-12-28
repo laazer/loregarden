@@ -28,6 +28,7 @@ from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_slot_claims import RESERVATION_GRACE
 from loregarden.services.queue_status import build_queue_status
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 
 
 @pytest.fixture(name="session")
@@ -50,6 +51,10 @@ def _ticket(session: Session, workspace_id: str, code: str) -> Ticket:
     session.add(ticket)
     session.commit()
     session.refresh(ticket)
+    # A leaf with no acceptance criteria is held at every work driver
+    # (lg-work-model-2853 AC1), and this suite is about lane dispatch, not
+    # about the hold, so its tickets say they are runnable work.
+    make_runnable(session, ticket)
     return ticket
 
 
@@ -287,7 +292,7 @@ def test_promotion_leaves_lane_positions_alone(session, workspace):
     _lane_entry(session, ticket, 1, run_id=waiting_run.id)
 
     # Promotion dispatches for real, which would branch and launch an agent.
-    with patch("loregarden.services.run_service.schedule_agent_run"):
+    with patch("loregarden.services.runs.run_service.schedule_agent_run"):
         queue.promote_from_queue_sync()
 
     session.refresh(entry)

@@ -123,3 +123,51 @@ def test_the_exemption_belongs_to_its_ticket_alone(session, workspace, repo):
 
     assert finding.status is DoctorStatus.FAIL
     assert "lg-someone-else-1" in finding.finding
+
+
+# ---- lmkr-execution-leaves-13: loregarden's reload sentinel ----
+
+SENTINEL_TICKET = "lmkr-execution-leaves-13"
+
+
+def test_the_reload_sentinel_is_excused_where_it_was_swept_in(session, workspace, repo):
+    """loremaker's landing added loregarden's sentinel; 1e38206c removed it on purpose.
+
+    Without the exemption the doctor reports that landing lost forever, and the
+    operator re-diagnoses the same non-defect on every run.
+    """
+    excused = sorted(DELIVERED_IN_PART[SENTINEL_TICKET].files)
+    assert excused == ["server/.self-improve-restart"]
+    _done(session, workspace, SENTINEL_TICKET, _dropped_landing(repo, excused))
+
+    finding = check_landed_files_reach_base(session, workspace, repo)
+
+    assert finding.status is DoctorStatus.PASS
+    assert SENTINEL_TICKET in finding.finding
+    assert "server/.self-improve-restart" in finding.finding
+    assert "1e38206c" in finding.finding
+
+
+# ---- lg-milestone-that-1428: a shim the merged registry outgrew ----
+
+SHIM_TICKET = "lg-milestone-that-1428"
+
+
+def test_the_outgrown_shim_is_excused_where_the_merge_dropped_it(session, workspace, repo):
+    """1428's landing added a re-export shim; 2c3eb05b4 dropped it on purpose.
+
+    main's #1188 had grown worktree_invariants past the four names the shim
+    re-exported, so the merged registry could not import at all. The registry
+    now imports all six from the module itself, and the invariants are on main:
+    only the shim is absent, and the doctor must not report it lost forever.
+    """
+    excused = sorted(DELIVERED_IN_PART[SHIM_TICKET].files)
+    assert excused == ["server/loregarden/services/worktree_row_invariants.py"]
+    _done(session, workspace, SHIM_TICKET, _dropped_landing(repo, excused))
+
+    finding = check_landed_files_reach_base(session, workspace, repo)
+
+    assert finding.status is DoctorStatus.PASS
+    assert SHIM_TICKET in finding.finding
+    assert "worktree_row_invariants.py" in finding.finding
+    assert "2c3eb05b4" in finding.finding

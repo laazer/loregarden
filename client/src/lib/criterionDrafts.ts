@@ -10,28 +10,39 @@
  */
 export const MAX_ACCEPTANCE_CRITERIA = 12;
 
-/** One row of the criteria editor. `key` is local and stable across renames. */
+/** One row of the criteria editor. `key` is local and stable across renames.
+ *
+ * `id` is the criterion's stable server id, or "" for a row added here. It
+ * rides along through a rewording, so the save tells the server this is the
+ * same criterion in new words (and its old proof reads as stale). */
 export interface CriterionDraft {
   key: number;
   text: string;
   checked: boolean;
+  id: string;
 }
 
 let nextCriterionKey = 0;
 
-export function newCriterionDraft(text = '', checked = false): CriterionDraft {
+export function newCriterionDraft(text = '', checked = false, id = ''): CriterionDraft {
   nextCriterionKey += 1;
-  return { key: nextCriterionKey, text, checked };
+  return { key: nextCriterionKey, text, checked, id };
 }
 
-export function criteriaDrafts(criteria: string[], checked: string[]): CriterionDraft[] {
+/** `ids` pairs with `criteria` by position; a ticket read without them gives "" (new). */
+export function criteriaDrafts(criteria: string[], checked: string[], ids: string[] = []): CriterionDraft[] {
   const done = new Set(checked);
-  return criteria.map((text) => newCriterionDraft(text, done.has(text)));
+  return criteria.map((text, index) => newCriterionDraft(text, done.has(text), ids[index] ?? ''));
 }
 
 /** Trimmed, blanks dropped — mirrors the server's normalize_criteria. */
 export function draftCriteria(rows: CriterionDraft[]): string[] {
   return rows.map((row) => row.text.trim()).filter((text) => text.length > 0);
+}
+
+/** The id of each criterion `draftCriteria` keeps, in the same order. */
+export function draftCriterionIds(rows: CriterionDraft[]): string[] {
+  return rows.filter((row) => row.text.trim().length > 0).map((row) => row.id);
 }
 
 export function draftChecked(rows: CriterionDraft[]): string[] {

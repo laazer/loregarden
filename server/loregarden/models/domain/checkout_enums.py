@@ -74,6 +74,40 @@ class FollowMainState(StrEnum):
     REFUSED = "refused"
     #: Main's tip could not be fetched or the checkout could not be read.
     GIT_FAILED = "git_failed"
+    #: The checkout follows main, but `client/node_modules` is older than
+    #: `client/package-lock.json`: the post-merge `npm ci` failed or never ran.
+    DEPS_FAILED = "deps_failed"
 
 
-__all__ = ["BranchHolder", "DirtyCheckoutCause", "FollowMainState", "PrimaryCheckoutUse"]
+class ServerUpdatePhase(StrEnum):
+    """Where the server is on the way to running what landed (`services.server_update`)."""
+
+    #: Nothing is on its way, or nothing this server follows.
+    NONE = "none"
+    #: A change landed and waits for work in flight. New work still starts.
+    WAITING = "waiting"
+    #: As above, and no new work starts until the restart.
+    PAUSED = "paused"
+    #: The restart has been asked for; new work is held until it is over.
+    RESTARTING = "restarting"
+
+
+class WorktreeSetupSource(StrEnum):
+    """Where the steps that provisioned a worktree came from (`worktree_environment`)."""
+
+    #: The workspace's stored `worktree_setup_json`, which replaces detection whole.
+    WORKSPACE = "workspace"
+    #: The lockfiles the tree tracks.
+    DETECTED = "detected"
+    #: Nothing to install: no Python project the tree tracks needs one.
+    NONE = "none"
+
+
+__all__ = [
+    "BranchHolder",
+    "DirtyCheckoutCause",
+    "FollowMainState",
+    "PrimaryCheckoutUse",
+    "ServerUpdatePhase",
+    "WorktreeSetupSource",
+]

@@ -93,7 +93,12 @@ export function Dashboard() {
   const [importSlug, setImportSlug] = useState<string | null>(null);
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
 
-  const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: api.workspaces });
+  const workspaces = useQuery({
+    // Names the action in the cold-cache toast (api/queryClient.ts:40) instead of the generic "Load".
+    meta: { errorTitle: "Load workspaces" },
+    queryKey: ["workspaces"],
+    queryFn: api.workspaces,
+  });
   const archivedSlugs = useMemo(() => archivedWorkspaceSlugs(workspaces.data ?? []), [workspaces.data]);
   const activeWorkspaces = useMemo(
     () => (workspaces.data ?? []).filter((w) => !archivedSlugs.has(w.slug)),
@@ -160,6 +165,7 @@ export function Dashboard() {
             <DashboardWorkspacesPane
               workspaces={activeWorkspaces}
               archivedCount={archivedSlugs.size}
+              loadState={workspaces.status === "success" ? "ready" : workspaces.status}
               selected={workspace}
               allTicketCount={flatTickets.length}
               workflowTemplates={workflowTemplates.data}

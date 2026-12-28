@@ -10,7 +10,6 @@ import { NewWorkflowDialog } from "../components/studio/NewWorkflowDialog";
 import { WorkflowEditor } from "../components/studio/WorkflowEditor";
 import { WorkflowIndex } from "../components/studio/WorkflowIndex";
 import { PageTopbar } from "../components/TopbarPageSlot";
-import { TicketStudioPanel } from "../components/studio/TicketStudioPanel";
 import { GateStudioPanel } from "../components/studio/gates/GateStudioPanel";
 import { PaneSkeleton } from "../components/ui/PaneSkeleton";
 import { IndexLoadError } from "../components/studio/StudioIndex";
@@ -23,12 +22,10 @@ import {
 } from "../lib/useAppNavigation";
 import { isStudioNewResource, studioPath } from "../lib/appNavigation";
 import { useUiStore } from "../state/uiStore";
-import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
 
 const SECTIONS = [
   ["agents", "Agents", "Agent Studio"],
   ["workflows", "Workflows", "Workflow Studio"],
-  ["tickets", "Tickets", "Ticket Studio"],
   ["gates", "Gates", "Gate Studio"],
 ] as const;
 
@@ -55,10 +52,9 @@ export function StudioPage() {
   });
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
   const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: api.workspaces });
-  const runtimeOptions = useRuntimeOptionsQuery({ queryKey: ["runtime-options"] });
 
-  // Inherit the app-wide active workspace so Ticket Studio (and its Smart import)
-  // opens on the workspace the user is already working in, not the first in the list.
+  // Inherit the app-wide active workspace so Gate Studio opens on the workspace
+  // the user is already working in, not the first in the list.
   // "all" has no single active workspace, so fall back to the first one.
   const activeWorkspace = useUiStore((s) => s.workspace);
   const activeWorkspaceSlug =
@@ -82,17 +78,6 @@ export function StudioPage() {
   }, [tab, resourceSlug, workflows.data]);
 
   const body = () => {
-    if (tab === "tickets") {
-      return (
-        <div className="studio-shell">
-          <TicketStudioPanel
-            workspaces={workspaces.data ?? []}
-            runtimeOptions={runtimeOptions.data}
-            workspaceSlug={activeWorkspaceSlug}
-          />
-        </div>
-      );
-    }
     if (tab === "gates") {
       return (
         <GateStudioPanel

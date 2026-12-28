@@ -25,7 +25,12 @@ from loregarden.agents.executors.tool_auto_approve import is_auto_approved_mcp_t
 from loregarden.core import auth
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.ui_action_tools import invoke_ui_action
-from loregarden.services.ui_action_broker import UiActionBroker, UiActionFailure, ui_action_broker
+from loregarden.services.ui_action_broker import (
+    INVOKE_TIMEOUT_SECONDS,
+    UiActionBroker,
+    UiActionFailure,
+    ui_action_broker,
+)
 from loregarden.services.ui_action_catalog import CATALOG, UiAction, UiActionEffect, UiPage
 from starlette.websockets import WebSocketDisconnect
 from tests.mcp_helpers import call_mcp
@@ -228,10 +233,15 @@ def test_an_action_no_tab_offers_says_what_to_do_first():
     ],
 )
 def test_every_way_a_tab_can_fail_reaches_the_agent_by_name(reply: str, failure: UiActionFailure):
+    # The fake tab answers (or closes) inside `send`, before the broker waits, so
+    # only the silent tab meets the deadline — and a zero one expires at once
+    # rather than after a wait a loaded machine could stretch.
+    timeout = 0.0 if reply == "silent" else INVOKE_TIMEOUT_SECONDS
+
     async def scenario():
         broker = UiActionBroker()
         _tab(broker, "t", {UiAction.NAVIGATE_PAGE}, reply=reply)
-        outcome = await broker.invoke(UiAction.NAVIGATE_PAGE, {"page": "queue"}, timeout=0.2)
+        outcome = await broker.invoke(UiAction.NAVIGATE_PAGE, {"page": "queue"}, timeout=timeout)
         return outcome, broker
 
     outcome, broker = asyncio.run(scenario())
@@ -241,18 +251,28 @@ def test_every_way_a_tab_can_fail_reaches_the_agent_by_name(reply: str, failure:
 
 
 def test_a_tab_cannot_answer_for_a_request_it_was_not_sent():
+    # The forged reply must leave the request open for the tab it was sent to,
+    # whose own answer is the one the agent gets: no deadline has to pass to
+    # show the forgery was ignored.
     async def scenario():
         broker = UiActionBroker()
         _tab(broker, "asked", {UiAction.NAVIGATE_PAGE}, reply="silent")
         _tab(broker, "imposter", set())
-        task = asyncio.create_task(broker.invoke(UiAction.NAVIGATE_PAGE, {}, timeout=0.3))
-        await asyncio.sleep(0.05)
+        task = asyncio.create_task(broker.invoke(UiAction.NAVIGATE_PAGE, {}))
+        for _ in range(100):  # until the invoke has sent its frame and is waiting
+            if broker._pending:
+                break
+            await asyncio.sleep(0)
         request_id = next(iter(broker._pending))
         broker.resolve("imposter", request_id, True, "forged", "")
-        return await task
+        await asyncio.sleep(0)
+        still_open = not task.done() and request_id in broker._pending
+        broker.resolve("asked", request_id, True, "genuine", "")
+        return still_open, await task
 
-    outcome = asyncio.run(scenario())
-    assert outcome.failure == UiActionFailure.TIMEOUT
+    still_open, outcome = asyncio.run(scenario())
+    assert still_open, "a forged reply closed a request the imposter was never sent"
+    assert outcome.ok and outcome.result == "genuine" and outcome.tab_id == "asked"
 
 
 # --------------------------------------------------------------------------- #

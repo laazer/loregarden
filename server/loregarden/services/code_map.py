@@ -82,7 +82,8 @@ def lookup_entries(text: str) -> list[MapEntry]:
     return entries
 
 
-def _resolve(repo_root: Path, path: str) -> Path | None:
+def resolve_map_path(repo_root: Path, path: str) -> Path | None:
+    """The file a map path names; the map writes most of them from the package root."""
     for root in _SEARCH_ROOTS:
         candidate = repo_root / root / path if root else repo_root / path
         if candidate.exists():
@@ -127,7 +128,7 @@ def verify_code_map(repo_root: Path) -> list[MapDrift]:
     for entry in lookup_entries(text):
         bodies: list[str] = []
         for path in entry.paths:
-            resolved = _resolve(repo_root, path)
+            resolved = resolve_map_path(repo_root, path)
             if resolved is None:
                 drift.append(MapDrift(entry=entry.task, detail=f"{path} does not exist"))
                 continue
@@ -167,5 +168,7 @@ def code_map_reference(repo_root: Path) -> str:
         f"`{MAP_FILENAME}`, in the root of the tree you are working in, is this repo's own "
         "map of itself: a structure tree under `## STRUCTURE`, and a task-to-file index "
         f"under `## WHERE TO LOOK`. Read it before searching for where something lives — "
-        "it is parsed and drift-checked against the code, so it is not a stale comment."
+        "it is parsed and drift-checked against the code, so it is not a stale comment. "
+        "For one symbol, `loregarden_find_code` answers with its path and line; a recursive "
+        "search of the whole tree is recorded on your run with the files it covered."
     )

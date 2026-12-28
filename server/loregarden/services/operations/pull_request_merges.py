@@ -28,8 +28,8 @@ from loregarden.services.pull_request_merge import (
     MergeFailed,
     merge_and_clean_up,
 )
-from loregarden.services.ticket_pull_request import ticket_pull_request
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_pull_request import ticket_pull_request
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

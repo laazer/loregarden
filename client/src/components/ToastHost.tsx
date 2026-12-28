@@ -28,8 +28,10 @@ declare global {
   }
 }
 
+// An error is "!" in a red chip, never "✕": the toast's own close button is a
+// ✕, and the two side by side read as two ways to dismiss it.
 const TONE_GLYPH: Record<Toast["tone"], string> = {
-  error: "✕",
+  error: "!",
   warning: "⚠",
   success: "✓",
   info: "ℹ",
@@ -160,7 +162,7 @@ function ToastItem({
       {/* No message, no control: a disabled button is a promise the surface
           cannot keep, and it costs a tab stop to say so. */}
       {toast.message ? (
-        <CopyValueButton value={toast.message} what={copyWhat} />
+        <CopyValueButton value={toast.copyMessage ?? toast.message} what={copyWhat} />
       ) : null}
       <IconCloseButton onClick={handleClose} aria-label={dismissLabel} />
     </m.div>

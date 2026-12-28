@@ -1,0 +1,37 @@
+/* A run of control-plane notices: one toggle over the earlier ones, the newest in full. */
+.lg-notice-run {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lg-notice-run-toggle {
+  align-self: flex-start;
+  margin-left: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 999px;
+  background: var(--bg1);
+  color: var(--txm);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.lg-notice-run-toggle:hover {
+  color: var(--tx);
+}
+
+.lg-notice-run-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.lg-notice-run-earlier {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lg-notice-run-earlier[hidden] {
+  display: none;
+}

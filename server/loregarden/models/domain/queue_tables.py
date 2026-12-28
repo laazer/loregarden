@@ -1,11 +1,10 @@
-"""The queue's own tables: lane slots, parked entries, and saved snapshots.
+"""The queue's own tables: lane slots and parked entries.
 
 Split out of ``tables`` when a typed `entry_kind` pushed that module past its
 1500-line cap. This is the group that came out because it is the one being
 edited, and it is cohesive: `queued_runs` holds two regimes at once (a lane entry
-and a shared-queue entry), `agent_slots` records which of them a lane is running,
-and `queue_snapshots` stores a whole queue's state. They are read and written
-together and by nothing else.
+and a shared-queue entry), and `agent_slots` records which of them a lane is running.
+They are read and written together and by nothing else.
 
 Re-exported from ``models.domain``, so every existing import site is unchanged.
 
@@ -72,6 +71,9 @@ class QueuedRun(SQLModel, table=True):
     )
     #: Which lane this entry waits in. Each slot is its own serial pipeline.
     slot_number: int = Field(default=1, index=True)
+    #: Whether a person put this entry in this lane. False for one the server
+    #: placed, which a free empty lane may take (`lane_takeover`).
+    lane_chosen: bool = True
     #: Order *within the lane*, not across the board.
     position: int = 0
     #: Answers from the dialog that queued this, honoured whenever the lane
@@ -143,20 +145,6 @@ class QueuedRun(SQLModel, table=True):
     #: When someone acknowledged this entry's blocked/failed outcome on the lane
     #: card. Null while it still needs attention — the lane keeps showing it.
     dismissed_at: datetime | None = None
-    created_at: datetime = Field(default_factory=utcnow)
-
-
-class QueueSnapshot(SQLModel, table=True):
-    __tablename__ = "queue_snapshots"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    name: str = ""
-    description: str = ""
-    queue_state_json: str = "[]"
-    stats_json: str = "{}"
-    tags: str = ""
-    created_by: str = ""
     created_at: datetime = Field(default_factory=utcnow)
 
 

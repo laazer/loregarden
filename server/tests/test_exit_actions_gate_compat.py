@@ -75,3 +75,83 @@ def test_a_stage_with_no_exit_actions_opens_no_gate():
     )
 
     assert resolve_exit_actions(stage, None).human_required_actions == []
+
+
+#: The `survey` stage of the live `reference-survey` template, copied verbatim
+#: rather than invented: it is the real writer that omits both exit-action
+#: fields. That template was created 2026-10-22, after the 0138 window closed,
+#: so the omission is a writer's silence and not window damage — but it is the
+#: shape the audit for lg-carry-product-886 had to classify by hand, and this
+#: is what keeps the classification true.
+FIELDLESS_TEMPLATE_STAGE = {
+    "agent_id": "reference_surveyor",
+    "key": "survey",
+    "name": "Survey pass",
+    "order": 1,
+    "skill_name": "reference-survey",
+}
+
+
+def test_a_stage_missing_the_exit_action_fields_entirely_opens_no_gate():
+    """Absent is not the same input as explicitly False, and only this path is live.
+
+    The control above hands `exit_actions_enabled: False` in, so it exercises a
+    value the writer supplied. Real template rows supply neither key, and the
+    gate they open is decided by the model's defaults instead. Parsed through
+    JSON, the way `stages_json` reaches the code.
+    """
+    stage = WorkflowStageDef.model_validate(json.loads(json.dumps(FIELDLESS_TEMPLATE_STAGE)))
+
+    # Both fields, not just the resolution: `resolve_exit_actions` short-circuits
+    # on the empty action list, so flipping the `exit_actions_enabled` default to
+    # True would keep every assertion below green while every *other* reader of
+    # the flag began calling an actionless stage gated.
+    assert stage.exit_actions_enabled is False
+    assert stage.exit_actions == []
+
+    resolution = resolve_exit_actions(stage, None)
+
+    assert resolution.human_required_actions == []
+    assert resolution.assigned_actions == []
+    assert resolution.allowed_actions == []
+
+
+def test_the_studio_model_defaults_the_absent_fields_the_same_way():
+    """`studio_workflows` is one of the four tables 0138 rewrote, read by the other model.
+
+    The test above covers `workflow_templates` only. Nothing stops
+    `StudioWorkflowStage` from redeclaring either field with a different
+    default, and the suite would stay green while studio rows read as gated.
+    """
+    stage = StudioWorkflowStage.model_validate({"key": "survey", "name": "Survey pass"})
+
+    assert stage.exit_actions_enabled is False
+    assert stage.exit_actions == []
+
+
+@pytest.mark.parametrize("model", [WorkflowStageDef, StudioWorkflowStage])
+def test_actions_without_the_flag_are_rejected_not_read_as_ungated(model):
+    """The half-absent shape is the silent ungate the whole module exists to stop.
+
+    Omitting both fields is safe *because* omitting only the flag is refused: a
+    stage that lists an operator sign-off and leaves `exit_actions_enabled` to
+    its False default would otherwise advance with the gate shut off, which is
+    indistinguishable afterwards from one nobody had to approve.
+    """
+    half = {
+        "key": "gate",
+        "name": "Quality Gate",
+        "exit_actions": [
+            {
+                "key": "legacy-stage-sign-off",
+                "label": "Approve Quality Gate completion",
+                "requirement": {
+                    "kind": "operator_judgment",
+                    "decision_prompt": "Approve completion of stage 'Quality Gate'.",
+                },
+            }
+        ],
+    }
+
+    with pytest.raises(ValidationError, match="exit_actions_enabled must be true"):
+        model.model_validate(half)

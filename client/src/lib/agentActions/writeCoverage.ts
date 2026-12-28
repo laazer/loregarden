@@ -61,9 +61,14 @@ export const API_WRITE_COVERAGE = {
   queueResearchPicks: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   reviewSourceNow: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   linkSourceTargets: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
+  // action unserve_workspace, the same service write.
+  unserveSourceWorkspace: { kind: "mcp_tool", tool: "loregarden_survey_queue" },
   // Keeping or dropping a proposal decides the admission card an agent's find waits on.
   keepSource: { kind: "human_only", reason: GATE },
   dropSource: { kind: "human_only", reason: GATE },
+  // No `UiAction` entry and no survey MCP tool: registering an action in order to refuse it would advertise a
+  // permanent delete to every agent through `loregarden_list_ui_actions`.
+  deleteLibrarySource: { kind: "human_only", reason: DELETES },
   // Project areas: an agent can name one (create.area on loregarden_survey_write)
   // but cannot yet add or edit the catalog itself.
   addReferenceArea: { kind: "gap" },
@@ -101,6 +106,7 @@ export const API_WRITE_COVERAGE = {
   buildTerminalHandoffCommand: { kind: "not_a_write", reason: DRAFT },
   buildExternalHarnessPrompt: { kind: "not_a_write", reason: DRAFT },
   setTicketRuntime: { kind: "agent_action", action: "ticket.set_runtime" },
+  setTicketConceptual: { kind: "mcp_tool", tool: "loregarden_set_ticket_conceptual" },
   setTriageRuntime: { kind: "agent_action", action: "triage.set_runtime" },
   sendTriageMessage: { kind: "not_agent_driven", reason: CONVERSATION },
   stopTriageTurn: { kind: "not_agent_driven", reason: CONVERSATION },
@@ -126,6 +132,8 @@ export const API_WRITE_COVERAGE = {
   restoreWorkspace: { kind: "agent_action", action: "workspace.restore" },
   setWorkspaceTemplate: { kind: "agent_action", action: "workspace.set_workflow" },
   setWorkspaceRuntime: { kind: "agent_action", action: "workspace.set_runtime" },
+  setFallbackChain: { kind: "agent_action", action: "workspace.set_fallback_chain" },
+  clearProviderUnavailable: { kind: "agent_action", action: "workspace.clear_adapter_unavailable" },
   updateWorkspaceGates: { kind: "human_only", reason: OVERSIGHT },
   testWorkspaceGates: { kind: "not_a_write", reason: DRAFT },
   updateGitAutomation: { kind: "human_only", reason: OVERSIGHT },
@@ -164,23 +172,6 @@ export const API_WRITE_COVERAGE = {
   publishStudioWorkflow: { kind: "human_only", reason: OVERSIGHT },
   restoreStudioWorkflowVersion: { kind: "human_only", reason: OVERSIGHT },
 
-  // Ticket Studio — a conversation with the scoping agent; its outcome, a
-  // ticket, is reachable through loregarden_create_ticket.
-  createTicketStudioSession: { kind: "not_agent_driven", reason: CONVERSATION },
-  updateTicketStudioSession: { kind: "not_agent_driven", reason: CONVERSATION },
-  deleteTicketStudioSession: { kind: "human_only", reason: DELETES },
-  setTicketStudioRuntime: { kind: "not_agent_driven", reason: CONVERSATION },
-  updateTicketStudioDraft: { kind: "not_agent_driven", reason: CONVERSATION },
-  sendTicketStudioMessage: { kind: "not_agent_driven", reason: CONVERSATION },
-  requestTicketStudioClarifications: { kind: "not_agent_driven", reason: CONVERSATION },
-  saveTicketStudioClarifications: { kind: "not_agent_driven", reason: CONVERSATION },
-  stopTicketStudioTurn: { kind: "not_agent_driven", reason: CONVERSATION },
-  generateTicketStudioScope: { kind: "not_agent_driven", reason: CONVERSATION },
-  commitTicketStudioSession: { kind: "not_agent_driven", reason: CONVERSATION },
-  setTicketStudioReferenceRepos: { kind: "not_agent_driven", reason: CONVERSATION },
-  generateTicketStudioSurvey: { kind: "not_agent_driven", reason: CONVERSATION },
-  saveTicketStudioSurvey: { kind: "not_agent_driven", reason: CONVERSATION },
-
   // Ticket edges (ticketEdgeApi)
   addDependency: { kind: "mcp_tool", tool: "loregarden_link_dependency" },
   removeDependency: { kind: "mcp_tool", tool: "loregarden_unlink_dependency" },
@@ -205,6 +196,12 @@ export const API_WRITE_COVERAGE = {
   setAutopilot: { kind: "mcp_tool", tool: "loregarden_set_initiative_autopilot" },
   // The same tool takes a milestone or parent ticket's id.
   setTicketAutopilot: { kind: "mcp_tool", tool: "loregarden_set_initiative_autopilot" },
+  // Drive decides when an agent is woken; the operator turns it on, so a thread
+  // cannot keep itself awake (the server refuses it over MCP for the same reason).
+  setDrive: {
+    kind: "human_only",
+    reason: "decides when an agent is woken unasked; the operator's call, not a thread's",
+  },
   startInitiativeWork: { kind: "mcp_tool", tool: "loregarden_start_initiative_work" },
   markNeedsPerson: { kind: "mcp_tool", tool: "loregarden_mark_needs_person" },
   sendPlannerMessage: { kind: "not_agent_driven", reason: CONVERSATION },
@@ -224,7 +221,4 @@ export const API_WRITE_COVERAGE = {
   },
 
   // Reference repositories
-  addReferenceRepo: { kind: "agent_action", action: "reference_repo.add" },
-  syncReferenceRepo: { kind: "agent_action", action: "reference_repo.sync" },
-  deleteReferenceRepo: { kind: "human_only", reason: DELETES },
 } satisfies Partial<Record<keyof typeof api, WriteCoverage>>;

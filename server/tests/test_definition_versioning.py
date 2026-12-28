@@ -51,11 +51,37 @@ def test_seed_builtin_agents_is_idempotent(db_session: Session):
 
 
 def test_seed_wires_registry_model_pin(db_session: Session):
+    """A registry `claude_model` seeds the DB column every reader spells
+    `default_model`.
+
+    This used to assert it on `triage`'s `haiku`. That pin is gone — the triage
+    agent's only lanes are one-shot chat lanes that exist to drive `loregarden_*`
+    MCP tools, and `haiku` is this repo's own `WEAK_MCP_CLAUDE_MODELS` entry, so
+    `20261112_triage_agent_model_for_chat_lanes` cleared the row and the registry
+    entry alongside it (lg-milestone-that-1428 AC6). It was only ever safe
+    because `build_triage_invocation` ignored the agent tier, and that is the
+    defect that ticket fixed. So the wiring is asserted on a pin that is still
+    live and still aimed at a lane that honours it.
+    """
+    static_qa = db_session.exec(select(StudioAgent).where(StudioAgent.slug == "static_qa")).first()
+    assert static_qa is not None
+    assert static_qa.default_model == "sonnet"  # registry claude_model, now effective
+    assert static_qa.built_in is True
+    assert static_qa.version == 1
+
+
+def test_seed_leaves_the_triage_agent_unpinned(db_session: Session):
+    """The other half of the same change: a cleared pin stays cleared.
+
+    With the agent tier now reaching one-shot argv, a `haiku` pin here would
+    re-model every Baxter chat surface onto a model that cannot drive the MCP
+    tools those surfaces exist for. Whoever wants Baxter cheaper files that with
+    a measurement (lg-milestone-that-1428 AC6).
+    """
     triage = db_session.exec(select(StudioAgent).where(StudioAgent.slug == "triage")).first()
     assert triage is not None
-    assert triage.default_model == "haiku"  # registry claude_model, now effective
+    assert triage.default_model == ""
     assert triage.built_in is True
-    assert triage.version == 1
 
 
 def test_agent_edit_bumps_version_and_appends_history(db_session: Session):

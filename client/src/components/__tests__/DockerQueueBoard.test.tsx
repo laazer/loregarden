@@ -152,7 +152,7 @@ describe("DockerQueueBoard", () => {
         status={status({
           holders: [lease()],
           waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 4 })],
-          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3 }],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 4, free: 3, outside_load: 0 }],
         })}
         {...idle}
       />,
@@ -164,6 +164,25 @@ describe("DockerQueueBoard", () => {
     // The free-slot line carries the same reason, so it cannot read as room.
     expect(screen.getByTestId("docker-free-slots")).toHaveTextContent(
       "needs 4 cpus, 3 cpus free on the machine",
+    );
+  });
+
+  it("names outside load when it is what left the head with no cpus free", () => {
+    // 2026-12-02: the board showed 5 cpus available and the head "0 free" with
+    // nothing saying the other 5 were busy outside the ledger.
+    render(
+      <DockerQueueBoard
+        status={status({
+          holders: [lease()],
+          waiting: [lease({ lease_id: "w1", status: "waiting", position: 1, cpus: 2 })],
+          head_shortfall: [{ pool: "host", resource: "cpus", needed: 2, free: 0, outside_load: 5 }],
+        })}
+        {...idle}
+      />,
+    );
+
+    expect(screen.getByTestId("docker-head-reason")).toHaveTextContent(
+      "needs 2 cpus, 0 cpus free on the machine (5 cpus busy outside the ledger)",
     );
   });
 

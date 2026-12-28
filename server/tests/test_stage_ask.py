@@ -1,4 +1,4 @@
-"""A running stage asks an earlier stage on its ticket one question (`services.stage_ask`)."""
+"""A running stage asks an earlier stage on its ticket one question (`services.stages.stage_ask`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loregarden.agents.cli_adapters import ran_on_claude
+from loregarden.agents.cli_claude import ran_on_claude
 from loregarden.agents.mcp_context import build_mcp_run_context
 from loregarden.agents.stage_digest import earlier_stage_runs
 from loregarden.config import settings
@@ -24,9 +24,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import stage_ask
 from loregarden.services.rework_resume import _prior_run
 from loregarden.services.session_prompt import keep_session_prompt, session_prompt_path
+from loregarden.services.stages import stage_ask
 from loregarden.testing.factories import make_orchestration_run
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
@@ -358,6 +358,7 @@ def test_the_prompt_offers_the_ask_to_producers_and_not_to_judges(db_session, ti
             workspace=workspace,
             stage_def=WorkflowStageDef(key="implement", name="Implement", order=6),
             transport=ControlPlaneTransport.MCP,
+            adapter="claude",
             offer_stage_ask=offer,
         )
 

@@ -54,6 +54,11 @@ TRANSITION_EVENTS: tuple[EventType, ...] = (
     # decision is the thing a person most wants to question on an
     # unattended run (lg-workflow-integrity-734).
     EventType.ORCHESTRATOR_DECISION,
+    # By the same rule: `is_conceptual` holds only the CURRENT value, so the
+    # fact that a piece slid back, and the written reason which unknown
+    # surfaced, exist in no column. A scope sliding back is a decision, and
+    # these rows are its only record (lg-work-model-2853 AC3).
+    EventType.PIECE_CONCEPTUAL_CHANGED,
 )
 
 
@@ -91,6 +96,9 @@ class EventBus:
         session.commit()
         return session.get(DomainEvent, event.id) or event
 
+    # py-clone: allow - `add` is `publish` without the commit, so the two take the same
+    # explicit keywords on purpose; sharing them needs a **kwargs bag, which hides a
+    # mistyped field from every caller of the bus.
     def add(
         self,
         session: Session,

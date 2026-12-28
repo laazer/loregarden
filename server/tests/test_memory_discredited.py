@@ -8,11 +8,8 @@ import sqlite3
 import pytest
 from loregarden.mcp.tool_ids import AUTO_APPROVED_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import execute_tool
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from sqlmodel import Session
 
 
@@ -124,8 +121,8 @@ def test_undiscredit_restores_the_read_paths(vault_dir, tmp_path):
         workspace_slug="lg",
         discredited=True,
     )
-    assert service.search("Recoverable", workspace_slug="lg")["graph"] == []
-    assert service.search("Recoverable", workspace_slug="lg")["obsidian"] == []
+    assert service.search("Recoverable", workspace_slugs=["lg"])["graph"] == []
+    assert service.search("Recoverable", workspace_slugs=["lg"])["obsidian"] == []
 
     service.upsert_memory(
         node_id=node_id,
@@ -134,8 +131,8 @@ def test_undiscredit_restores_the_read_paths(vault_dir, tmp_path):
         workspace_slug="lg",
         discredited=False,
     )
-    graph_hits = service.search("Recoverable", workspace_slug="lg")["graph"]
-    obsidian_hits = service.search("Recoverable", workspace_slug="lg")["obsidian"]
+    graph_hits = service.search("Recoverable", workspace_slugs=["lg"])["graph"]
+    obsidian_hits = service.search("Recoverable", workspace_slugs=["lg"])["obsidian"]
     assert [row["title"] for row in graph_hits] == ["Recoverable fact"]
     # Cutover R6 — durable memory is graph-only in search; vault export is not a peer hit.
     assert obsidian_hits == []

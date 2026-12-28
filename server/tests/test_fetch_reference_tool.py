@@ -47,6 +47,7 @@ Contract this file pins, beyond the ticket description:
 
 import ast
 import json
+import logging
 import socket
 from contextlib import nullcontext
 from datetime import timedelta
@@ -320,6 +321,21 @@ def test_redirect_to_link_local_is_blocked_and_never_fetched(session, resolver):
     _assert_kind(payload, ReferenceFetchError.BLOCKED)
     _assert_self_classifying(payload)
     assert _get_row(session, "https://docs.example/a") is None
+
+
+def test_a_blocked_redirect_is_logged_as_a_warning(session, resolver, caplog):
+    def route(request):
+        return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data"})
+
+    _requests, transport = _transport(route)
+    with caplog.at_level(logging.WARNING, logger=reference_cache.logger.name):
+        reference_cache.fetch_reference(session, "https://docs.example/a", transport=transport)
+
+    assert [
+        r
+        for r in caplog.records
+        if r.name == reference_cache.logger.name and r.levelno == logging.WARNING
+    ]
 
 
 def test_redirect_to_a_privately_resolving_host_is_blocked_and_never_fetched(session, resolver):

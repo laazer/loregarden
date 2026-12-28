@@ -29,7 +29,7 @@ CAPPED_ASSETS: dict[str, tuple[Callable[[ControlPlaneTransport], str], int]] = {
         CONTROL_PLANE_MODULE_CAP,
     ),
     "memory protocol module": (
-        lambda _transport: load_memory_protocol_doc(settings.agent_context_dir),
+        lambda _transport: load_memory_protocol_doc(),
         MEMORY_PROTOCOL_MODULE_CAP,
     ),
     "chat UI primitives": (

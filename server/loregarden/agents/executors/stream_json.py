@@ -10,6 +10,8 @@ import json
 import logging
 from typing import Any
 
+from loregarden.core.json_payload import as_list, as_text, parse_object
+
 logger = logging.getLogger(__name__)
 
 
@@ -18,12 +20,10 @@ def parse_ndjson_line(line: str) -> dict[str, Any] | None:
     if not line:
         return None
     try:
-        payload = json.loads(line)
-    except json.JSONDecodeError:
+        # A CLI line may be any JSON value; only an object is a stream-json message.
+        return parse_object(line)
+    except json.JSONDecodeError:  # silent-ok: a non-JSON line is not a stream-json message
         return None
-    # A CLI line may be any JSON value; only an object is a stream-json message.
-    is_message = isinstance(payload, dict)  # py-org: allow-isinstance - foreign CLI output
-    return payload if is_message else None
 
 
 def build_control_response(
@@ -77,11 +77,11 @@ def result_failure_text(payload: dict[str, Any]) -> str:
     is "Invalid API key · Please run /login") and writes nothing to stderr, so
     without this a failed run reaches the operator as a bare "Agent run failed".
     """
-    result = payload.get("result")
-    if isinstance(result, str) and result.strip():  # py-org: allow-isinstance - foreign CLI payload
+    result = as_text(payload.get("result"))
+    if result and result.strip():
         return result.strip()
-    errors = payload.get("errors")
-    if isinstance(errors, list):  # py-org: allow-isinstance - foreign CLI payload
+    errors = as_list(payload.get("errors"))
+    if errors is not None:
         text = "; ".join(str(error).strip() for error in errors if str(error).strip())
         if text:
             return text
@@ -99,11 +99,10 @@ def parse_stored_tool_input(raw: str) -> dict[str, Any]:
     if not raw or raw == "{}":
         return {}
     try:
-        parsed = json.loads(raw)
+        parsed = parse_object(raw)
     except json.JSONDecodeError:
         # An unparseable payload becomes an empty tool input, which is what the
         # approver sees and what an always-allow rule would be written from.
         logger.exception("Stored tool input is not valid JSON; treating as empty input")
         return {}
-    is_object = isinstance(parsed, dict)  # py-org: allow-isinstance - stored CLI tool input
-    return parsed if is_object else {}
+    return parsed if parsed is not None else {}

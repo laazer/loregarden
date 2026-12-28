@@ -27,15 +27,20 @@ from loregarden.services.initiative_autopilot import run_autopilot, set_autopilo
 from loregarden.services.initiative_graph import build_plan
 from loregarden.services.initiative_service import load_plan_root
 from loregarden.services.orchestrator_decisions import decisions_of
-from loregarden.services.ticket_deferral import (
+from loregarden.services.tickets.ticket_deferral import (
     DeferralRefused,
     defer_ticket,
     undefer_ticket,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_rollup import BLOCKED_UNDER_NOTE, DEFERRED_NOTE, reconcile_parent
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_rollup import (
+    BLOCKED_UNDER_NOTE,
+    DEFERRED_NOTE,
+    reconcile_parent,
+)
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
+from tests.factories import make_runnable
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
     NOW,
     _queued,
@@ -67,6 +72,10 @@ def tree(db_session: Session, workspaces):
     blocker.state = TicketState.BLOCKED
     db_session.add(blocker)
     db_session.commit()
+    # Both are runnable work: a criteria-less leaf is never picked by the
+    # autopilot at all (lg-work-model-2853 AC1), and the sweeps below are about
+    # what a DEFERRAL does to the pick order, not about the start hold.
+    make_runnable(db_session, blocker, dependent)
     TicketDependencyService(db_session).add_dependency(dependent.id, blocker.id, created_by="t")
     return root, blocker, dependent, here
 
@@ -267,6 +276,7 @@ def test_a_sweep_that_finished_something_starts_the_next_until_the_bound(db_sess
         ticket.state = TicketState.BLOCKED
         db_session.add(ticket)
         db_session.commit()
+        make_runnable(db_session, ticket)
         defer_ticket(db_session, ticket, REASON, actor="t")
         extra.append(ticket)
     for ticket in (blocker, dependent):
@@ -316,7 +326,7 @@ def test_no_sweep_while_a_retried_ticket_is_in_flight(db_session, swept):
 
 
 def _running():
-    from loregarden.services.ticket_activity import TicketActivity
+    from loregarden.services.tickets.ticket_activity import TicketActivity
 
     return TicketActivity.RUNNING
 

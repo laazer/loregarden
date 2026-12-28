@@ -1,6 +1,6 @@
 import subprocess
 
-from loregarden.services.run_errors import agent_timeout_message, normalize_timeout_stderr
+from loregarden.services.runs.run_errors import agent_timeout_message, normalize_timeout_stderr
 
 
 def test_agent_timeout_message():
@@ -23,3 +23,13 @@ def test_cli_timeout_handler_does_not_append_subprocess_detail():
     msg = agent_timeout_message(timeout)
     assert str(exc) not in msg
     assert msg == "Agent timed out after 600s"
+
+
+def test_a_timeout_message_with_trailing_detail_is_cut_to_the_message():
+    noisy = "  Agent timed out after 600s\nstream closed: broken pipe  "
+    assert normalize_timeout_stderr(noisy, timeout_seconds=600) == "Agent timed out after 600s"
+
+
+def test_trailing_detail_is_kept_without_the_runs_timeout():
+    noisy = "Agent timed out after 600s\nstream closed: broken pipe"
+    assert normalize_timeout_stderr(f"  {noisy}  ") == noisy

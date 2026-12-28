@@ -37,7 +37,7 @@ from pathlib import Path
 if __package__:
     from loregarden.agents.shared_stash_guard import command_of, respond, shell_commands
 else:  # run as a hook script: its directory is on the path, the package is not
-    from shared_stash_guard import (  # type: ignore[no-redef]
+    from shared_stash_guard import (
         command_of,
         respond,
         shell_commands,
@@ -48,6 +48,7 @@ _CAPACITY_RUN = Path(__file__).resolve().parents[3] / ".lefthook" / "scripts" / 
 #: Programs that take a runner's name as text to look for or print, not to run.
 _READERS = frozenset(
     {"grep", "rg", "ag", "git", "echo", "printf", "cat", "sed", "awk", "which", "npm"}
+    | {"pkill", "pgrep", "killall"}
 )
 _WORKERS = re.compile(r"(?:-n|--numprocesses|-w|--maxWorkers)=?(.*)\Z")
 _JEST_NARROWS = re.compile(
@@ -136,10 +137,13 @@ def denial(command: str) -> str:
                 return _REASON.format(
                     form=form, wrapper=_CAPACITY_RUN, example=_example(form.split()[0])
                 )
-    except (
-        RecursionError
-    ):  # silent-ok: the stash guard, run beside this one, refuses it and says so
-        return ""
+    except RecursionError:
+        # Hundreds of nested `$(`: nothing an agent writes to get work done, and
+        # nothing this can vouch for. The stash guard only reads commands that
+        # name `stash`, so this guard refuses it itself; split up, it reads.
+        return _REASON.format(
+            form="<nested too deeply to read>", wrapper=_CAPACITY_RUN, example=_example("pytest")
+        )
     return ""
 
 

@@ -57,6 +57,15 @@ def test_a_close_through_the_stage_map_logs_its_move_to_done(db_session) -> None
     assert _state_events(db_session, ticket.id)[-1] == {"state": "done", "actor": "workflow"}
 
 
+def test_a_ticket_with_its_workflow_turned_off_has_no_stage_views(db_session) -> None:
+    ticket = make_workspace_ticket(db_session, "lg-state-events-off")
+    ticket.workflow_disabled = True
+    db_session.add(ticket)
+    db_session.commit()
+
+    assert OrchestrationService(db_session).build_stage_views(ticket) == []
+
+
 def test_reconciling_an_unchanged_state_logs_nothing_more(db_session) -> None:
     ticket = make_workspace_ticket(db_session, "lg-state-events-2")
     orch = OrchestrationService(db_session)

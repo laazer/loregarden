@@ -67,13 +67,22 @@ describe("pullRequestHeadline", () => {
 
   it("says where the workspace stands in one sentence", () => {
     const rows = [pr(1), pr(2, { tier: "ready_to_merge" })];
-    expect(standingSentence({ approvals: 14, blocked: 11, pullRequests: rows })).toBe(
+    expect(standingSentence({ approvals: 14, blocked: 11, parked: 0, pullRequests: rows })).toBe(
       "14 approvals and 11 blocked tickets are waiting on you. 2 pull requests are open and 1 approved.",
     );
-    expect(standingSentence({ approvals: 0, blocked: 0, pullRequests: [pr(1)] })).toBe(
+    expect(standingSentence({ approvals: 0, blocked: 0, parked: 0, pullRequests: [pr(1)] })).toBe(
       "Nothing is waiting on you. 1 pull request is open and it is not approved.",
     );
-    expect(standingSentence({ approvals: 1, blocked: undefined, pullRequests: undefined })).toBe("");
+    expect(standingSentence({ approvals: 1, blocked: undefined, parked: undefined, pullRequests: undefined })).toBe("");
+  });
+
+  it("counts parked tickets, as the section under it does", () => {
+    expect(standingSentence({ approvals: 8, blocked: 3, parked: 2, pullRequests: undefined })).toBe(
+      "8 approvals, 3 blocked tickets and 2 parked tickets are waiting on you.",
+    );
+    expect(standingSentence({ approvals: 0, blocked: 0, parked: 1, pullRequests: undefined })).toBe(
+      "1 parked ticket is waiting on you.",
+    );
   });
 });
 

@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import AgentRun, StageReportStatus, Ticket, WorkflowStageDef
+from loregarden.services.amend_brief import amend_brief
+from loregarden.services.chat_beside_stage import chat_during_previous_run_lines
 from loregarden.services.compatibility_posture import ResolvedPosture
-from loregarden.services.gate_prep import gate_prep_target
+from loregarden.services.gates.gate_prep import gate_prep_target
+from loregarden.services.handoff_pairs import handoff_pair_lines
 from loregarden.services.person_judgment import PersonJudgment
 from loregarden.services.recheck_round import recheck_context_lines
 from loregarden.services.repair_brief import gate_fix_brief_for, repair_brief_for
+from loregarden.services.requeue import pending_requeue_reason
 from loregarden.services.rework_feedback import render_rework_feedback
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageVerdict,
     collect_signals,
     derive_verdict,
@@ -18,7 +22,7 @@ from loregarden.services.stage_verdict import (
     unresolved_section_lines,
 )
 from loregarden.services.studio_routing import is_prunable_stage
-from loregarden.services.ticket_deferral import deferral_context_lines
+from loregarden.services.tickets.ticket_deferral import deferral_context_lines
 from loregarden.services.unresolved_ledger import LedgerActor, visible_unresolved
 from sqlmodel import Session
 
@@ -71,6 +75,8 @@ def build_orchestration_context(
             ", ".join(f"`{key}`" for key in upstream),
         ]
 
+    if stage_def is not None:
+        lines += handoff_pair_lines(stages or [], stage_def, run_agent_id=run.agent_id)
     lines += _reroute_agent_lines(stages or [], stage_key)
 
     # An affordance nothing mentions is one no agent uses: skip_stage exists,
@@ -215,6 +221,7 @@ def turn_context_lines(
     stage_key = run.stage_key or ticket.workflow_stage_key
     return [
         *_why_youre_here_lines(session, ticket, run, stage_key),
+        *chat_during_previous_run_lines(session, run),
         *_unresolved_context_lines(session, ticket, run, stage_def),
         *recheck_context_lines(session, ticket, run),
         *deferral_context_lines(session, ticket),
@@ -237,9 +244,26 @@ def _why_youre_here_lines(
     brief = _repair_brief(session, ticket, run, stage_key)
     if brief:
         lines += ["", "## Why you're here — your repair brief", brief]
+    amended = (
+        amend_brief(session, ticket, stage_key, before=run.created_at)
+        if session and run.created_at
+        else ""
+    )
+    if amended:
+        lines += ["", "## Why you're here — the scope was amended", amended]
     gate_brief = gate_fix_brief_for(session, ticket, run=run) if session else ""
     if gate_brief:
         lines += ["", "## Why you're here — the transition gate refused this stage", gate_brief]
+    requeued = pending_requeue_reason(session, ticket, stage_key, run) if session else ""
+    if requeued:
+        lines += [
+            "",
+            "## Why you're here — a person requeued this stage",
+            "Their reason, which says what to change. A pass that changes nothing "
+            "leaves the ticket exactly where it was stopped:",
+            "",
+            requeued,
+        ]
     if feedback and feedback not in (brief, gate_brief):
         lines += [
             "",

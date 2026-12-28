@@ -15,11 +15,11 @@ import "./WorkspacesTable.css";
 const WORKSPACES_KEY = ["workspaces"] as const;
 
 /**
- * Every workspace loregarden knows, and what each still needs.
+ * Every workspace loregarden knows, the one that needs you most first.
  *
- * Answers "which of my repositories needs something from loregarden, and what
- * fixes it?" as a table whose Needs column carries the fix beside each
- * problem. Adding a workspace starts here. Archived workspaces fold into their
+ * Answers "which project do I open?" as a table of what waits on a person and
+ * what is moving, with a Setup column whose problems each carry their fix.
+ * Adding a workspace starts here. Archived workspaces fold into their
  * own table so the active ones stay short.
  */
 export function WorkspacesTab() {
@@ -92,11 +92,6 @@ export function WorkspacesTab() {
           Add workspace…
         </Button>
       </header>
-      <p className="instances-meta">
-        A workspace&rsquo;s name opens its dashboard. Each need carries its fix: a missing or outdated AGENTS.md or gate
-        block opens a pull request in that repository, and never edits its checkout. ⋯ → Set up… installs in place,
-        and edits gate presets and launch templates.
-      </p>
 
       {failed && (
         <div className="instances-error" role="alert">

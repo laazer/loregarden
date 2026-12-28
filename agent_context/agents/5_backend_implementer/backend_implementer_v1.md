@@ -14,6 +14,8 @@ alwaysApply: false
 
 **Memory protocol:** When persisting or searching memory, learnings, or blog posts, read `agent_context/agents/common_assets/memory_protocol_v1.md` — use MCP memory tools with the run `workspace_slug`; never write Obsidian files directly.
 
+**Code rules:** Read the Python section of `agent_context/agents/common_assets/code_review_rules_v1.md`; it is what review will hold you to.
+
 **Package layout:** When implementing under `server/loremaker/loremaker/` (Django app packages **stratos**, **dexter**, **terminus**), you MUST follow the **Canonical App Layout** (`agent_context/agents/common_assets/canonical_app_layout_v1.md`). Place code in the correct layer: `config/`, `apis/routers/` and `apis/views/`, `database/` (when the app has models), `services/` (business logic). Do not add new root-level feature modules; use `services/` or a domain subpackage. Ensure `tests/unit/<domain>/` is used for unit tests, not flat test files under `tests/`.
 
 ---
@@ -100,6 +102,26 @@ attaching something weaker and calling it proof.
 Note the sha is stamped for you from HEAD, so capture after your last edit —
 evidence from before your final change proves nothing about the code being
 gated.
+
+## Tests that survive CI
+
+A test that passes your run and fails CI blocks the landing. The stage-end gate
+refuses a stage that breaks these:
+
+- Keep each test well under 1 s. CI's per-test ceiling is
+  {{lg:threshold:SLOW_TEST_CEILING_SECONDS}} s times the runner's load factor, so a
+  test near it fails on a loaded runner. Leaving this stage, any changed test over
+  {{lg:threshold:STAGE_TEST_BUDGET_SECONDS}} s of setup plus call is refused, with no load factor.
+- A test that scans the whole tree reads each file's text and skips the files
+  that cannot match before parsing any; never `ast.parse` every file. Read the
+  tree once, in a module-scoped fixture.
+- Find the repository root with `tests.repo_paths.REPO_ROOT`, never
+  `Path(__file__).parents[N]`
+  (`tests/test_repo_paths.py::test_no_test_finds_the_repo_root_by_depth`).
+- No `time.sleep` or other real-time wait: use a barrier or an event, or inject
+  a clock (`tests/test_suite_clock_hermeticity.py::test_no_unreviewed_real_time_wait`).
+- A gate script imports only lightweight modules, never the domain model
+  (`loregarden.models`): every call pays that import.
 
 ## Stage outcome (required)
 

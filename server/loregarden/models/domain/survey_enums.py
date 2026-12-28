@@ -141,9 +141,11 @@ class SurveyTicketAction(StrEnum):
 
     CREATED = "created"
     APPENDED = "appended"
-    #: The target was at the criteria cap, so the finding went to a new sibling.
+    #: Historical: the target was at the criteria cap and the finding went to a
+    #: new "— continued" sibling. Now refused (`ticket_writer._refuse_criteria`).
     SPLIT = "split"
-    #: The target was done, so its criteria are frozen: a new related ticket.
+    #: Historical: the target was done and the finding went to a new related
+    #: ticket. Now refused the same way.
     ROUTED_FROM_DONE = "routed_from_done"
     #: A defect in our own tooling, hit while surveying.
     SELF_DEFECT = "self_defect"
@@ -217,6 +219,8 @@ class SurveyQueueAction(StrEnum):
     COVERAGE = "coverage"
     LINK_INITIATIVE = "link_initiative"
     UNLINK_INITIATIVE = "unlink_initiative"
+    #: Stop a source serving workspaces (`unserve.unserve_workspaces`).
+    UNSERVE_WORKSPACE = "unserve_workspace"
     CHECK_UPSTREAM = "check_upstream"
     REVIEW_NOW = "review_now"
     #: Take a source out of auto re-review, or put it back (`rereview.set_excluded`).

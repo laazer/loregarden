@@ -1,15 +1,14 @@
 """Home Baxter chat API — persisted sessions, turns, and the approval bridge."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import (
-    HOME_CHAT_STAGE_KEY,
-    BridgeResult,
-)
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
@@ -19,7 +18,9 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
     Workspace,
+    utcnow,
 )
+from loregarden.services.baxter_chat_run_service import start_baxter_chat_turn
 from loregarden.services.baxter_chat_service import (
     ChatSessionHasUnpublishedWork,
     build_baxter_chat_prompt,
@@ -78,6 +79,55 @@ def test_baxter_chat_session_titled_from_first_message(client: TestClient, monke
     assert entry["title"] == "Triage the stuck tickets"
     assert entry["message_count"] == 2
     assert entry["preview"] == "ok"
+
+
+def _post(client: TestClient, session_id: str, **body):
+    return client.post(
+        f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/messages", json=body
+    )
+
+
+def _listed(client: TestClient) -> list[dict]:
+    return client.get("/api/workspaces/loregarden/baxter-chat/sessions").json()
+
+
+def test_a_later_turn_keeps_the_title_the_first_one_gave(client: TestClient, monkeypatch):
+    monkeypatch.setenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", "ok")
+    session_id = _new_session(client)
+    _post(client, session_id, content="Triage the stuck tickets")
+    _post(client, session_id, content="And the parked ones")
+
+    entry = next(item for item in _listed(client) if item["id"] == session_id)
+    assert entry["title"] == "Triage the stuck tickets"
+
+
+def test_starting_a_turn_moves_its_conversation_up_before_any_reply(
+    client: TestClient, db_session: Session
+):
+    """The reply runs later; the archive reorders when the operator sends."""
+    session_id = _new_session(client)
+    chat_session = db_session.get(BaxterChatSession, session_id)
+    chat_session.updated_at = utcnow() - timedelta(days=1)
+    db_session.add(chat_session)
+    db_session.commit()
+    before = chat_session.updated_at
+
+    start_baxter_chat_turn(db_session, chat_session, "Back to this one")
+
+    db_session.expire_all()
+    assert db_session.get(BaxterChatSession, session_id).updated_at > before
+
+
+def test_a_turn_naming_an_unregistered_skill_is_refused_and_writes_nothing(
+    client: TestClient,
+):
+    session_id = _new_session(client)
+
+    res = _post(client, session_id, content="run it", skill="no-such-skill")
+
+    assert res.status_code == 400
+    snapshot = client.get(f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}").json()
+    assert snapshot["messages"] == []
 
 
 def test_baxter_chat_runtime_round_trips_on_session(client: TestClient):
@@ -280,7 +330,7 @@ def test_baxter_chat_prompt_includes_snapshot_and_stored_history(client: TestCli
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
     # Cursor is oneshot (not the Claude bridge). The prompt under test is the
     # execute prompt — Home chat writes on execute-capable adapters.
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "cursor")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "cursor")
     monkeypatch.setattr(agent_turn_runner, "run_cli_agent_turn", fake_run)
     client.post(
         f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/messages",
@@ -535,7 +585,7 @@ def test_baxter_chat_interactive_prompt_grants_tools(client: TestClient, monkeyp
         )
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "claude")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "claude")
     monkeypatch.setattr(agent_turn_runner, "run_agent_turn", fake_turn)
     monkeypatch.setattr(baxter_chat_service, "run_agent_turn", fake_turn)
 
@@ -583,19 +633,19 @@ def test_baxter_chat_execute_plan_uses_selected_codex_writable(
         raise AssertionError("Codex execute-plan must not use the Claude permission bridge")
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "codex")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "codex")
     monkeypatch.setattr(agent_turn_runner, "resolve_effective_adapter", lambda **_: "codex")
     monkeypatch.setattr(agent_turn_runner, "run_cli_agent_turn", fake_oneshot)
     monkeypatch.setattr(agent_turn_runner, "_run_permission_bridge", fail_bridge)
 
     session_id = _new_session(client)
-    client.patch(
+    pinned = client.patch(
         f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/runtime",
         json={
             "cli_adapter": "codex",
             "claude_model": "",
             "cursor_model": "",
-            "codex_model": "gpt-5.5",
+            "codex_model": "",
             "lmstudio_base_url": "",
             "lmstudio_model": "",
             "claude_effort": "",
@@ -603,6 +653,7 @@ def test_baxter_chat_execute_plan_uses_selected_codex_writable(
             "lmstudio_effort": "",
         },
     )
+    assert pinned.status_code == 200, pinned.text
     res = client.post(
         f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}/messages",
         json={
@@ -684,7 +735,7 @@ def test_baxter_chat_execute_plan_continues_until_all_four_steps_complete(
         return next(replies)
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "codex")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "codex")
     monkeypatch.setattr(agent_turn_runner, "resolve_effective_adapter", lambda **_: "codex")
     monkeypatch.setattr(agent_turn_runner, "run_cli_agent_turn", fake_oneshot)
 
@@ -723,7 +774,7 @@ def test_baxter_chat_interactive_creates_workspace_scoped_run(
     from loregarden.services import agent_turn_runner, baxter_chat_service
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "claude")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "claude")
     monkeypatch.setattr(agent_turn_runner, "resolve_effective_adapter", lambda **_: "claude")
     monkeypatch.setattr(
         agent_turn_runner,
@@ -791,7 +842,7 @@ def test_baxter_chat_conflict_when_turn_already_running(
     db_session.commit()
 
     monkeypatch.delenv("LOREGARDEN_BAXTER_CHAT_STUB_RESPONSE", raising=False)
-    monkeypatch.setattr(baxter_chat_service, "resolve_effective_adapter", lambda **_: "claude")
+    monkeypatch.setattr(baxter_chat_service, "resolve_chat_adapter", lambda **_: "claude")
 
     session_id = _new_session(client)
     res = client.post(
@@ -843,7 +894,7 @@ def _thread_turn(
 def test_a_thread_is_blocked_by_its_own_turn_not_by_another_threads_isolated_one(
     client: TestClient, db_session: Session
 ):
-    from loregarden.services.run_concurrency import find_blocking_chat_run
+    from loregarden.services.runs.run_concurrency import find_blocking_chat_run
 
     busy, other = _new_session(client), _new_session(client)
     run = _thread_turn(db_session, busy, isolated=True)
@@ -859,7 +910,7 @@ def test_a_thread_is_blocked_by_its_own_turn_not_by_another_threads_isolated_one
 
 
 def test_a_turn_in_the_shared_checkout_blocks_every_thread(client: TestClient, db_session: Session):
-    from loregarden.services.run_concurrency import find_blocking_chat_run
+    from loregarden.services.runs.run_concurrency import find_blocking_chat_run
 
     busy, other = _new_session(client), _new_session(client)
     run = _thread_turn(db_session, busy, isolated=False)
@@ -1367,3 +1418,31 @@ def test_a_thread_holding_uncommitted_work_is_the_same_409_with_the_other_reason
     # And the path is last on the wire too, not only in the service's own
     # string — this is the assertion that would catch a hop appending to it.
     assert detail.endswith(str(root)), detail
+
+
+def test_unlanded_commits_are_a_structured_409_until_the_operator_confirms(
+    client: TestClient, db_session: Session
+):
+    """The client opens a dialog from `branch`/`commits`, and resends with
+    `confirm_unpublished=true` if the operator goes ahead."""
+    from tests.worktree_helpers import git
+
+    session_id, root = _acting_thread_tree(client, db_session, commit=False)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "committed by the agent, never landed")
+    url = f"/api/workspaces/loregarden/baxter-chat/sessions/{session_id}"
+
+    res = client.delete(url)
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert detail["error"] == "unpublished_commits"
+    assert detail["branch"].startswith("chat/")
+    assert detail["commits"] == 1
+    assert client.get(url).status_code == 200
+
+    confirmed = client.delete(f"{url}?confirm_unpublished=true")
+
+    assert confirmed.status_code == 200
+    assert client.get(url).status_code == 404
+    assert not root.is_dir()

@@ -32,7 +32,7 @@ from loregarden.services.process_identity import (
     record_process_identity,
     session_of,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from tests.process_probe import _PS_ATTEMPTS, decided_liveness, decided_reading, stamp_of
 
 

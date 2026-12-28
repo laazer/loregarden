@@ -1,5 +1,5 @@
 import type { Approval } from "../../api/client";
-import { duplicateApprovalIds, suggestIgnoreReason } from "../ignoreReason";
+import { duplicateApprovalIds, ignoreNeedsConfirm, suggestIgnoreReason } from "../ignoreReason";
 
 const NOW = new Date("2026-10-12T12:00:00Z");
 
@@ -61,5 +61,16 @@ describe("duplicateApprovalIds", () => {
       card({ id: "d", title: "Other" }),
     ]);
     expect([...ids].sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("ignoreNeedsConfirm", () => {
+  it.each([
+    ["denies_agent", true],
+    ["declines_stage", true],
+    ["none", false],
+    [undefined, false],
+  ] as const)("ignore_effect %s asks first: %s", (effect, expected) => {
+    expect(ignoreNeedsConfirm(card({ ignore_effect: effect }))).toBe(expected);
   });
 });

@@ -38,7 +38,8 @@ function shortSha(result: CIRunResult): string {
  *
  * The CI loop (`docs/ci-setup.md`) reopens a done ticket for a fix turn when its
  * PR's checks fail, and records each try. A refused attempt is one a person
- * must act on, so its reason is shown in full. Retry asks the server for
+ * must act on, so its reason is shown in full, and so is why the loop passes
+ * over a failing result it records no attempt for. Retry asks the server for
  * another turn now; a refusal comes back as a 409 naming why, and is shown
  * here because a manual refusal is never written to the history.
  */
@@ -82,7 +83,7 @@ export function TicketCIAutoFix({ ticketId, isOpen }: { ticketId: string; isOpen
     );
   }
 
-  const { ci_status: result, auto_fix_history: history } = status.data;
+  const { ci_status: result, auto_fix_history: history, auto_fix_withheld: withheld } = status.data;
   if (!isOpen && history.length === 0) return null;
   const attempts = [...history].reverse();
   const inFlight = history.some((attempt) => IN_FLIGHT.has(attempt.status));
@@ -114,6 +115,7 @@ export function TicketCIAutoFix({ ticketId, isOpen }: { ticketId: string; isOpen
           No fix attempts. CI is {result.status} at <code className="prp-branch">{shortSha(result)}</code>.
         </p>
       )}
+      {withheld && result?.status === "failing" && <p className="prp-muted">Not fixing it automatically: {withheld}</p>}
       {attempts.length > 0 && (
         <ol className="prp-checks" aria-label="Fix attempts, newest first">
           {attempts.map((attempt) => (

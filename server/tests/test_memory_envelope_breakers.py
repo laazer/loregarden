@@ -32,7 +32,8 @@ from unittest.mock import patch
 import pytest
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
 from loregarden.services.memory_agent_search import VAULT_SCAN_CAP
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from tests.mcp_helpers import call_mcp
 
 #: Every fixture here matches on this one allowlisted token, so what a leg
@@ -86,7 +87,7 @@ def test_the_vault_scan_cap_is_reported_as_unread_and_not_as_dropped(tmp_path):
     over = VAULT_SCAN_CAP + 20
     service = _service(tmp_path, vault_posts=over)
 
-    basis = service.search(TERM, workspace_slug="loregarden", limit=5)["basis"]
+    basis = service.search(TERM, workspace_slugs=["loregarden"], limit=5)["basis"]
     reduction = basis.reductions["obsidian"]
 
     assert (basis.corpus_total, basis.scanned) == (over, VAULT_SCAN_CAP)
@@ -109,7 +110,7 @@ def test_both_vault_caps_bind_at_once_and_stay_two_numbers(tmp_path):
     over = VAULT_SCAN_CAP + 20
     service = _service(tmp_path, vault_posts=over)
 
-    answer = service.search(TERM, workspace_slug="loregarden", limit=5)
+    answer = service.search(TERM, workspace_slugs=["loregarden"], limit=5)
     basis = answer["basis"]
     reduction = basis.reductions["obsidian"]
 

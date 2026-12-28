@@ -26,10 +26,11 @@ from loregarden.services.branch_triage_service import (
     resolve_branch_checkout,
 )
 from loregarden.services.chat_mode import resolve_chat_mode
-from loregarden.services.chat_primitives import load_parts_json
+from loregarden.services.chat_primitives import stored_message_view
+from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_wait import outstanding_for, thread_key, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
-from loregarden.services.cli_settings import resolve_effective_adapter
+from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_AGENT_NAME,
@@ -137,34 +138,22 @@ def branch_chat_snapshot(session: Session, workspace: Workspace, branch: str) ->
     # The checkout gate is knowable here, so the snapshot resolves it rather than
     # letting the UI promise a rail that will run read-only. The run-id gate is
     # not: there is no turn yet to have (or lack) a run.
-    agent = get_agent(TRIAGE_AGENT_ID) or {}
-    effective = apply_triage_runtime_overrides(workspace, ticket) if ticket else workspace
     mode = resolve_chat_mode(
-        resolve_effective_adapter(
-            agent_adapter=agent.get("adapter", "claude"), workspace=effective
+        resolve_chat_adapter(
+            surface_default=CHAT_SURFACE_DEFAULT,
+            override_json=ticket.triage_runtime_json if ticket else "",
         ),
         branch_checked_out=resolve_branch_checkout(workspace, branch) is not None,
     )
-    wait = outstanding_for(
-        session,
-        ChatSurface.BRANCH_TRIAGE,
-        thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch),
-    )
+    key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch)
+    wait = outstanding_for(session, ChatSurface.BRANCH_TRIAGE, key)
     return {
         "workspace_id": workspace.id,
         "branch": branch,
         "linked_ticket_id": ticket.id if ticket else None,
         "linked_ticket_external_id": ticket.external_id if ticket else None,
-        "messages": [
-            {
-                "id": msg.id,
-                "role": msg.role,
-                "content": msg.content,
-                "parts": load_parts_json(msg.parts_json),
-                "created_at": msg.created_at.isoformat(),
-            }
-            for msg in messages
-        ],
+        "messages": [stored_message_view(msg) for msg in messages]
+        + [queued_view(row) for row in queued_for(session, ChatSurface.BRANCH_TRIAGE, key)],
         "runtime": _runtime_for_branch(session, workspace, ticket).model_dump(),
         "adapter_capabilities": capabilities.as_dict(),
         "chat_intent": intent,
@@ -279,9 +268,9 @@ def invoke_branch_triage_model(
     branch_entry = _branch_entry(session, workspace, branch)
     effective_workspace = apply_triage_runtime_overrides(workspace, ticket) if ticket else workspace
     agent = get_agent(TRIAGE_AGENT_ID) or {}
-    selected = resolve_effective_adapter(
-        agent_adapter=agent.get("adapter", "claude"),
-        workspace=effective_workspace,
+    selected = resolve_chat_adapter(
+        surface_default=CHAT_SURFACE_DEFAULT,
+        override_json=ticket.triage_runtime_json if ticket else "",
     )
     checkout_root = resolve_branch_checkout(workspace, branch)
     # One resolver decides the mode here and on the snapshot, so what the pill

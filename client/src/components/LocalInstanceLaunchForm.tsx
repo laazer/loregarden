@@ -95,6 +95,11 @@ export function LocalInstanceLaunchForm({ templates, launching, onLaunch }: Loca
   };
 
   return (
+    // ux-ok: two call sites, decided inline for the second. LocalInstancesModal.tsx
+    // already opens this form as a dialog; workspaces/InstancesTab.tsx:147 renders it
+    // inline in the `instances-launch` section on purpose — the `launchable` filter
+    // deciding which templates it offers sits at InstancesTab.tsx:48, above it on the
+    // same tab, so a centred dialog would cover the control that scopes this form.
     <form className="local-instances-form" onSubmit={submit} aria-label="Launch an instance">
       <div className="local-instances-field">
         <label className="field-label" htmlFor={templateFieldId}>

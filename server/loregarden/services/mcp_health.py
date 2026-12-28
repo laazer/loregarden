@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
+from loregarden.core.json_payload import as_list, as_object, objects_in, parse_object
 from loregarden.models.domain import McpServer
+from loregarden.models.domain.mcp_health_enums import McpHealthOutcome
 from loregarden.services.mcp_registry import parse_args
 from sqlmodel import Session
 
@@ -55,7 +57,10 @@ _TOOLS_LIST = {"jsonrpc": "2.0", "id": _TOOLS_LIST_ID, "method": "tools/list"}
 
 @dataclass
 class HealthResult:
-    ok: bool
+    #: What the check observed. The cause lives here, as a closed value, so a
+    #: timeout and a content failure no longer share one boolean split only by
+    #: the sentence in `error`.
+    outcome: McpHealthOutcome
     latency_ms: int
     #: Empty when ok. Otherwise what an operator would need to fix it.
     error: str
@@ -66,6 +71,18 @@ class HealthResult:
     #: "this server exposes nothing" — so a refused listing must not overwrite a
     #: catalogue an earlier check collected.
     tools: list[str] | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Healthy, DERIVED from the outcome rather than set beside it.
+
+        Two fields would be two places to be wrong, and the one that gets
+        written is the one every reader already reads. Only `ANSWERED` is ok:
+        deriving this from `not reached_no_verdict` would make an HTTP 502 and
+        a refused `initialize` report healthy, which is worse than the single
+        bool this replaces.
+        """
+        return self.outcome is McpHealthOutcome.ANSWERED
 
 
 def _handshake_name(payload: dict) -> str:
@@ -83,13 +100,13 @@ def _tool_names(payload: dict | None) -> list[str] | None:
     """
     if not payload or payload.get("error"):
         return None
-    result = payload.get("result")
-    if not isinstance(result, dict):
+    result = as_object(payload.get("result"))
+    if result is None:
         return None
     tools = result.get("tools")
-    if not isinstance(tools, list):
+    if as_list(tools) is None:
         return None
-    return [str(tool["name"]) for tool in tools if isinstance(tool, dict) and tool.get("name")]
+    return [str(tool["name"]) for tool in objects_in(tools) if tool.get("name")]
 
 
 def _looks_like_initialize_result(payload: dict) -> bool:
@@ -100,22 +117,24 @@ def _looks_like_initialize_result(payload: dict) -> bool:
     """
     if payload.get("error"):
         return False
-    result = payload.get("result")
-    if not isinstance(result, dict):
+    result = as_object(payload.get("result"))
+    if result is None:
         return False
     return "protocolVersion" in result or "capabilities" in result or "serverInfo" in result
 
 
 def _check_http(server: McpServer) -> HealthResult:
     if not server.url:
-        return HealthResult(ok=False, latency_ms=0, error="No URL configured")
+        return HealthResult(
+            outcome=McpHealthOutcome.NOT_CONFIGURED, latency_ms=0, error="No URL configured"
+        )
 
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if server.auth_env_var:
         token = os.environ.get(server.auth_env_var, "")
         if not token:
             return HealthResult(
-                ok=False,
+                outcome=McpHealthOutcome.CREDENTIAL_MISSING,
                 latency_ms=0,
                 error=f"{server.auth_env_var} is not set where Loregarden runs",
             )
@@ -134,35 +153,41 @@ def _check_http(server: McpServer) -> HealthResult:
         )
     except httpx.TimeoutException:
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.TIMED_OUT,
             latency_ms=int((time.monotonic() - started) * 1000),
             error=f"No response within {TIMEOUT_SECONDS:.0f}s",
         )
     except httpx.HTTPError as exc:
         return HealthResult(
-            ok=False, latency_ms=int((time.monotonic() - started) * 1000), error=str(exc)
+            outcome=McpHealthOutcome.TRANSPORT_ERROR,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            error=str(exc),
         )
 
     latency_ms = int((time.monotonic() - started) * 1000)
     if response.status_code >= 400:
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.HTTP_ERROR,
             latency_ms=latency_ms,
             error=f"HTTP {response.status_code}",
         )
 
     payload = _first_json_payload(response.text)
     if payload is None:
-        return HealthResult(ok=False, latency_ms=latency_ms, error="Response was not JSON-RPC")
+        return HealthResult(
+            outcome=McpHealthOutcome.NOT_JSON_RPC,
+            latency_ms=latency_ms,
+            error="Response was not JSON-RPC",
+        )
     if not _looks_like_initialize_result(payload):
         detail = (payload.get("error") or {}).get("message") if payload.get("error") else ""
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.REFUSED_INITIALIZE,
             latency_ms=latency_ms,
             error=detail or "Did not answer an MCP initialize",
         )
     return HealthResult(
-        ok=True,
+        outcome=McpHealthOutcome.ANSWERED,
         latency_ms=latency_ms,
         error="",
         server_name=_handshake_name(payload),
@@ -215,8 +240,8 @@ def _json_payloads(body: str) -> list[dict]:
     if not text:
         return []
     try:
-        parsed = json.loads(text)
-        return [parsed] if isinstance(parsed, dict) else []
+        parsed = parse_object(text)
+        return [parsed] if parsed is not None else []
     except json.JSONDecodeError:
         pass  # silent-ok: expected for SSE/multi-object bodies, parsed by the line scan below
 
@@ -227,11 +252,11 @@ def _json_payloads(body: str) -> list[dict]:
             continue
         candidate = line[len("data:") :].strip() if line.startswith("data:") else line
         try:
-            parsed = json.loads(candidate)
+            frame = parse_object(candidate)
         except json.JSONDecodeError:
             continue  # silent-ok: SSE frames carry non-JSON lines (event:, id:, comments)
-        if isinstance(parsed, dict):
-            payloads.append(parsed)
+        if frame is not None:
+            payloads.append(frame)
     return payloads
 
 
@@ -250,12 +275,14 @@ def _payload_with_id(body: str, message_id: int) -> dict | None:
 
 def _check_stdio(server: McpServer) -> HealthResult:
     if not server.command:
-        return HealthResult(ok=False, latency_ms=0, error="No command configured")
+        return HealthResult(
+            outcome=McpHealthOutcome.NOT_CONFIGURED, latency_ms=0, error="No command configured"
+        )
 
     env = dict(os.environ)
     if server.auth_env_var and not env.get(server.auth_env_var):
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.CREDENTIAL_MISSING,
             latency_ms=0,
             error=f"{server.auth_env_var} is not set where Loregarden runs",
         )
@@ -280,34 +307,40 @@ def _check_stdio(server: McpServer) -> HealthResult:
         )
         stdout, stderr = proc.communicate(request, timeout=TIMEOUT_SECONDS)
     except FileNotFoundError:
-        return HealthResult(ok=False, latency_ms=0, error=f"Command not found: {server.command}")
+        return HealthResult(
+            outcome=McpHealthOutcome.COMMAND_NOT_FOUND,
+            latency_ms=0,
+            error=f"Command not found: {server.command}",
+        )
     except subprocess.TimeoutExpired:
         if proc:
             proc.kill()
             proc.communicate()
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.TIMED_OUT,
             latency_ms=int((time.monotonic() - started) * 1000),
             error=f"No response within {TIMEOUT_SECONDS:.0f}s",
         )
     except OSError as exc:
-        return HealthResult(ok=False, latency_ms=0, error=str(exc))
+        return HealthResult(outcome=McpHealthOutcome.TRANSPORT_ERROR, latency_ms=0, error=str(exc))
 
     latency_ms = int((time.monotonic() - started) * 1000)
     payload = _first_json_payload(stdout)
     if payload is None:
         detail = (stderr or "").strip().splitlines()
         return HealthResult(
-            ok=False,
+            outcome=McpHealthOutcome.NOT_JSON_RPC,
             latency_ms=latency_ms,
             error=detail[-1] if detail else "No JSON-RPC response on stdout",
         )
     if not _looks_like_initialize_result(payload):
         return HealthResult(
-            ok=False, latency_ms=latency_ms, error="Did not answer an MCP initialize"
+            outcome=McpHealthOutcome.REFUSED_INITIALIZE,
+            latency_ms=latency_ms,
+            error="Did not answer an MCP initialize",
         )
     return HealthResult(
-        ok=True,
+        outcome=McpHealthOutcome.ANSWERED,
         latency_ms=latency_ms,
         error="",
         server_name=_handshake_name(payload),
@@ -327,7 +360,12 @@ def check_server(server: McpServer) -> HealthResult:
         return _check_stdio(server)
     except Exception as exc:  # noqa: BLE001 - the check itself must not fail the caller
         logger.warning("Health check for %s raised", server.name, exc_info=True)
-        return HealthResult(ok=False, latency_ms=0, error=f"Check failed: {exc}")
+        # A crash in our own code observed nothing about the server.
+        return HealthResult(
+            outcome=McpHealthOutcome.TRANSPORT_ERROR,
+            latency_ms=0,
+            error=f"Check failed: {exc}",
+        )
 
 
 def record_health(session: Session, server: McpServer, result: HealthResult) -> McpServer:
@@ -342,6 +380,9 @@ def record_health(session: Session, server: McpServer, result: HealthResult) -> 
     """
     checked_at = datetime.now(timezone.utc).isoformat()
     server.last_checked_at = checked_at
+    server.last_health_outcome = result.outcome
+    # Derived, and stored beside the outcome only because every existing
+    # reader and the gateway's own queries already read it.
     server.last_health_ok = result.ok
     server.last_health_latency_ms = result.latency_ms
     server.last_health_error = result.error

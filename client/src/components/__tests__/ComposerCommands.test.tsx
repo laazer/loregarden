@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { AppActionBar } from "../AppActionBar";
 import * as apiClient from "../../api/client";
@@ -24,11 +24,6 @@ const mockComposerApi = composerApiModule.composerApi as unknown as Record<strin
 const PLACEHOLDER = "Message about this ticket…";
 /** A branch conversation, so a busy turn does not divert the composer to `btw`. */
 const BRANCH_PLACEHOLDER = "Message about this branch…";
-
-/** The post-it strip, so its Send is not confused with the bar's own. */
-function notesStrip() {
-  return within(screen.getByRole("group", { name: "Notes and queued messages" }));
-}
 
 function renderBar() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -91,7 +86,6 @@ beforeEach(() => {
   mockApi.runtimeOptions.mockResolvedValue({});
   mockApi.skills.mockResolvedValue([]);
   mockComposerApi.editorSearch.mockResolvedValue([]);
-  mockComposerApi.notes.mockResolvedValue([]);
 });
 
 describe("the / menu", () => {
@@ -101,7 +95,6 @@ describe("the / menu", () => {
     type("/");
 
     expect(await screen.findByRole("option", { name: /queue/ })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /note/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /help/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /clear/ })).toBeInTheDocument();
   });
@@ -125,16 +118,6 @@ describe("the / menu", () => {
     expect(input).toHaveValue("/queue ");
   });
 
-  it("leaves /note out where no workspace is named — it would have nowhere to live", async () => {
-    mockTerminal.mockReturnValue({ workspaceSlug: "", agent: "" });
-    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
-    renderBar();
-    type("/");
-
-    expect(await screen.findByRole("option", { name: /queue/ })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /note/ })).not.toBeInTheDocument();
-  });
-
   it("leaves /queue out where there is no conversation to queue into", async () => {
     mockResolver.mockReturnValue(bind({ session: null, label: "" }));
     renderBar();
@@ -142,7 +125,7 @@ describe("the / menu", () => {
       target: { value: "/" },
     });
 
-    expect(await screen.findByRole("option", { name: /note/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /help/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /queue/ })).not.toBeInTheDocument();
   });
 
@@ -309,61 +292,3 @@ describe("/queue", () => {
   });
 });
 
-describe("/note", () => {
-  it("writes the post-it to the workspace rather than sending it", async () => {
-    mockComposerApi.createNote.mockResolvedValue({
-      id: "n1",
-      body: "ask about the lane",
-      sent_at: null,
-      created_at: "",
-      updated_at: "",
-    });
-    const bound = session();
-    mockResolver.mockReturnValue(bind({ session: bound, label: "Ticket triage" }));
-    renderBar();
-    fireEvent.keyDown(type("/note ask about the lane"), { key: "Enter" });
-
-    // The text goes to the note editor, not to the conversation.
-    expect(bound.send).not.toHaveBeenCalled();
-    fireEvent.click(notesStrip().getByRole("button", { name: "Keep" }));
-    await waitFor(() =>
-      expect(mockComposerApi.createNote).toHaveBeenCalledWith("loregarden", "ask about the lane"),
-    );
-  });
-
-  it("sends a kept note into the conversation and stamps it", async () => {
-    mockComposerApi.notes.mockResolvedValue([
-      { id: "n1", body: "check the estimates", sent_at: null, created_at: "", updated_at: "" },
-    ]);
-    mockComposerApi.updateNote.mockResolvedValue({});
-    const bound = session();
-    mockResolver.mockReturnValue(bind({ session: bound, label: "Ticket triage" }));
-    renderBar();
-
-    await screen.findByText("check the estimates");
-    fireEvent.click(notesStrip().getByRole("button", { name: "Send" }));
-
-    expect(bound.send).toHaveBeenCalledWith("check the estimates", {
-      autoApprove: false,
-      skill: "",
-    });
-    await waitFor(() =>
-      expect(mockComposerApi.updateNote).toHaveBeenCalledWith("loregarden", "n1", {
-        mark_sent: true,
-      }),
-    );
-  });
-
-  it("offers a new chat only where there is an archive to start one in", async () => {
-    mockComposerApi.notes.mockResolvedValue([
-      { id: "n1", body: "check the estimates", sent_at: null, created_at: "", updated_at: "" },
-    ]);
-    mockResolver.mockReturnValue(bind({ session: session(), label: "Ticket triage" }));
-    renderBar();
-
-    await screen.findByText("check the estimates");
-    expect(
-      notesStrip().queryByRole("button", { name: "Send in new chat" }),
-    ).not.toBeInTheDocument();
-  });
-});

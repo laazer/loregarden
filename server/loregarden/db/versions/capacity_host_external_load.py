@@ -1,6 +1,6 @@
 """`docker_capacity_pool.external_cpus`: busy cores the ledger does not hold.
 
-Measured beside the host ceiling (`services/host_capacity.external_cpus`) and
+Measured beside the host ceiling (`services/capacity/host_capacity.external_cpus`) and
 read by the drain, so a claim is judged against what the machine has idle and
 not only against its size. Additive and guarded: an existing row reads 0, which
 is "no outside load recorded" and holds nothing back until the next measurement

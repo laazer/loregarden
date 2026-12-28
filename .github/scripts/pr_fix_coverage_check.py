@@ -50,6 +50,29 @@ import re
 import sys
 from pathlib import Path
 
+# The accepted shape of a Prevention reference is repo vocabulary owned by neither
+# this check nor the record tool, so both read it from one sibling module
+# (lg-carry-product-1384). Loaded by file path in four places and copied into a
+# synthetic repository by one test, so the sibling is resolved from this file and
+# never from `--root`. `sys.path` is restored after the import: a permanent entry
+# would make every other module in this directory importable by bare name for the
+# rest of the process.
+_HERE = str(Path(__file__).resolve().parent)
+_HERE_WAS_ON_PATH = _HERE in sys.path
+if not _HERE_WAS_ON_PATH:
+    sys.path.insert(0, _HERE)
+try:
+    from body_fields import field_pattern  # noqa: E402
+    from fix_coverage_refs import (  # noqa: E402
+        JEST_TEST_REF,
+        JEST_UNQUOTED_REF,
+        PREVENTION_SHAPE,
+        PY_TEST_REF,
+    )
+finally:
+    if not _HERE_WAS_ON_PATH:
+        sys.path.remove(_HERE)
+
 FIELDS = ("Existing", "Re-entry", "Prevention", "Learning")
 WAIVER = "not a state bug"
 NO_DETECTOR = "no detector:"
@@ -62,14 +85,12 @@ _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*Fix coverage\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
 _BLOCK = re.compile(r"^####\s+(?P<name>.+)$", re.MULTILINE)
-_FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*:?\*\*\s*:?\s*(?P<value>.*)$", re.MULTILINE
-)
+#: A field's value runs from its label to the NEXT field label in this gate's own
+#: closed set, or the end of the block — the one parser both gates read
+#: (`body_fields.py`), so an answer in indented sub-bullets stays one value and a
+#: bold sub-bullet such as `  - **unit:** a/test_a.py::test_a` does not truncate it.
+_FIELD = field_pattern((*FIELDS, WAIVER))
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)`")
-_TEST_REF = re.compile(r"(?P<path>[\w./-]+\.py)::(?P<name>test_\w+)")
-_JEST_FILE = r"[\w./-]+\.(?:test|spec)\.tsx?"
-_JEST_REF = re.compile(rf'(?P<path>{_JEST_FILE})::"(?P<name>(?:[^"\\\n]|\\.)+)"')
-_JEST_UNQUOTED = re.compile(rf'(?P<path>{_JEST_FILE})::(?!")')
 #: `it("name"`, `test.concurrent('name'`, `xit(\`name\``: the call and its first argument.
 _JEST_CALL = re.compile(
     r"(?<![\w.$])(?P<fn>[xf]?it|[xf]?test)(?P<mods>(?:\.\w+)*)\s*\(\s*"
@@ -146,15 +167,34 @@ def _imported_invariant_modules(root: Path, tree: ast.Module) -> list[Path]:
     return modules
 
 
-def registered_invariants(root: Path) -> set[str]:
-    """Every invariant the registry schedules, read without importing it."""
+def invariant_source_paths(root: Path) -> list[str]:
+    """Every file `registered_invariants` reads, repo-relative, registry first.
+
+    The selection answer, for whoever has to decide which changed files can
+    break a Re-entry reference: a rename in one of the imported modules
+    de-registers an invariant exactly as an edit to the registry does, and
+    `loregarden.services.fix_coverage_pointers` used to guess that set from the
+    file name — which exempted the 35 of ~95 live modules whose name carries no
+    `invariant` (`block_cause.py`, `stranded_resolver_pins.py`, ...).
+    """
     path = root / REGISTRY
     if not path.is_file():
-        return set()
+        return []
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = _invariant_names(tree)
-    for module in _imported_invariant_modules(root / "server", tree):
-        names |= _invariant_names(ast.parse(module.read_text(encoding="utf-8")))
+    return [
+        REGISTRY.as_posix(),
+        *(
+            module.relative_to(root).as_posix()
+            for module in _imported_invariant_modules(root / "server", tree)
+        ),
+    ]
+
+
+def registered_invariants(root: Path) -> set[str]:
+    """Every invariant the registry schedules, read without importing it."""
+    names: set[str] = set()
+    for relpath in invariant_source_paths(root):
+        names |= _invariant_names(ast.parse((root / relpath).read_text(encoding="utf-8")))
     return names
 
 
@@ -229,19 +269,16 @@ def _reentry_problem(value: str, invariants: set[str]) -> str | None:
 
 
 def _prevention_problems(value: str, root: Path) -> list[str]:
-    python = list(_TEST_REF.finditer(value))
-    jest = list(_JEST_REF.finditer(value))
+    python = list(PY_TEST_REF.finditer(value))
+    jest = list(JEST_TEST_REF.finditer(value))
     if not python and not jest:
-        unquoted = _JEST_UNQUOTED.search(value)
+        unquoted = JEST_UNQUOTED_REF.search(value)
         if unquoted:
             return [
                 f"'Prevention' names a test in {unquoted['path']} without quoting it: give it as "
                 f'`{unquoted["path"]}::"the exact name passed to it()/test()"`.'
             ]
-        return [
-            "'Prevention' names no test: give it as `path/to/test_file.py::test_name`, or "
-            '`path/to/__tests__/file.test.ts::"the exact jest test name"`.'
-        ]
+        return [f"'Prevention' names no test: give it {PREVENTION_SHAPE}."]
     missing = [
         f"{m['path']}::{m['name']}" for m in python if not _test_exists(root, m["path"], m["name"])
     ]
@@ -252,8 +289,13 @@ def _prevention_problems(value: str, root: Path) -> list[str]:
             missing.append(f'{m["path"]}::"{m["name"]}"')
         if problem:
             unverifiable.append(problem)
-    if len(missing) == len(python) + len(jest):
-        return [f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."]
+    if missing:
+        # Every missing reference is reported, not only the case where all of them are:
+        # one real test beside an absent one used to silence the absent one entirely. The
+        # unverifiable problems come too — a jest reference can be both absent and unreadable.
+        return [
+            f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."
+        ] + unverifiable
     return unverifiable
 
 

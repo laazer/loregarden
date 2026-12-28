@@ -1,0 +1,1461 @@
+{
+  "ok": false,
+  "verdict": "fail",
+  "checked": 26,
+  "failed": [
+    {
+      "name": "home",
+      "path": "/",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "188 measured pair(s) all resolve at or above their WCAG ratio (33 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 188,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/home.png",
+      "settledMs": 3849
+    },
+    {
+      "name": "console",
+      "path": "/console",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "509 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 509,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/console.png",
+      "settledMs": 3371
+    },
+    {
+      "name": "work-items",
+      "path": "/work-items",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "206 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 206,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/work-items.png",
+      "settledMs": 3260
+    },
+    {
+      "name": "monitor",
+      "path": "/tickets/{ticket}/monitor",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "dead-end-list",
+          "detail": "a list of 20 items with nothing to click in any of them"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "284 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 14 ::before/::after pair(s)",
+        "measured": 284,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/monitor.png",
+      "settledMs": 5470
+    },
+    {
+      "name": "timeline",
+      "path": "/tickets/{ticket}/timeline",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "109 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 1 ::before/::after pair(s)",
+        "measured": 109,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/timeline.png",
+      "settledMs": 2374
+    },
+    {
+      "name": "outputs",
+      "path": "/tickets/{ticket}/outputs",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "93 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 1 ::before/::after pair(s)",
+        "measured": 93,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/outputs.png",
+      "settledMs": 2064
+    },
+    {
+      "name": "initiatives",
+      "path": "/initiatives",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "unfiltered-long-list",
+          "detail": "a list of 53 items with no search or filter near it"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "424 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 6 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 424,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/initiatives.png",
+      "settledMs": 2146
+    },
+    {
+      "name": "workspaces",
+      "path": "/workspaces",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "130 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 130,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/workspaces.png",
+      "settledMs": 2844
+    },
+    {
+      "name": "workspaces-instances",
+      "path": "/workspaces/instances",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "240 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 240,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/workspaces-instances.png",
+      "settledMs": 2479
+    },
+    {
+      "name": "memory-map",
+      "path": "/memory/map",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "edgeless-graph",
+          "detail": "a graph of 15 nodes with no edges — it shows nothing a list would not"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "49 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 49,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-map.png",
+      "settledMs": 1964
+    },
+    {
+      "name": "memory-records",
+      "path": "/memory/records",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "41 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 41,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-records.png",
+      "settledMs": 1981
+    },
+    {
+      "name": "memory-library",
+      "path": "/memory/library",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "2271 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 2271,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-library.png",
+      "settledMs": 2211
+    },
+    {
+      "name": "memory-health",
+      "path": "/memory/health",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "58 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 58,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-health.png",
+      "settledMs": 3637
+    },
+    {
+      "name": "chat",
+      "path": "/chat",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "27 measured pair(s) all resolve at or above their WCAG ratio (35 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 27,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/chat.png",
+      "settledMs": 2645
+    },
+    {
+      "name": "mcp",
+      "path": "/mcp",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "175 measured pair(s) all resolve at or above their WCAG ratio (50 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 175,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/mcp.png",
+      "settledMs": 1889
+    },
+    {
+      "name": "studio-agents",
+      "path": "/studio/agents",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .ui-button-plain ×2 has as little as 23px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "400 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 400,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-agents.png",
+      "settledMs": 2095
+    },
+    {
+      "name": "studio-workflows",
+      "path": "/studio/workflows",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "89 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 89,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-workflows.png",
+      "settledMs": 1881
+    },
+    {
+      "name": "studio-tickets",
+      "path": "/studio/tickets",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "44 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 3 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 44,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-tickets.png",
+      "settledMs": 3693
+    },
+    {
+      "name": "studio-gates",
+      "path": "/studio/gates",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "106 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 106,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-gates.png",
+      "settledMs": 2157
+    },
+    {
+      "name": "machine",
+      "path": "/machine",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "57 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 57,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine.png",
+      "settledMs": 2815
+    },
+    {
+      "name": "machine-lanes",
+      "path": "/machine/lanes",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "372 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 372,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-lanes.png",
+      "settledMs": 2870
+    },
+    {
+      "name": "machine-disk",
+      "path": "/machine/disk",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "57 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 57,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-disk.png",
+      "settledMs": 2772
+    },
+    {
+      "name": "machine-tokens",
+      "path": "/machine/tokens",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "147 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 147,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-tokens.png",
+      "settledMs": 2934
+    },
+    {
+      "name": "branch-triage",
+      "path": "/branch-triage",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "1380 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured)",
+        "measured": 1380,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/branch-triage.png",
+      "settledMs": 11982
+    },
+    {
+      "name": "review",
+      "path": "/review",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "dead-end-list",
+          "detail": "a list of 20 items with nothing to click in any of them"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "119 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 119,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/review.png",
+      "settledMs": 2694
+    },
+    {
+      "name": "editor",
+      "path": "/editor",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "316 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 316,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/editor.png",
+      "settledMs": 2377
+    }
+  ],
+  "unsettled": [],
+  "missing": [],
+  "loadAverage": [
+    13.9,
+    12.7,
+    14.2
+  ],
+  "settleTimeoutMs": 30000,
+  "results": [
+    {
+      "name": "home",
+      "path": "/",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "188 measured pair(s) all resolve at or above their WCAG ratio (33 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 188,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/home.png",
+      "settledMs": 3849
+    },
+    {
+      "name": "console",
+      "path": "/console",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "509 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 509,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/console.png",
+      "settledMs": 3371
+    },
+    {
+      "name": "work-items",
+      "path": "/work-items",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "206 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 206,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/work-items.png",
+      "settledMs": 3260
+    },
+    {
+      "name": "monitor",
+      "path": "/tickets/{ticket}/monitor",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "dead-end-list",
+          "detail": "a list of 20 items with nothing to click in any of them"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "284 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 14 ::before/::after pair(s)",
+        "measured": 284,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/monitor.png",
+      "settledMs": 5470
+    },
+    {
+      "name": "timeline",
+      "path": "/tickets/{ticket}/timeline",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "109 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 1 ::before/::after pair(s)",
+        "measured": 109,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/timeline.png",
+      "settledMs": 2374
+    },
+    {
+      "name": "outputs",
+      "path": "/tickets/{ticket}/outputs",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "93 measured pair(s) all resolve at or above their WCAG ratio (43 other element(s) could not be measured; 2 inside a disabled control, which WCAG 1.4.3 exempts from contrast). including 1 ::before/::after pair(s)",
+        "measured": 93,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/outputs.png",
+      "settledMs": 2064
+    },
+    {
+      "name": "initiatives",
+      "path": "/initiatives",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "unfiltered-long-list",
+          "detail": "a list of 53 items with no search or filter near it"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "424 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 6 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 424,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/initiatives.png",
+      "settledMs": 2146
+    },
+    {
+      "name": "workspaces",
+      "path": "/workspaces",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "130 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 130,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/workspaces.png",
+      "settledMs": 2844
+    },
+    {
+      "name": "workspaces-instances",
+      "path": "/workspaces/instances",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "240 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 240,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/workspaces-instances.png",
+      "settledMs": 2479
+    },
+    {
+      "name": "memory-map",
+      "path": "/memory/map",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "edgeless-graph",
+          "detail": "a graph of 15 nodes with no edges — it shows nothing a list would not"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "49 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 49,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-map.png",
+      "settledMs": 1964
+    },
+    {
+      "name": "memory-records",
+      "path": "/memory/records",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "41 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 41,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-records.png",
+      "settledMs": 1981
+    },
+    {
+      "name": "memory-library",
+      "path": "/memory/library",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "2271 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 2271,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-library.png",
+      "settledMs": 2211
+    },
+    {
+      "name": "memory-health",
+      "path": "/memory/health",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "58 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 58,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/memory-health.png",
+      "settledMs": 3637
+    },
+    {
+      "name": "chat",
+      "path": "/chat",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "27 measured pair(s) all resolve at or above their WCAG ratio (35 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 27,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/chat.png",
+      "settledMs": 2645
+    },
+    {
+      "name": "mcp",
+      "path": "/mcp",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "175 measured pair(s) all resolve at or above their WCAG ratio (50 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 175,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/mcp.png",
+      "settledMs": 1889
+    },
+    {
+      "name": "studio-agents",
+      "path": "/studio/agents",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .ui-button-plain ×2 has as little as 23px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "400 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 400,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-agents.png",
+      "settledMs": 2095
+    },
+    {
+      "name": "studio-workflows",
+      "path": "/studio/workflows",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "89 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 89,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-workflows.png",
+      "settledMs": 1881
+    },
+    {
+      "name": "studio-tickets",
+      "path": "/studio/tickets",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "44 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 3 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 44,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-tickets.png",
+      "settledMs": 3693
+    },
+    {
+      "name": "studio-gates",
+      "path": "/studio/gates",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "106 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 106,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/studio-gates.png",
+      "settledMs": 2157
+    },
+    {
+      "name": "machine",
+      "path": "/machine",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "57 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 57,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine.png",
+      "settledMs": 2815
+    },
+    {
+      "name": "machine-lanes",
+      "path": "/machine/lanes",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "372 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 372,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-lanes.png",
+      "settledMs": 2870
+    },
+    {
+      "name": "machine-disk",
+      "path": "/machine/disk",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "57 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 57,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-disk.png",
+      "settledMs": 2772
+    },
+    {
+      "name": "machine-tokens",
+      "path": "/machine/tokens",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "147 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 147,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/machine-tokens.png",
+      "settledMs": 2934
+    },
+    {
+      "name": "branch-triage",
+      "path": "/branch-triage",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 27px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "1380 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured)",
+        "measured": 1380,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/branch-triage.png",
+      "settledMs": 11982
+    },
+    {
+      "name": "review",
+      "path": "/review",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "dead-end-list",
+          "detail": "a list of 20 items with nothing to click in any of them"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "119 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 119,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/review.png",
+      "settledMs": 2694
+    },
+    {
+      "name": "editor",
+      "path": "/editor",
+      "errors": [],
+      "usability": [
+        {
+          "kind": "squeezed-text",
+          "detail": ".app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1280px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        },
+        {
+          "kind": "squeezed-text",
+          "detail": "at 1024px wide: .app-sidebar-name ×1 has as little as 20px for its text — a few letters, or a word per line"
+        }
+      ],
+      "resolvedContrast": {
+        "kind": "measured-good",
+        "reason": "316 measured pair(s) all resolve at or above their WCAG ratio (34 other element(s) could not be measured; 1 inside a disabled control, which WCAG 1.4.3 exempts from contrast)",
+        "measured": 316,
+        "findings": []
+      },
+      "screenshot": "/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lg-carry-product-3304-4fbc111d/client/.visual-qa-pair/editor.png",
+      "settledMs": 2377
+    }
+  ]
+}

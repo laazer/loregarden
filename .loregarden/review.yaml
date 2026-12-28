@@ -1,0 +1,13 @@
+# How loregarden's Review page runs this app for a person to try.
+# {worktree} is the review checkout (moved to the build's ref on each launch).
+# The visual QA lane does not use this: it drives loregarden/server or
+# loregarden/client, the built-in instance templates.
+launch:
+  # A fresh review checkout has no server/.venv or client/node_modules. uv sync
+  # is incremental; npm ci reinstalls from the lockfile so a moved ref never
+  # runs on another ref's packages.
+  prepare: ["bash", "-c", "cd server && uv sync --frozen && cd ../client && npm ci --no-audit --no-fund --prefer-offline"]
+  # This checkout's server and client on a copy of the live data (seeded
+  # production shape where there is none), sandboxed. --keep reuses the last
+  # snapshot, so a relaunch does not copy the database again.
+  command: ["./scripts/sandbox.sh", "--keep"]

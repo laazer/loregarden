@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { scrollableAncestor, scrollScrollerToBottom } from "../../lib/scrollWithin";
 
@@ -41,15 +41,24 @@ import { scrollableAncestor, scrollScrollerToBottom } from "../../lib/scrollWith
  * @param enabled False to stand down entirely (a surface that manages its own
  *   scrolling); nothing is observed and nothing is scrolled.
  * @param turnKeys Values that mean "a turn happened" rather than "it grew" —
- *   message count, busy flag. A change scrolls to the bottom and re-arms the
- *   follow, because a turn arriving is the operator asking to be down there.
+ *   the newest message's id, busy flag. A change scrolls to the bottom and
+ *   re-arms the follow, because a turn arriving is the operator asking to be
+ *   down there. Not the message *count*: older history loaded above changes
+ *   that too, and must leave the operator where they are.
+ * @param headKey The oldest rendered message's id (its `data-message-id`).
+ *   When it changes and no turn happened, older history was put above it, and
+ *   the scroller is moved by however far that pushed it down — so the turn the
+ *   operator was reading stays under their eyes rather than jumping away.
+ * @returns `awayFromBottom`: the operator is more than half a screen above the
+ *   newest content, which is when a "jump to latest" control earns its place.
  */
 export function useStickToBottom(
   listRef: RefObject<HTMLElement | null>,
   bottomRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   turnKeys: ReadonlyArray<unknown>,
-): void {
+  headKey: string | null = null,
+): { awayFromBottom: boolean } {
   // 0 means "follow the next growth whatever the scroll position": nothing has
   // been observed yet, so a thread that has just mounted lands at its newest
   // content rather than at the top of its history.
@@ -72,6 +81,59 @@ export function useStickToBottom(
     if (bottomRef.current) scrollScrollerToBottom(bottomRef.current, "smooth");
   }, [enabled, bottomRef, turnSignature]);
 
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  // Where the operator stood as of their last scroll, kept from `scroll` events
+  // rather than read in the layout effect below: by then the browser may have
+  // anchored the scroll itself (Chromium does, WebKit does not), and the effect
+  // must work out the same answer either way.
+  const lastScrollTopRef = useRef(0);
+  // The oldest rendered turn, and how far down the list it sat, as of the last
+  // render. A prepend is recognised against this.
+  const headRef = useRef<{ key: string | null; turns: string; top: number | null }>({
+    key: null,
+    turns: "",
+    top: null,
+  });
+
+  // Every render, after the turn effect above: a prepend first restores the
+  // operator's place, then the head is re-measured for next time.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!enabled || !list) return;
+    const previous = headRef.current;
+    const scroller = scrollableAncestor(list);
+    const prepended =
+      previous.key !== null &&
+      previous.key !== headKey &&
+      previous.turns === turnSignature &&
+      previous.top !== null;
+    if (prepended && scroller) {
+      const top = turnTop(list, previous.key);
+      if (top !== null) {
+        scroller.scrollTop = lastScrollTopRef.current + (top - (previous.top ?? top));
+        lastScrollTopRef.current = scroller.scrollTop;
+        // Re-baseline the follow, or the next resize compares the taller
+        // thread against the shorter one's height and reads "at the bottom".
+        lastHeightRef.current = scroller.scrollHeight;
+      }
+    }
+    headRef.current = { key: headKey, turns: turnSignature, top: turnTop(list, headKey) };
+  });
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!enabled || !list) return;
+    const scroller = scrollableAncestor(list);
+    if (!scroller) return;
+    const onScroll = () => {
+      lastScrollTopRef.current = scroller.scrollTop;
+      setAwayFromBottom(isAwayFromBottom(scroller));
+    };
+    onScroll();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [enabled, listRef]);
+
   useEffect(() => {
     if (!enabled) return;
     const list = listRef.current;
@@ -90,7 +152,12 @@ export function useStickToBottom(
       // the operator having scrolled away.
       const wasAtBottom =
         previousHeight - scroller.scrollTop - scroller.clientHeight < 32;
-      if (!wasAtBottom) return;
+      if (!wasAtBottom) {
+        // Content grew below an operator reading history: they are further from
+        // the newest turn than before, with no scroll event to say so.
+        setAwayFromBottom(isAwayFromBottom(scroller));
+        return;
+      }
       // Instant, not smooth: an animation restarted on every streamed token
       // never arrives, and the thread jitters in place instead of following.
       scroller.scrollTop = scroller.scrollHeight;
@@ -102,4 +169,25 @@ export function useStickToBottom(
     // scroller lookup below, which is deliberately done per callback for the
     // same reason.
   }, [enabled, listRef]);
+
+  return { awayFromBottom: enabled && awayFromBottom };
+}
+
+/** More than half a screen of thread below the fold: far enough to need a way back. */
+function isAwayFromBottom(scroller: HTMLElement): boolean {
+  const below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  return below > scroller.clientHeight / 2;
+}
+
+/**
+ * How far down `list` the row holding this message starts, or null when it is
+ * not rendered. Measured on the list's own child that contains the message: a
+ * message folded into a collapsed notice run has no box of its own.
+ */
+function turnTop(list: HTMLElement, messageId: string | null): number | null {
+  if (!messageId) return null;
+  let row = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+  while (row && row.parentElement !== list) row = row.parentElement;
+  if (!row) return null;
+  return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
 }

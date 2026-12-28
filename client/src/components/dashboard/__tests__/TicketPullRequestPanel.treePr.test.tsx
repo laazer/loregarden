@@ -651,7 +651,7 @@ describe("TicketPullRequestPanel, the half-done versions of the tree PR", () => 
     // above renders this arm, so a `data.ships_with` read moved above the
     // isError guard would crash the panel with every test in this file green.
     mockApi.ticketPullRequest.mockRejectedValue(new Error("Network request failed"));
-    mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+    mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { container } = render(
       <QueryClientProvider client={client}>

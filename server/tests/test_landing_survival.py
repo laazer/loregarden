@@ -7,17 +7,19 @@ anyway (lg-milestone-that-2624).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from loregarden.db.versions.landing_lost_delivery_cleared import m_landing_lost_delivery_cleared
 from loregarden.models.domain import Delivery, Ticket, TicketState
+from loregarden.services import landing_survival_checks
 from loregarden.services.base_delivery import delivery_of, record_base_holdings
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.doctor_landings import DELIVERED_IN_PART, DeliveredInPart
-from loregarden.services.git_call_index import index_git_calls
-from loregarden.services.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_call_index import index_git_calls
+from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.invariant_registry import LANDINGS_SURVIVE_THEIR_BRANCH
 from loregarden.services.land_ticket import land_ticket
@@ -93,15 +95,15 @@ def _land_second(session, workspace, repo, ms: Ticket, branch: str) -> Ticket:
 #: is listed here with its reason.
 KNOWN_REF_WRITERS = {
     "services/integration_branch_moves.py": "the owner: guards, keeps the tip it leaves, records",
-    "services/git_merge_noco.py": "never an integration branch: those need the owner's mover",
+    "services/git/git_merge_noco.py": "never an integration branch: those need the owner's mover",
     "services/branch_triage_service.py": "non-integration branches; integration ones go to the owner",
     "services/branch_takes_target.py": "ticket branches only, never an integration branch",
     "services/root_integration_sync.py": "its own fix-base refs, not the branch",
     "services/merge_queue_pull_heads.py": "the queue's pull refs",
     "services/change_pr.py": "deletes the branch it created a moment before",
     "services/chat_branch_sweep.py": "chat branches",
-    "services/stage_fanout_service.py": "parallel attempt branches",
-    "services/git_automation.py": "push_commit_as: a remote PR branch, leased on what it just read",
+    "services/fanout_attempt_discard.py": "parallel attempt branches",
+    "services/git/git_automation.py": "push_commit_as: a remote PR branch, leased on what it just read",
     "services/merge_queue_loop.py": "delete_staging_ref: the queue's own staging ref on GitHub",
     "services/pull_request_merge.py": "a merged PR's head on GitHub; the local one is delete_branch",
 }
@@ -217,6 +219,36 @@ def test_the_invariant_reports_a_landing_on_neither_its_branch_nor_the_base(
     [violation] = landings_lost_from_their_branch(session)
     assert violation.subject_id == child.id
     assert LANDINGS_SURVIVE_THEIR_BRANCH.detect is landings_lost_from_their_branch
+
+
+def test_the_invariant_asks_nothing_of_a_landing_whose_branch_is_gone(
+    session, workspace, repo, caplog
+):
+    _ms, child, branch = landed_tree(session, workspace, repo)
+    _done(session, child)
+    _lose(repo, branch, child.landed_sha)
+    git(repo, "update-ref", "-d", f"refs/heads/{branch}")
+
+    with caplog.at_level(logging.WARNING):
+        assert landings_lost_from_their_branch(session) == []
+    assert [r for r in caplog.records if r.name == landing_survival_checks.logger.name] == []
+
+
+def test_a_landing_git_could_not_place_is_logged_not_reported(session, workspace, repo, caplog):
+    _ms, child, branch = landed_tree(session, workspace, repo)
+    _done(session, child)
+    _lose(repo, branch, child.landed_sha)
+
+    with (
+        mock.patch.object(
+            landing_survival_checks, "_why_lost", side_effect=RuntimeError("git died")
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert landings_lost_from_their_branch(session) == []
+    assert [r.levelno for r in caplog.records if r.name == landing_survival_checks.logger.name] == [
+        logging.WARNING
+    ]
 
 
 def test_the_invariant_reports_a_landing_whose_files_its_branch_deleted(session, workspace, repo):

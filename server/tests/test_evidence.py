@@ -36,7 +36,9 @@ def session_and_ticket(tmp_path, git_repo):
     )
     session.add(ticket)
     session.commit()
-    return session, ticket
+    yield session, ticket
+    session.close()
+    engine.dispose()
 
 
 def test_evidence_tool_is_registered_and_auto_approved():
@@ -301,7 +303,7 @@ def test_missing_proof_is_not_a_transition_gate_failure(session_and_ticket):
         WorkflowStageDef,
         WorkflowTemplate,
     )
-    from loregarden.services.gate_recovery import GateDecision
+    from loregarden.services.gates.gate_recovery import GateDecision
     from loregarden.services.orchestration_profile import resolve_orchestration_profile
     from loregarden.services.workflow_state import initial_stages_json
 

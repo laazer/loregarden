@@ -25,6 +25,19 @@ def as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def iso_from_text(value: object) -> str | None:
+    """A provider's ISO-8601 text (``Z`` accepted) normalized, or ``None`` when
+    the field is absent, blank, not text, or not a timestamp."""
+    if not isinstance(value, str):  # py-org: allow-isinstance - unmodeled provider JSON
+        return None
+    if not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        return None
+
+
 def iso_utc(value: datetime | None) -> str | None:
     """ISO-8601 with an explicit UTC offset, or ``None`` — safe for JS ``Date``."""
     if value is None:

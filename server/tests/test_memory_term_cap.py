@@ -40,12 +40,14 @@ every one of them would pass against the current code.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 from loregarden.services import term_overlap
 from loregarden.services.memory_agent_search import graph_rows_for_terms
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.term_overlap import select_terms
 from tests.mcp_helpers import call_mcp
 
@@ -316,7 +318,7 @@ def test_both_legs_search_the_same_reduced_question(tmp_path):
         ticket_id="t-dropped", workspace_slug="loregarden", title=f"{dropped} post", body="b"
     )
 
-    answer = service.search(query, workspace_slug="loregarden", limit=20)
+    answer = service.search(query, workspace_slugs=["loregarden"], limit=20)
     titles = [hit["title"] for hit in answer["graph"]] + [
         hit["title"] for hit in answer["obsidian"]
     ]
@@ -344,13 +346,6 @@ class _SpyConnection:
         self._seen.append(sql)
         return self._inner.execute(sql, parameters)
 
-    def __enter__(self):
-        self._inner.__enter__()
-        return self
-
-    def __exit__(self, *exc):
-        return self._inner.__exit__(*exc)
-
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
@@ -372,8 +367,10 @@ def test_the_predicate_count_is_bounded_regardless_of_query_length(tmp_path):
     seen: list[str] = []
     real = graph.connection
 
+    @contextmanager
     def spy():
-        return _SpyConnection(real(), seen)
+        with real() as conn:
+            yield _SpyConnection(conn, seen)
 
     graph.connection = spy
     rows = graph_rows_for_terms(graph, select_terms(_query()).kept, workspace_slug="loregarden")
@@ -406,7 +403,7 @@ def test_the_leg_never_raises_at_any_length_past_the_measured_break(tmp_path, co
     graph = service.require_graph("loregarden")
     graph.upsert_node(title="wordaa00000 node", workspace_slug="loregarden", node_type="memory")
 
-    answer = service.search(_query(count), workspace_slug="loregarden", limit=5)
+    answer = service.search(_query(count), workspace_slugs=["loregarden"], limit=5)
 
     assert [hit["title"] for hit in answer["graph"]] == ["wordaa00000 node"]
     assert answer["basis"].dropped_terms, (

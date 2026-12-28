@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.config import settings
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputTail,
     ensure_dir,
     paths_for,
@@ -200,12 +200,18 @@ def test_the_exit_code_file_does_not_exist_while_the_agent_is_still_running(run_
     BEFORE the run ends, or there is nothing to tail.
     """
     paths = paths_for(RUN_CODE, RUN_ID)
+    # The agent blocks on its stdin, which this test holds open: it cannot
+    # finish before the assertions, however slowly the machine runs it.
     wrapped = wrap_for_files(
-        ["/bin/sh", "-c", 'printf "early\\n"; sleep 3; printf "late\\n"'], paths
+        ["/bin/sh", "-c", 'printf "early\\n"; read _; printf "late\\n"'], paths
     )
 
     proc = subprocess.Popen(
-        wrapped, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+        wrapped,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         deadline = time.monotonic() + 10
@@ -215,11 +221,12 @@ def test_the_exit_code_file_does_not_exist_while_the_agent_is_still_running(run_
             time.sleep(0.02)
 
         assert paths.out.read_text() == "early\n", "nothing was readable mid-run"
-        assert proc.poll() is None, "the agent exited before the assertion — widen the sleep"
+        assert proc.poll() is None, "the agent exited while its stdin was still open"
         assert not paths.rc.exists(), "an exit code was recorded for a run still in flight"
     finally:
         proc.kill()
         proc.wait(timeout=10)
+        proc.stdin.close()
 
 
 def test_the_wrapper_is_the_session_leader_so_a_group_kill_reaches_the_agent(run_log_dir):

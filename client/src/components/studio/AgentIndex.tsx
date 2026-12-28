@@ -1,10 +1,18 @@
 /**
- * Agent Studio's first screen: every agent, worst failure rate first, each a
- * link to its editor. It replaces a blank "New agent" form as the landing page;
- * New agent… now opens a dialog from here.
+ * Agent Studio's first screen. It answers one question: which agent's prompt
+ * most needs reading, and is that judgement resting on enough runs to act on?
  *
- * Run counts are a second read. If only that one fails the table still lists
- * the agents (so the editor is still one click away) and says the counts are
+ * The answer is the server's observed four-rung outcome posterior. The rate
+ * cell prints the not-clean percent and its 95% credible interval as text, so
+ * the evidence behind a figure is in the accessibility tree and not in a
+ * tooltip, and the table ranks on the interval's lower bound. The interval's
+ * width is what tells the operator a one-run agent is a one-run agent; there is
+ * no client-side fade.
+ *
+ * Each agent name is the row's one action, a link to its editor.
+ *
+ * Run outcomes are a second read. If only that one fails the table still lists
+ * the agents (so the editor is still one click away) and says the outcomes are
  * missing, rather than drawing every agent as never having run.
  */
 
@@ -13,7 +21,6 @@ import { Link } from "react-router-dom";
 
 import type { AgentRunStats, StudioAgent } from "../../api/types";
 import {
-  MIN_RUNS_FOR_RATE,
   agentIndexRows,
   isFailureAlert,
   matchesAgentFilter,
@@ -36,11 +43,18 @@ import {
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
 import "./AgentIndex.css";
 
+/**
+ * Seven columns, six of them sortable. "Mostly" names the dominant non-clean
+ * rung and is deliberately not sortable: ordering a categorical label answers
+ * no question, and ordering it by its count would re-rank what the rate column
+ * already ranks.
+ */
 const COLUMNS: IndexColumn<AgentSortKey>[] = [
   { key: "name", label: "Agent", numeric: false, first: "ascending" },
   { key: "runs", label: "Runs", numeric: true, first: "descending" },
-  { key: "failed", label: "Failed", numeric: true, first: "descending" },
-  { key: "rate", label: "Failure rate", numeric: true, first: "descending" },
+  { key: "notClean", label: "Not clean", numeric: true, first: "descending" },
+  { key: "rate", label: "Not-clean rate", numeric: true, first: "descending" },
+  { key: "dominantRung", label: "Mostly", numeric: false, sortable: false },
   { key: "worst", label: "Fails most at", numeric: false, first: "descending" },
   { key: "lastRun", label: "Last run", numeric: true, first: "descending" },
 ];
@@ -52,18 +66,29 @@ interface Props {
   newAgentOpen: boolean;
 }
 
+/**
+ * The percent and its interval, both as text. A measured zero ("every graded
+ * run was clean") and nothing measured at all are different answers, so the
+ * second one says so in words rather than printing 0%.
+ */
 function RateCell({ row }: { row: AgentIndexRow }) {
-  if (row.rate === null) return <span className="studio-index-muted">—</span>;
-  const percent = ratePercent(row.rate);
+  if (row.runs === 0) return <span className="studio-index-muted">—</span>;
+  if (row.rate === null || row.lowerBound === null || row.upperBound === null) {
+    return <span className="studio-index-muted">not graded yet</span>;
+  }
   const alert = isFailureAlert(row);
   return (
-    <span
-      className={`agent-index-rate${alert ? " is-alert" : ""}${row.rateReliable ? "" : " is-thin"}`}
-    >
+    <span className={`agent-index-rate${alert ? " is-alert" : ""}`}>
       <span className="agent-index-rate-track" aria-hidden>
-        <span className="agent-index-rate-fill" style={{ transform: `scaleX(${row.rate})` }} />
+        <span
+          className="agent-index-rate-fill"
+          style={{ transform: `scaleX(${Math.min(1, Math.max(0, row.rate))})` }}
+        />
       </span>
-      {percent}%
+      {ratePercent(row.rate)}%{" "}
+      <span className="agent-index-rate-interval">
+        ({ratePercent(row.lowerBound)}–{ratePercent(row.upperBound)}%)
+      </span>
     </span>
   );
 }
@@ -83,7 +108,7 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
     sort.dir,
   );
   const totalRuns = allRows.reduce((sum, row) => sum + row.runs, 0);
-  const totalFailed = allRows.reduce((sum, row) => sum + row.failed, 0);
+  const totalNotClean = allRows.reduce((sum, row) => sum + row.notClean, 0);
   const neverRun = statsReady ? allRows.filter((row) => !row.lastRunAt) : [];
 
   return (
@@ -92,7 +117,7 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
       title="Agents"
       summary={`${allRows.length} agents${
         statsReady
-          ? ` · ${totalRuns.toLocaleString()} finished runs · ${totalFailed.toLocaleString()} failed`
+          ? ` · ${totalRuns.toLocaleString()} finished runs · ${totalNotClean.toLocaleString()} not clean`
           : ""
       }`}
       noun="agent"
@@ -103,7 +128,7 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
       newOpen={newAgentOpen}
     >
       <IndexStatsWarning query={stats}>
-        Run counts did not load, so the table cannot rank agents yet
+        Run outcomes did not load, so the table cannot rank agents yet
       </IndexStatsWarning>
 
       {allRows.length === 0 ? (
@@ -129,18 +154,42 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
                   </span>
                 </th>
                 <td className="num" data-label="Runs">
-                  {statsReady ? row.runs.toLocaleString() : "—"}
+                  {statsReady ? (
+                    <>
+                      {row.runs.toLocaleString()}
+                      {row.ungraded > 0 ? (
+                        <span className="studio-index-muted">
+                          {" · "}
+                          {row.ungraded.toLocaleString()} ungraded
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    "—"
+                  )}
                 </td>
-                <td className="num" data-label="Failed">
-                  {statsReady ? row.failed.toLocaleString() : "—"}
+                <td className="num" data-label="Not clean">
+                  {statsReady ? row.notClean.toLocaleString() : "—"}
                 </td>
-                <td className="num" data-label="Failure rate">
+                <td className="num" data-label="Not-clean rate">
                   {statsReady ? <RateCell row={row} /> : "—"}
                 </td>
-                <td className="agent-index-worst" data-label="Fails most at">
+                <td className="agent-index-category" data-label="Mostly">
+                  {row.dominantRung ? (
+                    <>
+                      <span className="agent-index-category-name">{row.dominantRung.rung}</span>{" "}
+                      <span className="studio-index-muted">
+                        {row.dominantRung.count.toLocaleString()}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="studio-index-muted">—</span>
+                  )}
+                </td>
+                <td className="agent-index-category" data-label="Fails most at">
                   {row.worstStage ? (
                     <>
-                      <span className="agent-index-worst-stage">{row.worstStage.stage || "no stage"}</span>{" "}
+                      <span className="agent-index-category-name">{row.worstStage.stage || "no stage"}</span>{" "}
                       <span className="studio-index-muted">{row.worstStage.failed.toLocaleString()}</span>
                     </>
                   ) : (
@@ -162,7 +211,8 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
 
       {statsReady && rows.length ? (
         <p className="studio-index-foot">
-          A rate from fewer than {MIN_RUNS_FOR_RATE} finished runs is faded and ranks last.
+          Ranked by the credible lower bound of each agent’s not-clean rate; the bracketed interval
+          is how much evidence that figure rests on.
           {neverRun.length
             ? ` ${neverRun.length} ${neverRun.length === 1 ? "agent has" : "agents have"} never run: ${neverRun
                 .map((row) => row.agent.slug)

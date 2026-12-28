@@ -47,6 +47,9 @@ class ShipViolation(BaseModel):
     check_names: list[str] = Field(default_factory=list)
     carrying_branch: str = ""
     ci_run_result: CIStatus | None = None
+    #: The PR head the checks ran on; blank for never-reached-remote and for a
+    #: probe recorded before the field existed.
+    head_sha: str = ""
 
     @property
     def detail(self) -> str:

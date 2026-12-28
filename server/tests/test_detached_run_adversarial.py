@@ -49,7 +49,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -63,7 +62,7 @@ from loregarden.agents.executors.agent_spawn import SpawnedAgent, spawn_agent
 from loregarden.config import settings
 from loregarden.mcp.caller import ORCHESTRATED_ENV, RUN_ID_ENV
 from loregarden.models.domain import AgentTransport
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputTail,
     paths_for,
     read_output_text,
@@ -74,7 +73,9 @@ from loregarden.services.run_output_files import (
     write_env_file,
 )
 
-has_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+#: tmux is an optional host tool: the fixture skips and records a could-not-run,
+#: which LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 turns into exit 69 (tests/toolchain.py).
+has_tmux = pytest.mark.usefixtures("needs_tmux")
 
 #: The marker a stale tmux server carries. Nothing this suite spawns may see it:
 #: it stands in for the run id of the lane that happened to start the server.
@@ -525,7 +526,7 @@ def test_adopting_a_surviving_run_does_not_import_the_orchestrator():
     """
     probe = (
         "import sys;"
-        "import loregarden.services.run_reattach;"
+        "import loregarden.services.runs.run_reattach;"
         "print('loregarden.services.orchestration' in sys.modules)"
     )
     result = subprocess.run(

@@ -1,51 +1,99 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
+import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
+
+import { HIVE_INITIAL_FACING } from "../../../lib/hive/bodyAnimation";
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
-import { floorBackgroundStyle, resolveSkinSprites } from "../../../lib/hive/spriteUrls";
+import { HIVE_SPRITE_BUNDLE } from "../../../lib/hive/spriteBundle";
+import {
+  floorBackgroundStyle,
+  resolveSkinSprites,
+  withGenericFallback,
+} from "../../../lib/hive/spriteUrls";
 import {
   HIVE_FLYER_FADE_MS,
   HIVE_FLYER_MOTION_MS,
   hiveScaledMs,
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
-import type { HiveWorldModel } from "../../../lib/hive/worldModel";
+import type { SpriteBundle } from "../../../lib/hive/spriteBundle/types";
+import type {
+  HiveAgentState,
+  HiveArtifactFlight,
+  HiveWorldModel,
+} from "../../../lib/hive/worldModel";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
+import { HiveFloorReadings } from "./HiveFloorReadings";
+import { HiveSprite } from "./HiveSprite";
+import { HiveSpritePanel } from "./HiveSpritePanel";
+import { useFloorMotion } from "./useFloorMotion";
+import "./HiveCssFloor.css";
 
 interface HiveCssFloorProps {
   model: HiveWorldModel;
   speedMultiplier?: HiveSpeedMultiplier;
+  /**
+   * The bundle these bodies draw from, injected rather than imported so a surface
+   * that has one can animate before `bundleData.ts` ships the real thing
+   * (lg-hive-office-2783, spec R9/R10). Omitted on the live floor, which falls back
+   * to `HIVE_SPRITE_BUNDLE` and so takes the static-sprite branch for every body.
+   */
+  bundle?: SpriteBundle;
+  /**
+   * The read behind this floor failed and what is drawn is the last good
+   * answer. Dims it, so a stalled feed cannot read as a busy office.
+   */
+  dimmed?: boolean;
+  /** What a character leads to. Omitted where the floor is not interactive. */
+  onActivateBody?: (agent: HiveAgentState) => void;
+  /**
+   * Force the `?hiveDebug` / Alt+G seam on, so the floor cost readings render without
+   * a query string a dev page cannot set. The dev floor case page's volume case is
+   * where criterion 5's frameP95 is read from (lg-hive-office-2783, D4).
+   */
+  debug?: boolean;
 }
 
-function SpriteOrFallback({
-  src,
-  className,
-  alt,
-  fallback,
-}: {
-  src: string | null;
-  className: string;
-  alt: string;
-  fallback?: string;
-}) {
-  if (src) {
-    return <img className={className} src={src} alt={alt} draggable={false} />;
-  }
-  return (
-    <div className={className} aria-hidden>
-      {fallback ?? null}
-    </div>
-  );
+const FLYER_KEY_PREFIX = "flyer:";
+
+function flyerKey(flight: HiveArtifactFlight): string {
+  return `${FLYER_KEY_PREFIX}${flight.triggerKey}`;
 }
 
 /**
- * DOM/CSS floor — no Pixi. Safe for Dashboard critical path.
- * Agents animate with CSS transitions when their target tiles change.
+ * Drop the first-seen time of every flight the model no longer carries, so a long-lived floor's
+ * ledger holds only live flights. Not on fade: a faded flight still in the model would be
+ * first seen again on the next render and fly twice.
  */
-export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) {
-  const flyerSeen = useRef(new Set<string>());
-  const flyersRef = useRef<HTMLDivElement>(null);
+function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArtifactFlight[]): void {
+  const live = new Set(liveFlights.map(flyerKey));
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(FLYER_KEY_PREFIX) && !live.has(key)) clock.forget(key);
+  }
+}
+
+/**
+ * The office floor: CSS-only, so no WebGL context is created on the critical
+ * path and a failed or slow GPU init cannot hang the page. (The claim moved
+ * here from the per-ticket panel `lg-hive-workplace-900` deleted.)
+ *
+ * Everything that moves is drawn from the injected clock (`HiveClockProvider`), so the floor
+ * at a given instant is a function of the model and that instant.
+ */
+export function HiveCssFloor({
+  model,
+  speedMultiplier = 1,
+  bundle = HIVE_SPRITE_BUNDLE,
+  dimmed = false,
+  onActivateBody,
+  debug: forceDebug = false,
+}: HiveCssFloorProps) {
+  const clock = useHiveClock();
+  const [, setExpiryTick] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
   // Characters currently on the floor as crew bodies; statics with the same
   // face step aside so the cast never appears twice at once.
   const charactersOnFloor = useMemo(
@@ -54,17 +102,49 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
   );
   // Calibration overlay for the walk grid + hand-placed positions. Off by default;
   // enable with ?hiveDebug in the URL, or toggle with Alt+G (handy in the desktop app).
-  const [debug, setDebug] = useState(
+  const [debugToggle, setDebug] = useState(
     () => typeof window !== "undefined" && new URLSearchParams(window.location.search).has("hiveDebug"),
   );
+  const debug = forceDebug || debugToggle;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && (e.key === "g" || e.key === "G")) setDebug((d) => !d);
+      if (!e.altKey || (e.key !== "g" && e.key !== "G")) return;
+      // Closing with focus in the Sprites panel would drop it to <body> (D10).
+      const panel = rootRef.current?.querySelector(".hive-sprite-panel");
+      if (panel?.contains(document.activeElement)) rootRef.current?.focus();
+      setDebug((d) => !d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
+  const reducedMotion = usePrefersReducedMotion();
+  const motion = useFloorMotion({
+    agents: model.agents,
+    layout: model.layout,
+    reducedMotion,
+    debug,
+    bundle,
+    // The frame a body draws is a pure function of scene time, which is what makes a
+    // hidden tab and a refetch both free (criteria 4 and 7). `clock` is memoised once
+    // per provider, so this is a stable reference and the loop is not rebuilt.
+    sceneNow: clock.sceneNow,
+  });
+  // One node, two readers: the motion loop writes body positions into it, and
+  // Alt+G returns focus to it when the Sprites panel closes (D10).
+  const registerScene = useCallback(
+    (element: HTMLDivElement | null) => {
+      rootRef.current = element;
+      motion.registerScene(element);
+    },
+    [motion.registerScene],
+  );
+  const sprites = useMemo(() => resolveSkinSprites(model.skin, bundle), [model.skin, bundle]);
+  const legacyCount = Object.values(sprites.character).filter((s) => s?.kind === "legacy").length;
+  // What the Sprites panel reports (D6): this floor is drawing named characters. A skin that
+  // declares a cast but resolves none — officeplace, until blob-sprite-studio-227's bundle
+  // lands — draws every agent as its role portrait and the panel says so. Not gated on
+  // `legacyCount === 0`, which cannot tell that apart from "the bundle covers everyone".
+  const drawsNamedCast = sprites.hasNamedCast && Object.keys(sprites.character).length > 0;
   const { layout } = model;
   const map = layout.map;
   const hasRooms = layout.rooms.length > 0;
@@ -108,37 +188,21 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
     [flyerMotionMs, floorAspect, map.width, map.height],
   );
 
+  // A flight flies once, from the scene time it was first seen; the ledger outlives a remount.
+  const sceneNow = clock.sceneNow();
+  const liveFlights = hasScenery ? [] : model.flights;
+  forgetAbsentFlyers(clock, liveFlights);
+  const flyers = liveFlights.flatMap((flight) => {
+    const elapsedMs = (sceneNow - clock.firstSeen(flyerKey(flight), sceneNow)) / speedMultiplier;
+    return elapsedMs < flyerFadeMs ? [{ flight, elapsedMs }] : [];
+  });
+  const nextExpiryMs = flyers.length > 0 ? Math.min(...flyers.map((f) => flyerFadeMs - f.elapsedMs)) : null;
   useEffect(() => {
-    flyerSeen.current.clear();
-  }, [model.skin]);
-
-  useEffect(() => {
-    const host = flyersRef.current;
-    if (!host || hasScenery) return;
-    for (const flight of model.flights) {
-      if (flyerSeen.current.has(flight.triggerKey)) continue;
-      flyerSeen.current.add(flight.triggerKey);
-      const el = document.createElement("div");
-      el.className = `hive-css__flyer hive-css__flyer--${flight.kind}`;
-      el.title = flight.label;
-      const art = sprites.artifact[flight.kind];
-      if (art) {
-        const img = document.createElement("img");
-        img.src = art;
-        img.alt = flight.label;
-        img.draggable = false;
-        img.className = "hive-css__flyer-img";
-        el.appendChild(img);
-      }
-      el.style.translate = tileTranslate(flight.from, map);
-      host.appendChild(el);
-      requestAnimationFrame(() => {
-        el.style.translate = tileTranslate(flight.to, map);
-        el.style.opacity = "0";
-      });
-      window.setTimeout(() => el.remove(), flyerFadeMs);
-    }
-  }, [model.flights, sprites.artifact, flyerFadeMs, map, hasScenery]);
+    if (nextExpiryMs === null) return undefined;
+    // A scheduler, not a clock read: the re-render it causes asks the clock what has expired.
+    const timer = window.setTimeout(() => setExpiryTick((n) => n + 1), Math.max(16, Math.ceil(nextExpiryMs)));
+    return () => window.clearTimeout(timer);
+  });
 
   const hq = tilePercent(layout.stationPositions.planner_hq, map);
   const wait = tilePercent(layout.waitingPosition, map);
@@ -150,18 +214,16 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
 
   return (
     <div
-      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}`}
+      ref={registerScene}
+      tabIndex={-1}
+      data-testid="machine-floor-scene"
+      data-frame-samples={debug ? String(motion.readings?.frameP50 ?? "") : undefined}
+      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}${dimmed ? " hive-css--stale" : ""}`}
       style={floorStyle}
       aria-label={`${model.floorTitle} simulation`}
     >
       {drawFloorPlan ? (
-        <HiveCssRooms
-          rooms={layout.rooms}
-          desks={layout.floorDesks}
-          props={layout.floorProps}
-          doors={layout.doors}
-          map={map}
-        />
+        <HiveCssRooms rooms={layout.rooms} doors={layout.doors} map={map} />
       ) : null}
 
       {model.stations
@@ -182,19 +244,28 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
               {hideStationSprites ? (
                 <div className="hive-css__station-marker" aria-hidden />
               ) : (
-                <SpriteOrFallback
-                  src={sprites.station[station.id]}
+                <HiveSprite
+                  spriteKey={station.id}
+                  sprite={{ kind: "legacy", url: sprites.station[station.id] }}
+                  fallbackText=""
                   className="hive-css__station-sprite"
                   alt={station.label}
                 />
               )}
               {errored ? (
                 <div className="hive-css__station-error">
-                  <SpriteOrFallback
-                    src={sprites.event.error}
-                    className="hive-css__event-badge"
-                    alt={errorEvent.label}
-                  />
+                  {/* No icon, no element: HiveSprite's last branch would emit an empty
+                      20x20 badge div — a dead gap in the pill (D3). The label already
+                      carries what the icon's alt said. */}
+                  {sprites.event.error ? (
+                    <HiveSprite
+                      spriteKey="event:error"
+                      sprite={{ kind: "legacy", url: sprites.event.error }}
+                      fallbackText=""
+                      className="hive-css__event-badge"
+                      alt={errorEvent.label}
+                    />
+                  ) : null}
                   <span>{errorEvent.label}</span>
                 </div>
               ) : null}
@@ -224,8 +295,10 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         {hideStationSprites ? (
           <div className="hive-css__god-marker" aria-hidden />
         ) : (
-          <SpriteOrFallback
-            src={sprites.station.planner_hq}
+          <HiveSprite
+            spriteKey="planner_hq"
+            sprite={{ kind: "legacy", url: sprites.station.planner_hq }}
+            fallbackText=""
             className="hive-css__god-icon"
             alt={model.orchestratorLabel}
           />
@@ -239,11 +312,12 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
           style={tilePercent(model.receptionist, map)}
           title={model.receptionist.label}
         >
-          <SpriteOrFallback
-            src={sprites.character[model.receptionist.character] ?? sprites.agent.worker}
+          <HiveSprite
+            spriteKey={model.receptionist.character}
+            sprite={withGenericFallback(sprites.character[model.receptionist.character], sprites.agent.worker)}
+            fallbackText={model.receptionist.label}
             className="hive-css__resident-sprite"
             alt={model.receptionist.label}
-            fallback={model.receptionist.label}
           />
         </div>
       ) : null}
@@ -260,11 +334,12 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
             style={tilePercent(staff, map)}
             title={staff.label}
           >
-            <SpriteOrFallback
-              src={sprites.character[staff.character] ?? sprites.agent.tester}
+            <HiveSprite
+              spriteKey={staff.character}
+              sprite={withGenericFallback(sprites.character[staff.character], sprites.agent.tester)}
+              fallbackText={staff.label}
               className="hive-css__resident-sprite"
               alt={staff.label}
-              fallback={staff.label}
             />
           </div>
         ))}
@@ -272,33 +347,66 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
       {model.waitingProp.visible && !hasScenery ? (
         <div className="hive-css__waiting" style={wait} title={model.waitingProp.label}>
           <div className="hive-css__waiting-label hive-css__nameplate">{model.waitingProp.label}</div>
-          <SpriteOrFallback
-            src={sprites.event.waiting}
+          <HiveSprite
+            spriteKey="event:waiting"
+            sprite={{ kind: "legacy", url: sprites.event.waiting }}
+            fallbackText=""
             className="hive-css__waiting-sprite"
             alt={model.waitingProp.label}
           />
         </div>
       ) : null}
 
-      {model.agents.map((agent) => (
+      {[...model.agents, ...motion.departing].map((agent) => (
         <HiveCssAgent
           key={agent.id}
           agent={agent}
-          map={map}
-          grid={layout.walkGrid}
-          errands={layout.errands}
-          speedMultiplier={speedMultiplier}
-          avatarSrc={
-            (agent.character ? sprites.character[agent.character] : null) ??
-            sprites.agent[agent.cast]
-          }
+          phase={motion.phases[agent.id] ?? null}
+          facing={motion.facing[agent.id] ?? HIVE_INITIAL_FACING}
+          drawnAnimation={motion.drawnAnimations[agent.id] ?? null}
+          onActivate={onActivateBody}
+          registerBody={motion.registerBody}
+          registerCell={motion.registerCell}
+          avatar={withGenericFallback(
+            agent.character ? sprites.character[agent.character] : undefined,
+            sprites.agent[agent.cast],
+          )}
           avatarFallback={agent.name.slice(0, 2)}
         />
       ))}
 
-      <div ref={flyersRef} className="hive-css__flyers" aria-hidden />
+      <div className="hive-css__flyers" aria-hidden>
+        {flyers.map(({ flight, elapsedMs }) => {
+          const art = sprites.artifact[flight.kind];
+          return (
+            <div
+              // A new delay is a new element: changing a running animation's delay would skip it ahead.
+              key={`${flight.triggerKey}@${elapsedMs}`}
+              className={`hive-css__flyer hive-css__flyer--${flight.kind}`}
+              title={flight.label}
+              style={
+                {
+                  "--hive-flyer-from": tileTranslate(flight.from, map),
+                  "--hive-flyer-to": tileTranslate(flight.to, map),
+                  animationDelay: `${-elapsedMs}ms`,
+                } as CSSProperties
+              }
+            >
+              {art ? <img className="hive-css__flyer-img" src={art} alt={flight.label} draggable={false} /> : null}
+            </div>
+          );
+        })}
+      </div>
 
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
+      {debug ? (
+        <HiveSpritePanel
+          bundle={bundle}
+          legacyCount={legacyCount}
+          drawsNamedCast={drawsNamedCast}
+        />
+      ) : null}
+      {motion.readings ? <HiveFloorReadings readings={motion.readings} /> : null}
     </div>
   );
 }

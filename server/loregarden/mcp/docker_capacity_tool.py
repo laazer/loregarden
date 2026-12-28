@@ -46,9 +46,9 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_capacity import CLASS_WEIGHTS, ClaimTooVague
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, ClaimTooVague
+from loregarden.services.capacity.docker_leases import (
     REJECT_LEASE_NOT_HELD,
     REJECT_UNKNOWN_LEASE,
     drain_waiters,
@@ -56,7 +56,7 @@ from loregarden.services.docker_leases import (
     renew_lease,
     reserve,
 )
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.docker_ledger import as_utc
 
 _FOOTPRINT_VALUES = [f.value for f in CLASS_WEIGHTS]
 

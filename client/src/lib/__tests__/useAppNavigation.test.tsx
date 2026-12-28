@@ -5,7 +5,7 @@ import {
   pageFromPath,
   studioAgentPath,
   studioPath,
-  studioTicketSessionPath,
+  studioWorkflowPath,
   ticketPath,
 } from "../appNavigation";
 import {
@@ -46,7 +46,7 @@ describe("useAppNavigation", () => {
 
   it("reads artifact tab from ticket routes", () => {
     render(
-      <MemoryRouter initialEntries={[ticketPath("ticket-42", "hive")]}>
+      <MemoryRouter initialEntries={[ticketPath("ticket-42", "agents")]}>
         <Routes>
           <Route path="/tickets/:ticketId/:artifactTab" element={<PageProbe />} />
         </Routes>
@@ -54,7 +54,7 @@ describe("useAppNavigation", () => {
     );
 
     expect(screen.getByTestId("page")).toHaveTextContent("dashboard");
-    expect(screen.getByTestId("artifact-tab")).toHaveTextContent("hive");
+    expect(screen.getByTestId("artifact-tab")).toHaveTextContent("agents");
   });
 
   it("treats / as home and /console as dashboard", () => {
@@ -76,17 +76,17 @@ describe("useAppNavigation", () => {
     expect(screen.getByTestId("studio-resource")).toHaveTextContent("backend_implementer");
   });
 
-  it("reads ticket studio session routes", () => {
+  it("reads workflow studio resource routes", () => {
     render(
-      <MemoryRouter initialEntries={[studioTicketSessionPath("scope-1")]}>
+      <MemoryRouter initialEntries={[studioWorkflowPath("scope-1")]}>
         <Routes>
           <Route path="/studio/:studioSection/:resourceId/*" element={<PageProbe />} />
         </Routes>
       </MemoryRouter>,
     );
 
-    expect(screen.getByTestId("studio-section")).toHaveTextContent("tickets");
+    expect(screen.getByTestId("studio-section")).toHaveTextContent("workflows");
     expect(screen.getByTestId("studio-resource")).toHaveTextContent("scope-1");
-    expect(studioPath("tickets")).toBe("/studio/tickets");
+    expect(studioPath("workflows")).toBe("/studio/workflows");
   });
 });

@@ -9,12 +9,19 @@ forces full runs shows up as a count, and a creeping push as a median.
 
     push_run_log.py record --repo PATH --elapsed S --budget S --exit N
                            [--files N] [--full-suite-reason TEXT] [--requested]
+                           [--durations FILE] [--test-count FILE]
     push_run_log.py report --repo PATH [--days 7]
 
 `server-tests.sh` records every push run (not a landing) when it exits. Lines
 live in the git common directory beside the pass receipts (pass_receipt.py), so
 worktrees share them and none is committed. Lines older than `KEEP_DAYS` are
 dropped on each write.
+
+A run that reached pytest also carries what the workspace Metrics page reads:
+`tests`, how many tests pytest collected, read from pytest_push_progress.py's
+count file, and `file_seconds`, the per-file test time
+(pytest_file_durations.py), largest first, kept only for files at or over `FILE_SECONDS_FLOOR` and at most
+`FILE_SECONDS_KEPT` of them so a full-suite line stays small.
 """
 
 from __future__ import annotations
@@ -31,6 +38,10 @@ from pathlib import Path
 LOG = "loregarden-push-runs.jsonl"
 KEEP_DAYS = 30
 DAY = 24 * 3600
+#: A file under this many seconds of test time is noise on the Metrics page.
+FILE_SECONDS_FLOOR = 0.5
+#: The most files one run keeps; a full suite has several hundred.
+FILE_SECONDS_KEPT = 100
 
 
 def _store(repo: Path) -> Path:
@@ -66,6 +77,54 @@ def record(repo: Path, entry: dict, now: float) -> Path:
     partial.write_text("".join(json.dumps(item) + "\n" for item in kept), encoding="utf-8")
     os.replace(partial, log)
     return log
+
+
+def _read_json(path: Path | None, what: str):
+    """The JSON at `path`; None when no path was named or pytest never wrote it.
+
+    A file that exists and cannot be read is said on stderr: the run is still
+    recorded, only without this part.
+    """
+    if path is None or not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"push_run_log: could not read the {what} in {path}: {exc}", file=sys.stderr)
+        return None
+
+
+def measured(durations: Path | None, test_count: Path | None) -> dict:
+    """What pytest itself measured for this run: its test count and slowest files."""
+    found: dict = {}
+    count = _read_json(test_count, "test count")
+    if count is not None:
+        try:
+            found["tests"] = int(count["count"])
+        except (KeyError, TypeError, ValueError) as exc:
+            print(
+                f"push_run_log: the test count in {test_count} has no count: {exc!r}",
+                file=sys.stderr,
+            )
+    recorded = _read_json(durations, "per-file durations")
+    if recorded is not None:
+        try:
+            totals = [
+                (str(name), round(float(seconds), 2)) for name, seconds in recorded["files"].items()
+            ]
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            print(
+                f"push_run_log: the per-file durations in {durations} are malformed: {exc!r}",
+                file=sys.stderr,
+            )
+            return found
+        totals.sort(key=lambda item: item[1], reverse=True)
+        found["file_seconds"] = [
+            [name, seconds]
+            for name, seconds in totals[:FILE_SECONDS_KEPT]
+            if seconds >= FILE_SECONDS_FLOOR
+        ]
+    return found
 
 
 def summarize(entries: list[dict], now: float, days: int) -> dict:
@@ -108,6 +167,8 @@ def main() -> int:
     rec.add_argument("--files", type=int, default=0)
     rec.add_argument("--full-suite-reason", default="")
     rec.add_argument("--requested", action="store_true")
+    rec.add_argument("--durations", default="", help="pytest_file_durations.py's file")
+    rec.add_argument("--test-count", default="", help="pytest_push_progress.py's count file")
     rep = sub.add_parser("report")
     rep.add_argument("--repo", required=True, type=Path)
     rep.add_argument("--days", type=int, default=7)
@@ -124,6 +185,10 @@ def main() -> int:
             "files": args.files,
             "full_suite_reason": args.full_suite_reason,
             "requested": args.requested,
+            **measured(
+                Path(args.durations) if args.durations else None,
+                Path(args.test_count) if args.test_count else None,
+            ),
         },
         time.time(),
     )

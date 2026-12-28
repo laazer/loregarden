@@ -143,7 +143,7 @@ def test_inbox_bare_recheck_probes_server_side_snapshot(
             "loregarden.services.exit_action_dispatch.probe_credentials",
             return_value={"claude_profile": "available"},
         ),
-        patch("loregarden.services.run_service.schedule_orchestration") as scheduled,
+        patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled,
     ):
         response = client.post(
             f"/api/inbox/approvals/{approval.id}",
@@ -168,7 +168,7 @@ def test_inbox_recheck_ignores_client_answers(client: TestClient, db_session: Se
             "loregarden.services.exit_action_dispatch.probe_credentials",
             return_value={"claude_profile": "unavailable"},
         ),
-        patch("loregarden.services.run_service.schedule_orchestration") as scheduled,
+        patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled,
     ):
         response = client.post(
             f"/api/inbox/approvals/{approval.id}",
@@ -203,7 +203,7 @@ def test_a_recheck_that_clears_everything_leaves_nothing_to_approve(
     approval = _seed_recheck_gate(db_session)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-oauth-token")
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         rechecked = client.post(f"/api/inbox/approvals/{approval.id}", json={"action": "recheck"})
         approved = client.post(f"/api/inbox/approvals/{approval.id}", json={"action": "approve"})
 
@@ -274,7 +274,7 @@ def test_inbox_approve_authority_schedules_continuation(
     """AC-9: approve of grantable authority continues the stage, never completes it."""
     approval = _seed_authority_gate(db_session)
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         response = client.post(
             f"/api/inbox/approvals/{approval.id}",
             json={"action": "approve"},

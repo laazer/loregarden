@@ -12,9 +12,9 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loregarden.core.auth import websocket_token_ok
-from loregarden.db.session import get_session
+from loregarden.db import session as db_session
 from loregarden.models.domain import Workspace
 from loregarden.services.terminal_session import TerminalSession
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -75,17 +75,20 @@ async def _pump_output(websocket: WebSocket, session: TerminalSession) -> None:
         pass
 
 
+def _find_workspace(workspace_slug: str) -> Workspace | None:
+    with Session(db_session.engine) as session:
+        return session.exec(select(Workspace).where(Workspace.slug == workspace_slug)).first()
+
+
 @router.websocket("/{workspace_slug}")
-async def terminal_socket(
-    websocket: WebSocket,
-    workspace_slug: str,
-    db: Session = Depends(get_session),
-) -> None:
+async def terminal_socket(websocket: WebSocket, workspace_slug: str) -> None:
     if not websocket_token_ok(websocket):
         await websocket.close(code=POLICY_VIOLATION, reason="Missing or invalid API token")
         return
 
-    workspace = db.exec(select(Workspace).where(Workspace.slug == workspace_slug)).first()
+    # A short session off the loop, not a request dependency: a dependency's
+    # session would hold a pooled connection for as long as the terminal is open.
+    workspace = await asyncio.to_thread(_find_workspace, workspace_slug)
     if not workspace:
         await _refuse(websocket, f"No workspace named '{workspace_slug}'.")
         return

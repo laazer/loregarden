@@ -1,0 +1,14 @@
+{
+  "repo": "blobert",
+  "ref": "origin/main",
+  "commit": "a62daefaac80168b085710d6d2660751fab110d4",
+  "root": "asset_generation/sprite_bundle",
+  "files": {
+    "example/folder/canonical.png": "cf3208f0309a63dff907507e20c1e9853a642e37ba9ae7e970416c829fc26f10",
+    "example/hero/canonical.png": "4c558a598de9cca7c8ce0209ca0d59941ba4c7ad27a62e29084b72e0e695302a",
+    "example/hero/walk.png": "8e7f1af4c47f2da7355c6f4e37d4d79257737e8835550a8d2a276e18d20428a7",
+    "example/manifest.json": "854282f7d5d9ae59a5726d5fa593b910084aa3388f1681ffd5698c8f03c53738",
+    "schema/schema_versions.lock.json": "19792f300c14b77f516f28d94b71a26bda9ed8ed9a2ca5ccf96c78aa3754a8d0",
+    "schema/sprite_bundle.v1.schema.json": "6cc217593daa1010186c00325402a4db717e5b02e285ef0c46f536e2c1d4d9d1"
+  }
+}

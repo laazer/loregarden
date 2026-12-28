@@ -10,6 +10,7 @@ from uuid import uuid4
 from loregarden.agents.registry import AGENTS
 from loregarden.agents.registry import list_agents as list_builtin_agents
 from loregarden.config import settings
+from loregarden.core.json_payload import as_list
 from loregarden.core.workflow_loader import write_template_version
 from loregarden.mcp.tool_ids import (
     MEMORY_DEFAULT_MCP_TOOLS,
@@ -44,7 +45,6 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     WorkflowTemplateVersion,
 )
-from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.mcp_registry import registered_mcp_server_names
 from loregarden.services.skill_service import SkillService
 from loregarden.services.studio_agent_config import (
@@ -77,13 +77,9 @@ from loregarden.services.studio_workflow_validation import (
     available_agent_ids,
     available_skills,
     refuse_unconfirmed_stage_removal,
-    validate_alternative_groups,
-    validate_classify_routes_are_selectable,
+    validate_agent_groups,
     validate_default_skill,
-    validate_has_terminal_stage,
-    validate_stage_agent_ids,
-    validate_stage_route_targets,
-    validate_stage_skill_names,
+    validate_workflow_definition,
 )
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, select
@@ -124,7 +120,6 @@ _AGENT_SNAPSHOT_FIELDS = (
     "name",
     "description",
     "role_body",
-    "adapter",
     "default_model",
     "timeout",
     "default_skill",
@@ -155,7 +150,6 @@ _AGENT_UPDATE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("name", "name"),
     ("description", "description"),
     ("role_body", "role_body"),
-    ("adapter", "adapter"),
     ("default_model", "default_model"),
     ("timeout", "timeout"),
     ("default_skill", "default_skill"),
@@ -253,9 +247,10 @@ def _seeded_mcp_tools(session: Session, agent: StudioAgent) -> list[str] | None:
             agent.slug,
         )
         return None
-    if not isinstance(tools, list):  # py-org: allow-isinstance
+    names = as_list(tools)
+    if names is None:
         return None
-    return [str(name) for name in tools]
+    return [str(name) for name in names]
 
 
 def reconcile_builtin_mcp_tools(session: Session) -> list[str]:
@@ -389,7 +384,6 @@ def seed_builtin_agents(session: Session) -> list[str]:
             name=str(cfg.get("name", slug)),
             description=excerpt or "",
             role_body=role_body,
-            adapter=str(cfg.get("adapter", "claude")),
             # Registry pins model under `claude_model` (e.g. triage→haiku); wire it
             # into default_model, which is the key the executor actually reads.
             default_model=str(cfg.get("claude_model", "") or cfg.get("default_model", "")),
@@ -425,11 +419,9 @@ def _workflow_view(session: Session, workflow: StudioWorkflow) -> StudioWorkflow
         slug=workflow.slug,
         name=workflow.name,
         description=workflow.description,
-        stages=[
-            StudioWorkflowStage.model_validate(item)
-            for item in json.loads(workflow.stages_json or "[]")
-        ],
+        stages=[_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")],
         transitions=json.loads(workflow.transitions_json or "[]"),
+        gate_commands=json.loads(workflow.gate_commands_json or "[]"),
         published_template_id=workflow.published_template_id,
         published_template_slug=template_slug,
         built_in=False,
@@ -469,6 +461,7 @@ _STORED_STAGE_DEFAULTS: dict[str, object] = {
     "gate_commands": list,
     "exit_actions_enabled": False,
     "exit_actions": list,
+    "agent_group": "",
 }
 
 
@@ -484,6 +477,7 @@ def _template_workflow_view(template: WorkflowTemplate) -> StudioWorkflowView:
         description=template.description,
         stages=stages,
         transitions=json.loads(template.transitions_json or "[]"),
+        gate_commands=json.loads(template.gate_commands_json or "[]"),
         published_template_id=template.id,
         published_template_slug=template.slug,
         built_in=not template.source_path.startswith("studio:"),
@@ -508,6 +502,7 @@ def _template_snapshot_view(template: WorkflowTemplate, snap: dict) -> StudioWor
         description=snap.get("description", ""),
         stages=stages,
         transitions=json.loads(snap.get("transitions_json") or "[]"),
+        gate_commands=json.loads(snap.get("gate_commands_json") or "[]"),
         published_template_id=template.id,
         published_template_slug=template.slug,
         built_in=bool(snap.get("built_in", not source_path.startswith("studio:"))),
@@ -638,7 +633,6 @@ class StudioService:
             name=body.name.strip(),
             description=body.description.strip(),
             role_body=ensure_studio_role_preamble(body.role_body),
-            adapter=body.adapter or "claude",
             default_model=body.default_model,
             timeout=body.timeout,
             default_skill=body.default_skill,
@@ -880,15 +874,8 @@ class StudioService:
         if self.session.exec(select(StudioWorkflow).where(StudioWorkflow.slug == slug)).first():
             raise ValueError(f"Studio workflow already exists: {slug}")
         stages = sorted(body.stages, key=lambda stage: stage.order)
-        validate_stage_agent_ids(self.session, stages)
-        validate_stage_route_targets(stages)
-        validate_classify_routes_are_selectable(stages)
-        validate_has_terminal_stage(stages)
-        validate_stage_skill_names(stages)
-        validate_alternative_groups(stages)
-        for stage in stages:
-            validate_against_catalog(stage.exit_actions)
         transitions = body.transitions or _auto_transitions(stages)
+        validate_workflow_definition(self.session, stages, transitions)
         now = datetime.now(timezone.utc)
         workflow = StudioWorkflow(
             slug=slug,
@@ -896,6 +883,7 @@ class StudioService:
             description=body.description.strip(),
             stages_json=json.dumps([stage.model_dump() for stage in stages]),
             transitions_json=json.dumps(transitions),
+            gate_commands_json=json.dumps(_clean_gate_commands(body.gate_commands)),
             created_at=now,
             updated_at=now,
         )
@@ -916,28 +904,29 @@ class StudioService:
             workflow.description = body.description.strip()
         if body.stages is not None:
             stages = sorted(body.stages, key=lambda stage: stage.order)
-            validate_stage_agent_ids(self.session, stages)
-            validate_stage_route_targets(stages)
-            validate_classify_routes_are_selectable(stages)
-            validate_has_terminal_stage(stages)
-            validate_stage_skill_names(stages)
-            validate_alternative_groups(stages)
-            for stage in stages:
-                validate_against_catalog(stage.exit_actions)
-            workflow.stages_json = json.dumps([stage.model_dump() for stage in stages])
-            if body.transitions is None:
-                # Editing a stage must not destroy hand-authored routes. This used to
-                # regenerate a bare linear chain on every stage edit, silently dropping
-                # every `when: reject` edge — the only thing that routes rework to the
-                # stage a rejecting agent actually asked for. Seed a linear chain only
-                # when there is nothing to preserve; otherwise keep the existing routes,
-                # minus any that now point at a stage that no longer exists.
-                existing = json.loads(workflow.transitions_json or "[]")
-                workflow.transitions_json = json.dumps(
+            # Editing a stage must not destroy hand-authored routes. This used to
+            # regenerate a bare linear chain on every stage edit, silently dropping
+            # every `when: reject` edge — the only thing that routes rework to the
+            # stage a rejecting agent actually asked for. Seed a linear chain only
+            # when there is nothing to preserve; otherwise keep the existing routes,
+            # minus any that now point at a stage that no longer exists.
+            existing = json.loads(workflow.transitions_json or "[]")
+            transitions = body.transitions
+            if transitions is None:
+                transitions = (
                     _prune_transitions(existing, stages) if existing else _auto_transitions(stages)
                 )
-        if body.transitions is not None:
+            validate_workflow_definition(self.session, stages, transitions)
+            workflow.stages_json = json.dumps([stage.model_dump() for stage in stages])
+            workflow.transitions_json = json.dumps(transitions)
+        elif body.transitions is not None:
+            # The route decides whether a group is consecutive, so a route-only
+            # edit is checked against the stored stages.
+            stored = [_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")]
+            validate_agent_groups(self.session, stored, body.transitions)
             workflow.transitions_json = json.dumps(body.transitions)
+        if body.gate_commands is not None:
+            workflow.gate_commands_json = json.dumps(_clean_gate_commands(body.gate_commands))
         workflow.updated_at = datetime.now(timezone.utc)
         self.session.add(workflow)
         self.session.commit()
@@ -974,20 +963,13 @@ class StudioService:
             raise ValueError(f"Studio workflow not found: {slug}")
         if not confirm_stage_removal:
             refuse_unconfirmed_stage_removal(self.session, workflow)
-        stages = [
-            StudioWorkflowStage.model_validate(item)
-            for item in json.loads(workflow.stages_json or "[]")
-        ]
+        stages = [_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")]
         if not stages:
             raise ValueError("Workflow must have at least one stage")
-        validate_stage_agent_ids(self.session, stages)
-        validate_stage_route_targets(stages)
-        validate_classify_routes_are_selectable(stages)
-        validate_has_terminal_stage(stages)
-        validate_stage_skill_names(stages)
-        validate_alternative_groups(stages)
-        for stage in stages:
-            validate_against_catalog(stage.exit_actions)
+        transitions = json.loads(workflow.transitions_json or "[]")
+        if not transitions:
+            transitions = _auto_transitions(stages)
+        validate_workflow_definition(self.session, stages, transitions)
 
         published_slug = f"studio-{workflow.slug}"
         stage_defs: list[dict] = []
@@ -1014,10 +996,6 @@ class StudioService:
                 payload["skill_name"] = stage.skill_name or default.skill_name
             stage_defs.append(payload)
 
-        transitions = json.loads(workflow.transitions_json or "[]")
-        if not transitions:
-            transitions = _auto_transitions(stages)
-
         template = self.session.exec(
             select(WorkflowTemplate).where(WorkflowTemplate.slug == published_slug)
         ).first()
@@ -1026,6 +1004,7 @@ class StudioService:
             template.description = workflow.description or f"Studio workflow · {workflow.slug}"
             template.stages_json = json.dumps(stage_defs)
             template.transitions_json = json.dumps(transitions)
+            template.gate_commands_json = workflow.gate_commands_json or "[]"
             template.source_path = f"studio:{workflow.slug}"
             template.built_in = False
             template.version += 1
@@ -1036,6 +1015,7 @@ class StudioService:
                 description=workflow.description or f"Studio workflow · {workflow.slug}",
                 stages_json=json.dumps(stage_defs),
                 transitions_json=json.dumps(transitions),
+                gate_commands_json=workflow.gate_commands_json or "[]",
                 source_path=f"studio:{workflow.slug}",
                 version=1,
                 built_in=False,
@@ -1124,6 +1104,8 @@ class StudioService:
                 for field in ("name", "description", "stages_json", "transitions_json")
                 if field in snap
             }
+            # A snapshot from before workflow gates existed had none.
+            | {"gate_commands_json": snap.get("gate_commands_json") or "[]"}
         )
         template.version += 1
         self.session.add(template)
@@ -1141,12 +1123,23 @@ class StudioService:
             workflow.description = template.description
             workflow.stages_json = template.stages_json
             workflow.transitions_json = template.transitions_json
+            workflow.gate_commands_json = template.gate_commands_json
             workflow.updated_at = datetime.now(timezone.utc)
             self.session.add(workflow)
             self.session.commit()
             self.session.refresh(workflow)
             return _workflow_view(self.session, workflow)
         return _template_workflow_view(template)
+
+
+def _clean_gate_commands(commands: list[str]) -> list[str]:
+    """Trimmed, non-blank, each once, in the order given.
+
+    A blank entry gates nothing and the runner drops it anyway; a repeat runs
+    once (`collect_gate_commands`). Storing neither keeps drift and the matrix
+    from reporting a difference that changes nothing.
+    """
+    return list(dict.fromkeys(command.strip() for command in commands if command.strip()))
 
 
 def _auto_transitions(stages: list[StudioWorkflowStage]) -> list[dict[str, str]]:

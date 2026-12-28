@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import { api } from "../../../api/client";
 import type { WorkflowStageView } from "../../../api/types";
 import { Button } from "../../ui/Button";
-import { WorkflowStageTimeline } from "../../WorkflowStageTimeline";
+import { StageVineList } from "../../ticket/StageVineList";
 import type { TicketWorkflowPart } from "./types";
 import { PrimitiveCard } from "./PrimitiveCard";
 import { OpenTicketButton } from "./ResourceActionButton";
@@ -13,7 +13,7 @@ import { TicketPriorityBadge, stageProgressSegments } from "./TicketCardMeta";
 import { willRerunStageKeys } from "../../../lib/stageDisplay";
 import { ticketStateChip } from "../../../lib/ticketStates";
 import { ticketQueryRetry, ticketRefetchInterval } from "./ticketLiveQuery";
-import { ticketIsRunning, useRunControls } from "./useRunControls";
+import { ticketIsRunning, useTicketRunControls } from "../../../hooks/useTicketRunControls";
 
 export function TicketWorkflowPrimitive({ part }: { part: TicketWorkflowPart }) {
   const { data, isLoading, error } = useQuery({
@@ -22,7 +22,7 @@ export function TicketWorkflowPrimitive({ part }: { part: TicketWorkflowPart }) 
     retry: ticketQueryRetry,
     refetchInterval: ticketRefetchInterval,
   });
-  const controls = useRunControls(part.ticket_id);
+  const controls = useTicketRunControls(part.ticket_id);
   const running = ticketIsRunning(data?.workflow_stage_status);
   const progress = stageProgressSegments(data?.stages);
   const title = data?.title ?? part.title ?? "Ticket workflow";
@@ -81,9 +81,12 @@ function StageWindow({ stages, currentStageKey }: { stages: WorkflowStageView[];
   const folded = !all && stages.length > STAGE_WINDOW;
   const shown = folded ? stages.slice(start, start + STAGE_WINDOW) : stages;
   return (
-    <div className="lg-primitive-ticket-timeline" id={listId}>
-      <WorkflowStageTimeline
+    <div className="lg-primitive-ticket-timeline">
+      <StageVineList
+        id={listId}
+        density="card"
         stages={shown}
+        startIndex={folded ? start : 0}
         currentStageKey={currentStageKey}
         rerunKeys={willRerunStageKeys(stages)}
       />

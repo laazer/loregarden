@@ -84,9 +84,10 @@ fi
 
 if printf '%s\n' "$changed" | grep -q '^client/'; then
   echo "sync-deps: client/package-lock.json changed; running npm ci"
+  # A link to another checkout's install goes first: npm ci empties what it points at.
   # shellcheck source=ensure-node.sh
   if ! (source "$root/.lefthook/scripts/ensure-node.sh" && cd "$root/client" \
-    && npm ci --no-audit --no-fund); then
+    && { [ ! -L node_modules ] || rm node_modules; } && npm ci --no-audit --no-fund); then
     echo "sync-deps: npm ci FAILED; run: cd client && npm ci" >&2
     status=1
   fi

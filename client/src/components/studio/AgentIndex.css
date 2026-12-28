@@ -1,4 +1,5 @@
-/* Agent Studio's index: the failure-rate cell. The rest is StudioIndex.css. */
+/* Agent Studio's index: the outcome-rate cell and the two label cells. The
+   rest is StudioIndex.css. */
 
 .agent-index-rate {
   display: inline-flex;
@@ -23,6 +24,14 @@
   transform-origin: left;
 }
 
+/* The credible interval: part of the figure, so it is read out, but quieter
+   than the percent it qualifies. */
+.agent-index-rate-interval {
+  color: var(--txm);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
 .agent-index-rate.is-alert {
   color: var(--rdl);
   font-weight: 600;
@@ -32,17 +41,13 @@
   background: var(--red);
 }
 
-.agent-index-rate.is-thin {
-  color: var(--txm);
-  opacity: 0.7;
-}
-
-/* Where each agent fails most: the stage its page breaks down by cause. */
-.agent-index-worst {
+/* The two categorical cells: the dominant non-clean rung, and the stage each
+   agent fails at most. */
+.agent-index-category {
   white-space: nowrap;
 }
 
-.agent-index-worst-stage {
+.agent-index-category-name {
   font-family: var(--mono);
   font-size: var(--fs-small);
   color: var(--txm);

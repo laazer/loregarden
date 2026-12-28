@@ -35,7 +35,7 @@ from loregarden.services.branch_triage_service import (
 )
 from loregarden.services.checkout_guard import checkout_removal_refusal
 from loregarden.services.directory_release import DirectoryOutsideBase
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_workspace

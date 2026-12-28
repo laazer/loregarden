@@ -23,7 +23,7 @@
  * serial, so position 3 does not start when some other lane drains.
  */
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconCloseButton } from './IconCloseButton';
 import { Button } from './ui/Button';
 import { StatusChip } from './ui/StatusChip';
@@ -163,7 +163,14 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
   const [pendingAdd, setPendingAdd] = useState<QueueAddRequest | null>(null);
   const [laneError, setLaneError] = useState<string | null>(null);
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
+  // What the last accepted lane move did, for the operator who cannot see the
+  // row jump: the socket re-render is the state change, and this is what says
+  // it landed. A sibling of `queue-inline-error`, never the same node.
+  const [laneMoveNotice, setLaneMoveNotice] = useState<string | null>(null);
   const [draggedEntry, setDraggedEntry] = useState<LaneEntry | null>(null);
+  // Scopes the post-move focus lookup to this board, so a second queue surface
+  // on the same page (the `queue_lane` primitive) cannot be focused instead.
+  const panelRef = useRef<HTMLDivElement>(null);
   // Which lane's ticket picker is open, when one is. Lifted because the lane's
   // menu offers "Add ticket" and the picker itself sits further down the card.
   const [pickerOpenSlot, setPickerOpenSlot] = useState<number | null>(null);
@@ -204,11 +211,18 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
    * Nothing optimistic: the socket reports what the server did, and a lane the
    * server declined to change would be a lie the board could not take back.
    */
-  const runLaneAction = async (action: () => Promise<unknown>, entryId: string) => {
+  const runLaneAction = async (
+    action: () => Promise<unknown>,
+    entryId: string,
+    /** Runs only once the server accepted — focus and the notice, for a move. */
+    onAccepted?: () => void
+  ) => {
     setLaneError(null);
+    setLaneMoveNotice(null);
     setBusyEntryId(entryId);
     try {
       await action();
+      onAccepted?.();
     } catch (error) {
       setLaneError(describeError(error, 'Lane update failed'));
     } finally {
@@ -216,8 +230,34 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
     }
   };
 
+  /**
+   * Move a queued entry to the back of `slotNumber`'s queue — exactly what
+   * dropping the row on that lane card does.
+   *
+   * Focus is moved deliberately: the row unmounts from the source lane under
+   * the socket re-render, and `OverflowMenu`'s own focus return would then
+   * leave a keyboard operator on `<body>`. The destination's trigger is found
+   * by its label prefix rather than the whole string, because a lane holding a
+   * running ticket is labelled `Lane {N} · {ticket} actions` (LaneMenu above)
+   * and only an idle one is the bare `Lane {N} actions`.
+   */
+  const moveEntryToLane = (entry: LaneEntry, slotNumber: number, label: string) => {
+    const destination = (lanes ?? []).find((lane) => lane.slot_number === slotNumber);
+    const position = (destination?.waiting.length ?? 0) + 1;
+    void runLaneAction(
+      () => queueLanesApi.move(entry.entry_id, slotNumber, position),
+      entry.entry_id,
+      () => {
+        setLaneMoveNotice(`Moved ${label} to slot ${slotNumber}.`);
+        panelRef.current
+          ?.querySelector<HTMLButtonElement>(`button[aria-label^="Lane ${slotNumber} "]`)
+          ?.focus();
+      }
+    );
+  };
+
   return (
-    <div className="queue-panel">
+    <div className="queue-panel" ref={panelRef}>
       <div className="queue-panel-head">
         <h2 className="queue-panel-title">Parallel Execution Queue</h2>
         {headerSlot}
@@ -290,6 +330,12 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
           Adding runs it, or queues it behind what is already there
         </span>
       </div>
+
+      {laneMoveNotice ? (
+        <div className="queue-inline-status" role="status">
+          {laneMoveNotice}
+        </div>
+      ) : null}
 
       {laneError ? (
         <div className="queue-inline-error" role="alert">
@@ -484,6 +530,16 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
                       (entry.ticket_ancestry?.length ?? 0) > 1 ||
                       Boolean(entry.running_descendant);
                     return (
+                      /*
+                        ux-ok: this row's drag is reachable from the keyboard
+                        through the `Move to slot {N}` / `Send to back of this
+                        lane` items on its own `⋯` menu below, which perform the
+                        same queueLanesApi.move the lane-card drop performs.
+                        Rule 7 cannot see them: its drag-source branch accepts
+                        only onKeyDown/onKeyUp/onKeyPress on this element
+                        itself, and a key handler on a non-focusable <div> is
+                        reachable by nothing.
+                      */
                       <div
                         key={entry.entry_id}
                         className={`queue-lane-item${
@@ -523,6 +579,23 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
                           label={entryLabel}
                           ticketId={entry.ticket_id}
                           runningChild={runningChild}
+                          moveTargets={(lanes ?? []).map((target) => ({
+                            slotNumber: target.slot_number,
+                            label:
+                              target.slot_number === lane.slot_number
+                                ? 'Send to back of this lane'
+                                : `Move to slot ${target.slot_number}`,
+                            // A second Enter on a focused item must not fire
+                            // the move twice; and the back of the lane it is
+                            // already at the back of is a no-op.
+                            disabled:
+                              busyEntryId === entry.entry_id ||
+                              (target.slot_number === lane.slot_number &&
+                                entry.entry_id ===
+                                  lane.waiting[lane.waiting.length - 1]?.entry_id),
+                            onSelect: () =>
+                              moveEntryToLane(entry, target.slot_number, entryLabel),
+                          }))}
                         />
                         <IconCloseButton
                           disabled={busyEntryId === entry.entry_id}

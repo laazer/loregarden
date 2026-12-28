@@ -34,7 +34,7 @@ from loregarden.services.living_map.records import (
     chat_records,
     ticket_records,
 )
-from loregarden.services.ticket_ids import resolve_one
+from loregarden.services.tickets.ticket_ids import resolve_one
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
@@ -53,6 +53,15 @@ class MapItemView(BaseModel):
     detail: str
     topic_id: str | None
     happened_at: datetime
+    #: The chat message holding the card this came from, to show it in the
+    #: thread; none on a ticket's map, or once the record is gone.
+    message_id: str | None = None
+    #: The card's `primitive` (``qa``, ``todo_list``, ``kanban``…), so the chat
+    #: workbench names the card a row stands for; none on a ticket's map.
+    card_kind: str | None = None
+    #: The cards a turn sent that this row stands for, one key per card; the
+    #: chat's Sent lens counts them, so it counts what the thread sent.
+    card_keys: list[str] = []
 
 
 class LivingMapView(BaseModel):
@@ -78,12 +87,26 @@ def living_map(session: Session, scope: MapScope, ref: str) -> LivingMapView:
         .where(LivingMapItem.scope == scope, LivingMapItem.scope_id == scope_id)
         .order_by(col(LivingMapItem.seq))
     ).all()
+    records = {record.source_ref: record for record in read.records}
     return LivingMapView(
         scope=scope,
         scope_id=scope_id,
         title=title,
-        items=[MapItemView.model_validate(item, from_attributes=True) for item in items],
+        items=[_view(item, records.get(item.source_ref)) for item in items],
         sources=read.sources,
+    )
+
+
+def _view(item: LivingMapItem, record: MapRecord | None) -> MapItemView:
+    view = MapItemView.model_validate(item, from_attributes=True)
+    if record is None:
+        return view
+    return view.model_copy(
+        update={
+            "message_id": record.message_id,
+            "card_kind": record.card_kind,
+            "card_keys": record.card_keys,
+        }
     )
 
 

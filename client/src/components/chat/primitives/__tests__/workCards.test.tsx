@@ -1,12 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { api } from "../../../../api/client";
 import type { TicketSummary, TicketTreeNode, WorkflowStageView } from "../../../../api/types";
 import { useTicketPeekStore } from "../../../../state/ticketPeekStore";
 import { KanbanPrimitive } from "../KanbanPrimitive";
-import { TicketTable } from "../TicketTable";
+import { CHAT_TICKET_LIST, ChildTicketsList } from "../../../dashboard/ChildTicketsList";
+import { peekTicket } from "../../../../state/ticketPeekStore";
 import { TicketWorkflowPrimitive } from "../TicketWorkflowPrimitive";
 
 jest.mock("../../../../api/client", () => {
@@ -43,34 +44,45 @@ function summary(i: number, state: TicketSummary["state"]): TicketSummary {
 
 beforeEach(() => jest.clearAllMocks());
 
-describe("TicketTable", () => {
-  it("shows eight rows, then all of them behind a filter once there are many", () => {
-    render(<TicketTable nodes={Array.from({ length: 20 }, (_, i) => node(i))} label="Open work" />);
+describe("a chat card's ticket list", () => {
+  const list = (nodes: TicketTreeNode[]) =>
+    render(<ChildTicketsList nodes={nodes} onSelect={peekTicket} {...CHAT_TICKET_LIST} />);
 
-    const table = screen.getByRole("table", { name: "Open work" });
-    expect(within(table).getAllByRole("row")).toHaveLength(9);
-    expect(screen.queryByRole("textbox")).toBeNull();
+  it("shows eight of a few tickets, then the rest on request", () => {
+    list(Array.from({ length: 10 }, (_, i) => node(i)));
 
-    fireEvent.click(screen.getByRole("button", { name: "Show all 20" }));
-    expect(within(table).getAllByRole("row")).toHaveLength(21);
-    fireEvent.change(screen.getByRole("textbox", { name: "Filter Open work" }), { target: { value: "thing-17" } });
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
+    expect(screen.getAllByRole("treeitem")).toHaveLength(8);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 10" }));
+    expect(screen.getAllByRole("treeitem")).toHaveLength(10);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.getAllByRole("treeitem")).toHaveLength(8);
   });
 
-  it("opens a ticket's details from its title, and its children beneath it", () => {
-    render(
-      <TicketTable
-        nodes={[node(1, { child_count: 1, children: [node(2, { title: "Child" })] })]}
-        label="Open work"
-      />,
-    );
+  it("groups many by state, eight a group, with a filter that finds every match", () => {
+    list(Array.from({ length: 20 }, (_, i) => node(i)));
+
+    expect(screen.getAllByRole("treeitem")).toHaveLength(8);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter tickets by title or id" }), {
+      target: { value: "thing-17" },
+    });
+    expect(screen.getAllByRole("treeitem")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+
+  it("opens a ticket's details in place, and its children beneath it", () => {
+    list([node(1, { child_count: 1, children: [node(2, { title: "Child" })] })]);
 
     expect(screen.queryByText("Child")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show 1 under Ticket 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
     expect(screen.getByText("Child")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Ticket 1\s*lg-thing-1/ }));
+    fireEvent.click(screen.getByText("Ticket 1"));
     expect(useTicketPeekStore.getState().peek?.ticketId).toBe("t1");
+  });
+
+  it("says so when there are none", () => {
+    list([]);
+    expect(screen.getByText("No tickets here.")).toBeInTheDocument();
   });
 });
 

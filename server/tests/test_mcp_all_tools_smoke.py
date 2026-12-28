@@ -23,8 +23,11 @@ from loregarden.models.domain import (
     AgentRun,
     DockerLease,
     DockerLeaseStatus,
+    ProviderUnavailability,
+    ProviderUnavailableCause,
     RunStatus,
     Ticket,
+    TicketState,
 )
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
@@ -59,6 +62,17 @@ SPAWNS_AGENTS_WITH_BUILTIN_DRIVER = "loregarden_start_orchestration"
 #   workspace, so there is no well-formed call to make here; test_mcp_ticket_ops
 #   builds the destination and covers it.
 NEEDS_A_SECOND_WORKSPACE = "loregarden_move_ticket_workspace"
+#   loregarden_create_workspace / loregarden_bootstrap_workspace -> the first
+#   registers a workspace for a path and the second `git init`s, installs two
+#   managed blocks into and commits in whatever is at that path. Neither is
+#   bookkeeping, and a smoke call would either write a repository onto this
+#   machine or (worse, with a slug whose repo_path is empty) reach loregarden's
+#   own checkout. test_workspace_bootstrap and test_workspace_github drive both
+#   through this same `execute_tool`, against directories in `tmp_path`.
+WRITES_A_REPOSITORY_ON_DISK = (
+    "loregarden_create_workspace",
+    "loregarden_bootstrap_workspace",
+)
 #   loregarden_decide_finding -> decides a finding a run filed, so it needs a run-filed,
 #   still-undecided ticket, which this seed never produces. test_scope_round drives it
 #   end to end through execute_tool, as the spec run and as an operator.
@@ -96,11 +110,39 @@ NEEDS_A_DISPATCHED_SURVEY_PASS = frozenset(
 #   blocked, and its honest answer here is a refusal. test_ticket_deferral.py drives
 #   it over MCP against a blocked ticket.
 NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
+#   loregarden_set_ticket_conceptual -> both directions need a piece in the opposite
+#   state with its work model already whole: clearing needs a CONCEPTUAL piece with
+#   criteria, an estimate range and a validation reference naming a done ticket or an
+#   artifact on it; re-setting needs a RESOLVED one carrying both estimate bounds and
+#   all three risk parts. The seed ticket has none of that, so its honest answer here
+#   is a refusal. test_conceptual_transitions.py drives both directions over REST and
+#   through the service.
+NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
+#: Charged to a supervised run, which a bare MCP call is not
+#: (`test_retrieval_budget.py` drives it as one, and refuses it as none).
+NEEDS_A_SUPERVISED_RUN = "loregarden_find_code"
+#   loregarden_set_initiative_archetype -> re-chooses an INITIATIVE's archetype and
+#   refuses anything else by name: the seed ticket is not an initiative, and an
+#   initiative with no pieces in its subtree has no structure to re-shape, so its
+#   honest answer here is a refusal. test_archetype_operation.py drives it over MCP,
+#   the CLI and REST against a planted initiative.
+NEEDS_AN_INITIATIVE_WITH_PIECES = "loregarden_set_initiative_archetype"
 #   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
 #   subprocess, so a well-formed call needs a stage run, an earlier one with a session
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
 #   with the subprocess mocked.
 NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
+#   loregarden_relay_operator_answer -> answers a pending inbox item, so it needs the id
+#   of one raised earlier in the same run, and every call here is built before any tool
+#   runs. test_operator_relay.py drives it through execute_tool, as a chat caller and as
+#   a refused pipeline stage.
+NEEDS_A_PENDING_INBOX_ITEM = "loregarden_relay_operator_answer"
+#   loregarden_record_delivery -> records the base commit that delivered a done ticket
+#   whose work shipped under another ticket, so it needs a done ticket, a git repository
+#   with a remote, and a commit the base holds; the seed has none of that, and its honest
+#   answer here is a refusal. test_delivery_record.py drives it through execute_tool
+#   against a real repository, recording one delivery and refusing an open ticket.
+NEEDS_A_DELIVERED_COMMIT = "loregarden_record_delivery"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -198,6 +240,22 @@ def _seed_ticket(client: TestClient) -> tuple[str, str]:
     return tickets[0]["id"], tickets[0]["external_id"]
 
 
+def _other_tickets(client: TestClient, ticket_id: str) -> tuple[str, str]:
+    """The two seeded tickets the tool table needs beside the shared one.
+
+    A distinct ticket to depend on, because a self-link is rejected; and one in
+    `done`, because `loregarden_record_wrong_result` records a defect in work the
+    pipeline COMPLETED and the write refuses every other state. The shared smoke
+    ticket is mid-orchestration by the time the tool list runs, which is exactly
+    the filing that guard exists to refuse.
+    """
+    tickets = client.get("/api/tickets").json()
+    prereq_id = next((t["id"] for t in tickets if t["id"] != ticket_id), ticket_id)
+    completed_id = next((t["id"] for t in tickets if t["state"] == TicketState.DONE.value), "")
+    assert completed_id, "seed produced no done ticket for the wrong-result tool to file on"
+    return prereq_id, completed_id
+
+
 def _args_for(
     tool: str,
     ticket_id: str,
@@ -211,6 +269,8 @@ def _args_for(
     gate_stage_key: str,
     initiative_id: str,
     chat_session_id: str = "",
+    completed_ticket_id: str = "",
+    image_path: str = "",
 ) -> dict | None:
     """Minimal well-formed arguments per tool, mirroring each schema's `required`."""
     ws = "loregarden"
@@ -241,13 +301,57 @@ def _args_for(
         "loregarden_set_ticket_workflow": {"ticket_id": ticket_id, "stage_key": stage_key},
         "loregarden_requeue_ticket": {"ticket_id": ticket_id, "reason": "smoke"},
         "loregarden_land_ticket": {"ticket_id": ticket_id},
+        "loregarden_repair_integration_branch": {"ticket_id": ticket_id},
         "loregarden_record_ux_answers": {
             "ticket_id": ticket_id,
             "no_change_reason": "smoke: the ticket changes nothing a person can see",
         },
+        "loregarden_record_visual_qa_result": {
+            "ticket_id": ticket_id,
+            "workspace_slug": "smoke",
+            "instance_template": "",
+            "outcome": "not_captured",
+            # The honest smoke shape: this workspace declares no instance
+            # template and no runner, so the lane captured nothing and says so.
+            "not_captured": {
+                "workspace_slug": "smoke",
+                "missing": [".loregarden/instances.yaml", ".loregarden/review.yaml"],
+            },
+            "console_errors": [],
+        },
         "loregarden_record_fix_coverage": {
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
+        },
+        "loregarden_record_friction": {
+            "ticket_id": ticket_id,
+            "loop": "smoke: the friction tool is called over JSON-RPC by this suite",
+            "role": "retry",
+            "what_was_manual": "smoke: nothing — this filing exists to prove the tool is reachable",
+            "should_the_system_have_handled_it": True,
+            # The cheapest exit allowed for `retry`, so no `why_not_earlier` is
+            # owed: the call under test is the transport, not the ladder.
+            "proposed_exit": "mechanical_check",
+            "proposed_owner_workspace": ws,
+            "outside_judge": "this test, which fails when the tool stops answering",
+            "improvement_metric": "advertised tools this suite leaves uncalled",
+        },
+        # A DONE ticket, not the shared one: the record is "a correctness defect
+        # in work the pipeline COMPLETED", so the write refuses every other
+        # state. The shared smoke ticket is mid-orchestration by the time this
+        # runs, which is exactly the filing that guard exists to refuse.
+        "loregarden_record_wrong_result": {
+            "ticket_id": completed_ticket_id,
+            "what_was_wrong": "smoke: nothing was wrong — this filing proves the tool is reachable",
+            "completed_by": "control_plane",
+            # BLANK on purpose, and the whole point of the field: the smoke
+            # ticket carries no acceptance criteria, and naming one it does not
+            # have is refused. A blank criterion is accepted and counted as
+            # uncovered, which is the case the instrument exists for.
+            "criterion": "",
+            "discovered_by": "later_test",
+            "how_discovered": "this suite called the tool over JSON-RPC and read the answer back",
+            "could_a_check_have_caught_it": True,
         },
         "loregarden_record_asserted_not_proven": {
             "ticket_id": ticket_id,
@@ -327,6 +431,7 @@ def _args_for(
             "question": "Smoke: keep the default?",
             "options": ["Yes", "No"],
             "default": "Yes",
+            "default_changes": {},
             "confidence": "high",
             "reversibility": "easy",
             "affects": stage_key,
@@ -337,6 +442,11 @@ def _args_for(
             "query": "smoke prior work",
             "workspace_slug": "loregarden",
         },
+        # Reads the shared UI library through the `lore-eden` workspace row,
+        # which this seed does not have: the honest answer is a stated failure
+        # (`unresolved_scope`) carried in the basis, not an isError and not a
+        # bare empty list.
+        "loregarden_list_blocks": {"query": "confirm dialog"},
         # A `light` claim, and a real grant: the pool is empty on a fresh test
         # database, so this reserves and holds. Nothing releases it, which is
         # fine — the database is thrown away with the test, and a lease left
@@ -373,6 +483,28 @@ def _args_for(
             "lease_id": WAITING_LEASE_ID,
             "reason": "smoke",
         },
+        "loregarden_push_footprints": {"workspace_slug": ws},
+        "loregarden_intervention_metric": {"workspace_slug": ws, "days": 7},
+        "loregarden_set_push_footprint": {
+            "workspace_slug": ws,
+            "command": "smoke",
+            "footprint": "light",
+        },
+        "loregarden_fallback_chain": {"workspace_slug": ws},
+        "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_worktree_setup": {"workspace_slug": ws},
+        "loregarden_set_worktree_setup": {"workspace_slug": ws, "steps": []},
+        # lg-carry-product-3031: the smoke ticket is open and has no checkout,
+        # so this answers "nothing was attempted" — the call is wired up and
+        # removes nothing. `discard_uncommitted` is deliberately not sent: it
+        # is denied to an orchestrated caller and tested in
+        # tests/test_ticket_checkout_release.py.
+        "loregarden_release_ticket_checkout": {
+            "ticket_id": external_id,
+            "workspace_slug": ws,
+        },
+        "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
+        "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -387,6 +519,25 @@ def _args_for(
         "loregarden_propose_feature_criteria": {
             "chat_session_id": chat_session_id,
             "criteria": ["Smoke criterion"],
+        },
+        # Holds a draft for review only; nothing is created until the operator's Create.
+        "loregarden_propose_ticket_plan": {
+            "chat_session_id": chat_session_id,
+            "title": "Smoke plan",
+            "items": [{"ref": "m", "work_item_type": "milestone", "title": "Smoke milestone"}],
+        },
+        # Named refuse payload (ok: false) for the same reason the wait below
+        # answers one: this smoke thread has no RUNNING turn, so there is no
+        # commit for the trailer and nothing is stored.
+        "loregarden_declare_turn_ticket": {
+            "chat_session_id": chat_session_id,
+            "ticket_id": ticket_id,
+        },
+        # A real PNG on disk: the store sniffs the bytes, so a fake path errors.
+        "loregarden_attach_chat_image": {
+            "chat_session_id": chat_session_id,
+            "path": image_path,
+            "caption": "smoke",
         },
         # Named refuse payload (ok: false), not a spawn. pid 1 is not ALIVE as
         # this wait's child, so the tool answers without starting a process.
@@ -453,6 +604,7 @@ def _args_for(
             "checklist": [{"item_key": "smoke_item", "item": "Smoke item", "status": "complete"}],
         },
         "loregarden_block_ticket": {"run_id": run_id, "message": "smoke block"},
+        "loregarden_record_occurrence": {"ticket_id": ticket_id, "evidence": "seen in smoke"},
         "loregarden_start_orchestration": {"ticket_id": ticket_id, "driver": "external_mcp"},
         "loregarden_complete_orchestration": {"run_id": run_id},
         "loregarden_start_stage": {"run_id": run_id, "stage_key": stage_key},
@@ -478,6 +630,13 @@ def _memory_node_id(client, title: str) -> str:
     return node_id
 
 
+def _smoke_png(directory: Path) -> Path:
+    """A real PNG for `loregarden_attach_chat_image`, which sniffs the bytes."""
+    path = directory / "smoke.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    return path
+
+
 def _feature_loop_chat(client: TestClient) -> str:
     """A chat thread running a feature loop, for the criteria proposal tool."""
     chats = "/api/workspaces/loregarden/baxter-chat/sessions"
@@ -487,7 +646,7 @@ def _feature_loop_chat(client: TestClient) -> str:
     return chat_session_id
 
 
-def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
+def test_every_advertised_tool_is_callable(client: TestClient, isolated_db, tmp_path):
     """Call each tool once with well-formed args; none may return a JSON-RPC error.
 
     Ordering matters: an orchestration run must exist before stage tools, and a run_id must
@@ -504,7 +663,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     assert run_id, f"start_orchestration returned no run id: {run}"
     stage_key = run.get("current_stage_key") or "triage"
     # A gate approval signs off work that ran; on an agent stage nothing has run
-    # it is refused (`services.gate_approvals`). Give the stage its run first.
+    # it is refused (`services.gates.gate_approvals`). Give the stage its run first.
     with Session(isolated_db) as session:
         seeded = session.get(Ticket, ticket_id)
         assert seeded is not None
@@ -517,6 +676,13 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
                     agent_id="planner",
                     stage_key=stage_key,
                     status=RunStatus.SUCCEEDED,
+                ),
+                # A live mark, so clear_provider_unavailable has one to clear.
+                ProviderUnavailability(
+                    workspace_id=seeded.workspace_id,
+                    adapter="codex",
+                    cause=ProviderUnavailableCause.AUTH_FAILURE,
+                    detail="smoke",
                 ),
                 DockerLease(
                     id=SETTLED_LEASE_ID, holder_label="smoke", status=DockerLeaseStatus.RELEASED
@@ -550,9 +716,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     memory_id = _memory_node_id(client, "smoke-anchor")
     other_memory_id = _memory_node_id(client, "smoke-anchor-2")
 
-    # A distinct ticket to depend on (self-links are rejected).
-    all_tickets = client.get("/api/tickets").json()
-    prereq_id = next((t["id"] for t in all_tickets if t["id"] != ticket_id), ticket_id)
+    prereq_id, completed_ticket_id = _other_tickets(client, ticket_id)
 
     initiative = client.post(
         "/api/tickets", json={"title": "Smoke initiative", "work_item_type": "initiative"}
@@ -561,6 +725,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     initiative_id = initiative.json()["id"]
 
     chat_session_id = _feature_loop_chat(client)
+    smoke_png = _smoke_png(tmp_path)
 
     ordered = [
         "loregarden_get_ticket",
@@ -580,8 +745,12 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_upsert_blog_post",
         "loregarden_attach_artifact",
         "loregarden_record_ux_answers",
+        "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
+        "loregarden_record_friction",
+        "loregarden_record_wrong_result",
         "loregarden_record_asserted_not_proven",
+        "loregarden_record_occurrence",
         "loregarden_open_claims",
         "loregarden_write_document",
         "loregarden_list_artifacts",
@@ -590,6 +759,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_attach_evidence",
         "loregarden_claim_paths",
         "loregarden_search_prior_work",
+        "loregarden_list_blocks",
         "loregarden_check_organization",
         "loregarden_doctor",
         "loregarden_disk_usage",
@@ -598,6 +768,9 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_propose_initiative_schedule",
         "loregarden_propose_feature_criteria",
         "loregarden_register_chat_wait",
+        "loregarden_declare_turn_ticket",
+        "loregarden_attach_chat_image",
+        "loregarden_propose_ticket_plan",
         "loregarden_set_initiative_autopilot",
         "loregarden_start_initiative_work",
         "loregarden_mark_needs_person",
@@ -616,6 +789,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_requeue_ticket",
         "loregarden_pin_stage_agent",
         "loregarden_land_ticket",
+        "loregarden_repair_integration_branch",
         "loregarden_supersede_ticket",
         "loregarden_fetch_reference",
         "loregarden_search_reference",
@@ -628,6 +802,16 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_docker_capacity_status",
         "loregarden_force_release_docker_lease",
         "loregarden_prioritize_capacity_lease",
+        "loregarden_push_footprints",
+        "loregarden_set_push_footprint",
+        "loregarden_fallback_chain",
+        "loregarden_set_fallback_chain",
+        "loregarden_worktree_setup",
+        "loregarden_set_worktree_setup",
+        "loregarden_release_ticket_checkout",
+        "loregarden_clear_provider_unavailable",
+        "loregarden_purge_failed_canaries",
+        "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
         "loregarden_instance_status",
@@ -641,6 +825,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     exempt = {
         SPAWNS_AGENTS_WITH_BUILTIN_DRIVER,
         NEEDS_A_SECOND_WORKSPACE,
+        *WRITES_A_REPOSITORY_ON_DISK,
         NEEDS_AN_UNDECIDED_FINDING,
         NEEDS_A_TICKET_CHECKOUT,
         NEEDS_A_WRITTEN_ARTIFACT,
@@ -649,7 +834,12 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_DISPATCHED_SURVEY_PASS,
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
+        NEEDS_A_CONCEPTUAL_PIECE,
+        NEEDS_A_SUPERVISED_RUN,
+        NEEDS_AN_INITIATIVE_WITH_PIECES,
         NEEDS_A_CLAUDE_SESSION,
+        NEEDS_A_PENDING_INBOX_ITEM,
+        NEEDS_A_DELIVERED_COMMIT,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"
@@ -672,6 +862,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
             gate_stage_key,
             initiative_id,
             chat_session_id,
+            completed_ticket_id,
+            str(smoke_png),
         )
         if args is None:
             failures.append(f"{tool}: no args defined in the smoke table")

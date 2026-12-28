@@ -19,9 +19,12 @@ _SEQUENCE = (
     r"|\x1b[@-Z\\^_]"
 )
 _SEQUENCE_RE = re.compile(_SEQUENCE)
-#: Those, plus a sequence cut off by the end of the text, which a stream split
-#: mid-code leaves behind and which never means anything shown.
-_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*)?$|" + _SEQUENCE)
+#: Those, plus an escape whose sequence never completed: cut off by the end of
+#: the text, which a stream split mid-code leaves behind, or by a truncation
+#: that appended to the cut (a stored reason's `ESC[38;2;23;…`). Tried after
+#: the whole sequences, so it only matches where none completes, and it never
+#: means anything shown.
+_ANSI_RE = re.compile(_SEQUENCE + r"|\x1b(?:\[[0-?]*[ -/]*)?")
 
 
 def strip_ansi(text: str) -> str:

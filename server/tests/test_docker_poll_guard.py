@@ -30,8 +30,8 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.docker_poll_guard import note_poll
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.docker_poll_guard import note_poll
 from sqlmodel import Session, select
 from tests.mcp_helpers import call_mcp
 

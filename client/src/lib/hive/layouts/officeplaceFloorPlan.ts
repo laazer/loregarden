@@ -1,5 +1,5 @@
 /**
- * Dunder Mifflin Scranton floor plan, as data.
+ * The officeplace floor plan, as data.
  *
  * Replaces the baked scenery.png import pipeline: rooms, desks and doors are
  * declared here in tile space, and both the rendered floor and the walk grid are

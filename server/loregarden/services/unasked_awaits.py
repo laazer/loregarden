@@ -12,9 +12,10 @@ was set by hand, through the manual edit's stage statuses, which accepted
 
 Every writer that raises a gate writes the approval in the same commit as the
 stage or before it. The manual edit now refuses `awaiting` unless the stage
-already has its pending approval (`refuse_unasked_awaits`); the rows already in
-the state are blocked and settled here, so the operator sees a block with a
-reason and a requeue runs the stage.
+already has its pending approval (`refuse_unasked_awaits`). The rows already in
+the state are re-run (`parked_stage_resume.rerun_unasked_awaits`), so the stage's
+own gate asks; the ones that cannot be re-run are blocked and settled here, so
+the operator sees a block with a reason (lg-tickets-reach-2975).
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from loregarden.db.closed_workflow_guard import CLOSED_STATES
 from loregarden.models.domain import (
     ADVISORY_APPROVAL_KINDS,
     Approval,
@@ -34,8 +34,9 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowInstance,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_settlement import settle_block
-from loregarden.services.ticket_state_service import InvalidTicketTransition, choose
+from loregarden.services.tickets.ticket_state_service import InvalidTicketTransition, choose
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
@@ -97,7 +98,7 @@ def unasked_awaits(session: Session) -> list[UnaskedAwait]:
     board read, and the stage map's rows. Closed tickets are
     `closed_tickets_have_closed_workflows`'s: their open stages close with them.
     """
-    open_tickets = col(Ticket.state).not_in(list(CLOSED_STATES))
+    open_tickets = col(Ticket.state).not_in(list(CLOSED_TICKET_STATES))
     cursors = session.exec(
         select(Ticket).where(open_tickets, Ticket.workflow_stage_status == StageStatus.AWAITING)
     ).all()

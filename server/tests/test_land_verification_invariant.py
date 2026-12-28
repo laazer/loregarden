@@ -41,14 +41,18 @@ import pytest
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
+    DomainEvent,
+    EventType,
     InvariantReentry,
     MonitorArtifactKind,
     Ticket,
     TicketState,
     Workspace,
 )
-from loregarden.services import git_subprocess, invariant_registry
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.models.domain.enums import utcnow
+from loregarden.services import land_verification_invariant
+from loregarden.services.git import git_subprocess
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
 from loregarden.services.invariants import run_invariant
 from loregarden.services.reconciliation import PERIODIC_STEPS
@@ -165,14 +169,10 @@ def test_the_invariant_is_registered_as_this_ticket_declares_it():
         "a guard marking its own homework"
     )
     assert LAND_VERIFICATION_RAN.report_only
-    # AC4 names `date(2026, 10, 23)`, the day this change lands. The bound has
-    # to be the day AFTER: six loregarden landings from earlier that same day
-    # (00:29 to 07:28) carry no receipt and fall at or after a 2026-10-23
-    # midnight bound, which is six re-entry findings and an escalation Bug on
-    # the first pass where AC10 requires zero. Reproduced against a copy of
-    # `data/loregarden.db`; `test_the_bound_is_the_day_after_the_writer_landed_not_the_day_of_it`
-    # holds those six rows.
-    assert LAND_VERIFICATION_RAN.since == date(2026, 10, 24)
+    # The first whole day after the writer reached main (#662, 2026-10-30 18:23
+    # UTC; its first receipt 20:53). 2026-10-24 was the day after the change was
+    # written, and reported 71 landings of the week before it merged.
+    assert LAND_VERIFICATION_RAN.since == date(2026, 10, 31)
     assert LAND_VERIFICATION_RAN.prevented_by == (
         "server/tests/test_land_verification_receipt.py"
         "::test_every_landing_that_records_a_landed_sha_writes_a_receipt"
@@ -196,12 +196,12 @@ def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share
     comparing two literals: a detector with its own inline `date(...)` would pass
     an equality check and ignore this.
     """
-    assert invariant_registry.LAND_VERIFICATION_SINCE == LAND_VERIFICATION_RAN.since
+    assert land_verification_invariant.LAND_VERIFICATION_SINCE == LAND_VERIFICATION_RAN.since
     ticket = _landed(session, workspace, "lg-since-1", days_from_since=1)
     assert _subjects(session) == {ticket.id}, "fixture: the landing must be in range first"
 
     monkeypatch.setattr(
-        invariant_registry, "LAND_VERIFICATION_SINCE", _since() + timedelta(days=30)
+        land_verification_invariant, "LAND_VERIFICATION_SINCE", _since() + timedelta(days=30)
     )
 
     assert _subjects(session) == set(), (
@@ -376,15 +376,15 @@ def test_the_first_pass_over_productions_shape_reports_nothing(prod_shape_sessio
         "exercised by dates, not by nulls"
     )
 
-    recorded = _finding_contents(prod_shape_session)
+    assert _finding_contents(prod_shape_session), "fixture: live's findings are in the scenario"
     check = run_invariant(prod_shape_session, LAND_VERIFICATION_RAN)
 
     assert (check.found, check.reentered, check.unrepaired) == (0, 0, 0), (
-        f"{check} — the backlog is being reported; a report-only invariant "
-        "re-reports it on every 30-second pass"
+        f"{check} — the backlog is being reported"
     )
-    # The scenario holds the findings live already had; the pass adds and bumps none.
-    assert _finding_contents(prod_shape_session) == recorded
+    # Live's findings name violations the detector does not find: a report-only
+    # finding stands only while its violation does, so the pass clears them.
+    assert _finding_contents(prod_shape_session) == {}
     assert _escalations(prod_shape_session) == []
 
 
@@ -851,18 +851,32 @@ def test_an_armed_workspaces_landings_are_judged_beside_the_off_workspaces_one_f
     assert verified.id not in _subjects(session)
 
 
-def test_a_disabled_receipt_in_an_armed_workspace_is_still_an_unverified_landing(
+def _override_off(session: Session, ticket: Ticket) -> None:
+    ticket.git_automation_json = json.dumps({"land_verify_commands": []})
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_disabled_receipt_a_tickets_own_override_wrote_is_an_unverified_landing(
     session, workspace
 ):
-    """The exact row `land_ticket` writes when verification is off, dated after
-    `since`, in a workspace that IS armed. The landing is unverified and a person
-    has to judge it — this is the one state the workspace predicate must not
-    swallow along with the off workspace's.
-    """
+    """The ticket turned verification off for itself in an armed workspace: a
+    person has to judge it, and the workspace's off reading must not swallow it."""
     ticket = _landed(session, workspace, "lg-armed-disabled-1", days_from_since=2)
+    _override_off(session, ticket)
     _receipt(session, ticket, DISABLED, outcome="disabled")
 
     assert _subjects(session) == {ticket.id}
+
+
+def test_a_landing_made_before_its_workspace_was_armed_is_covered(session, workspace):
+    """loremaker and blobert landed with `disabled` receipts until #983 armed
+    them on 2026-11-26; their off state was reported then, once per workspace,
+    and their landings are not each a violation for ever after."""
+    ticket = _landed(session, workspace, "lmkr-before-armed-1", days_from_since=2)
+    _receipt(session, ticket, DISABLED, outcome="disabled")
+
+    assert _subjects(session) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -916,7 +930,67 @@ def test_a_ticket_that_wrote_nothing_still_needs_a_contained_receipt(session, wo
     """Writing nothing is not a verdict: a `disabled` landing that merged a
     candidate nobody ran is unverified whatever the runs recorded."""
     ticket = _landed(session, workspace, "lg-contained-4")
+    _override_off(session, ticket)
     _run(session, ticket, wrote=[])
     _receipt(session, ticket, DISABLED, outcome="disabled")
 
     assert _subjects(session) == {ticket.id}
+
+
+# ---------------------------------------------------------------------------
+# A requeue re-stamps `resolved_at`; it does not make an old landing new.
+# blob-core-absorption-133 landed 2026-10-02 and re-entered on 2026-12-05.
+# ---------------------------------------------------------------------------
+
+
+def _landed_event(session: Session, ticket: Ticket, *, skipped: str, at: datetime) -> None:
+    session.add(
+        DomainEvent(
+            type=EventType.TICKET_LANDED,
+            workspace_id=ticket.workspace_id,
+            ticket_id=ticket.id,
+            payload_json=json.dumps(
+                {"ok": True, "landed_sha": ticket.landed_sha, "skipped": skipped}
+            ),
+            created_at=at,
+        )
+    )
+    session.commit()
+
+
+@pytest.fixture(name="relanded_unchanged")
+def relanded_unchanged_fixture(session, workspace):
+    """A landing whose first event found its sha already on record, and no receipt."""
+    ticket = _landed(session, workspace, "lg-relanded-1", days_from_since=35)
+    assert _subjects(session) == {ticket.id}, "setup: reported before any event"
+    return ticket
+
+
+def test_a_landing_whose_first_event_found_it_already_recorded_predates_the_writer(
+    session, relanded_unchanged
+):
+    _landed_event(session, relanded_unchanged, skipped="already_landed", at=utcnow())
+
+    assert _subjects(session) == set()
+
+
+def test_a_landing_whose_first_event_landed_it_is_still_judged(session, relanded_unchanged):
+    """The landing this event recorded wrote its receipt in the same commit, or
+    should have: a later `already_landed` re-land does not excuse the first."""
+    now = utcnow()
+    _landed_event(session, relanded_unchanged, skipped="", at=now)
+    _landed_event(
+        session, relanded_unchanged, skipped="already_landed", at=now + timedelta(hours=1)
+    )
+
+    assert _subjects(session) == {relanded_unchanged.id}
+
+
+def test_an_already_landed_event_beside_a_receipt_is_judged_by_the_receipt(
+    session, relanded_unchanged
+):
+    """A contained landing files a receipt; it is that receipt, not the skip, that decides."""
+    _landed_event(session, relanded_unchanged, skipped="already_landed", at=utcnow())
+    _receipt(session, relanded_unchanged, DISABLED, outcome="already_contained")
+
+    assert _subjects(session) == {relanded_unchanged.id}

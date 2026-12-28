@@ -40,21 +40,21 @@
   gap: 16px;
   padding: 10px 14px;
   border: 1px solid var(--bd);
-  border-left: 3px solid var(--bd2);
   border-radius: 6px;
   background: var(--bg2);
 }
 
+/* The tone is the bud on the title (`.bud`), not a coloured edge. */
 .machine-attention-item--bad {
-  border-left-color: var(--red);
+  --bud: var(--red);
 }
 
 .machine-attention-item--warn {
-  border-left-color: var(--amb);
+  --bud: var(--amb);
 }
 
 .machine-attention-item--info {
-  border-left-color: var(--blue);
+  --bud: var(--blue);
 }
 
 .machine-attention-copy {

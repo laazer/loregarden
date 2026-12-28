@@ -16,12 +16,8 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import unleased_suite_guard
-from loregarden.agents.cli_adapters import (
-    build_triage_invocation,
-    chat_hook_settings,
-    resolve_cli_invocation,
-    stage_run_hook_settings,
-)
+from loregarden.agents.cli_adapters import build_triage_invocation, resolve_cli_invocation
+from loregarden.agents.cli_hook_settings import chat_hook_settings, stage_run_hook_settings
 from loregarden.agents.executors.tool_auto_approve import denied_cli_tool_message
 from loregarden.agents.unleased_suite_guard import denial
 from tests.repo_paths import REPO_ROOT
@@ -71,6 +67,8 @@ ALLOWED = [
     "npx jest --listTests",
     "npm test",  # whatever the workspace's script runs
     "npm install jest",
+    "pkill -f worktrees/mine/client/node_modules/.bin/jest",
+    "pgrep -fl jest",
     "grep -n pytest server-tests.sh",
     "grep pytest -n 4 x",
     "git commit -m 'run pytest -n 4'",
@@ -155,7 +153,6 @@ def test_the_command_claude_is_given_denies(settings_json):
 def _cursor_stage(prompt: Path, root: Path) -> list[str]:
     return resolve_cli_invocation(
         agent_id="qa",
-        adapter="cursor",
         prompt="p",
         prompt_file=prompt,
         skill_name="",

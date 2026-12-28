@@ -6,7 +6,8 @@ met (`criterion_check`, which needs them to pass) and a reviewer's reject
 pytest or `path::"exact name"` for jest; the workspace profile's
 `criterion_test_commands` say which command runs which prefix.
 
-A test exists when its file does and its name is literally in that file. A
+A test exists when its file does and its name is literally in that file, or
+is a name jest gives one of the file's tests (`jest_test_names`). A
 test no configured command runs exists but is not run, and the result says
 so, so a test that was not run is never reported as one that was.
 """
@@ -20,32 +21,55 @@ from pathlib import Path
 
 from loregarden.models.domain import GateOutcome, OrchestrationRun, Ticket, Workspace
 from loregarden.models.domain.enums_capacity import DockerFootprint
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.jest_test_names import names_a_jest_test
 from loregarden.services.land_verification import run_verify_command
+from loregarden.services.named_test_ids import (
+    files_of,
+    is_jest_test_id,
+    split_test_id,
+    unrerun_lines,
+    unrerun_note,
+)
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
     resolve_orchestration_profile,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 #: A rerun of a handful of named tests; long enough for a cold `uv run`.
 _LEASE_TTL_SECONDS = 900
 
-
-def split_test_id(test_id: str) -> tuple[str, str]:
-    path, _, rest = test_id.partition("::")
-    name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
-    return path.strip(), name
+#: The one wording for a test id, beside the parser that implements it, so every
+#: place that teaches an agent what to write cannot teach a different thing
+#: (lg-carry-product-3010 R1). It names the two SHAPES and leaves which one is
+#: actually rerun to the workspace's own prefix table: `criterion_test_commands`
+#: is `default_factory=list`, and three of four sibling profiles carry pytest
+#: prefixes only, so a sentence promising that jest runs would be false
+#: everywhere but here.
+TEST_ID_SHAPE: str = (
+    "'path::test_name' (a pytest node id) or 'path::\"exact jest name\"' (a jest file and "
+    "the test's exact name in quotes); the workspace's own criterion_test_commands "
+    "prefixes decide which of the two actually runs"
+)
 
 
 def named_test_exists(root: Path, test_id: str) -> bool:
+    """Whether ``test_id``'s file exists under ``root`` and names the test.
+
+    Named means the name is literally in the file, or, for a jest id, is what
+    a name jest gives one of the file's tests: a `.each` expansion, or a full name prefixed by its `describe` titles (`jest_test_names`).
+    """
     path, name = split_test_id(test_id)
     target = root / path
     if not name or not target.is_file():
         return False
-    return name in target.read_text(encoding="utf-8", errors="replace")
+    text = target.read_text(encoding="utf-8", errors="replace")
+    if name in text:
+        return True
+    return is_jest_test_id(test_id) and names_a_jest_test(text, name)
 
 
 def _runner_for(test_id: str, commands: list[CriterionTestCommand]) -> CriterionTestCommand | None:
@@ -117,7 +141,13 @@ def _run_batches(batches: list[_Batch], root: Path, result: NamedTestRun) -> Nam
     pytest's, to an empty directory, so nothing cached in the checkout is read.
     """
     with tempfile.TemporaryDirectory(prefix="lg-named-tests-pyc-") as pycache:
-        return _run_batches_in(batches, root, result, {"PYTHONPYCACHEPREFIX": pycache})
+        # Pin the subprocess's repo root to `root`: the server's own ambient
+        # LOREGARDEN_REPO_ROOT (set by whoever launched it) would otherwise be
+        # inherited and win over cwd in server/tests/repo_paths.find_repo_root,
+        # pointing the rerun at the primary checkout's fixtures instead of this
+        # worktree's.
+        env = {"PYTHONPYCACHEPREFIX": pycache, "LOREGARDEN_REPO_ROOT": str(root)}
+        return _run_batches_in(batches, root, result, env)
 
 
 def _run_batches_in(
@@ -195,3 +225,21 @@ def run_named_tests_in_turn(
     if not batches or workspace is None:
         return result
     return _run_batches(batches, root, result)
+
+
+#: `split_test_id`, `is_jest_test_id` and the unrerun report live in `named_test_ids`, a leaf this
+#: module cannot be (it reaches `land_verification`); they are re-exported here
+#: because reading a test id is this module's subject.
+__all__ = [
+    "NamedTestRun",
+    "GroupRun",
+    "TEST_ID_SHAPE",
+    "files_of",
+    "is_jest_test_id",
+    "named_test_exists",
+    "run_named_tests",
+    "run_named_tests_in_turn",
+    "split_test_id",
+    "unrerun_lines",
+    "unrerun_note",
+]

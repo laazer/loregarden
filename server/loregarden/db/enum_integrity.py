@@ -62,7 +62,8 @@ def _enum_columns() -> list[tuple[str, str, list[str], str]]:
         pk_columns = list(table.primary_key.columns)
         pk = pk_columns[0].name if pk_columns else ""
         for col in table.columns:
-            if isinstance(col.type, SAEnum) and col.type.enum_class:
+            # isinstance: SQLAlchemy column type introspection
+            if isinstance(col.type, SAEnum) and col.type.enum_class:  # py-org: allow-isinstance
                 found.append((table.name, col.name, list(col.type.enums), pk))
     return found
 

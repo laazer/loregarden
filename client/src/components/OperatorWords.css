@@ -1,0 +1,27 @@
+.operator-words {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.operator-words-label {
+  line-height: 1.4;
+}
+
+.operator-words-label--required {
+  color: var(--amb);
+  font-weight: 600;
+}
+
+.operator-words-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bd);
+  background: var(--bg2);
+  color: var(--tx);
+  font-size: var(--fs-small);
+  resize: vertical;
+}

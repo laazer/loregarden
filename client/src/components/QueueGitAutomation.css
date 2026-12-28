@@ -19,7 +19,6 @@
   padding: 10px 11px;
   background: var(--bg2);
   border: 1px solid var(--bd);
-  border-left: 3px solid var(--bd2);
   border-radius: 11px;
   cursor: pointer;
 }
@@ -28,8 +27,9 @@
   border-color: var(--bd2);
 }
 
+/* The checkbox says on or off; the card's whole edge agrees, quietly. */
 .queue-git-toggle:has(input:checked) {
-  border-left-color: var(--ac);
+  border-color: color-mix(in srgb, var(--ac) 45%, var(--bd));
 }
 
 /* A step whose predecessor is off would be skipped server-side anyway. */

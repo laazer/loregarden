@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from loregarden.mcp.tool_ids import McpTool
-from loregarden.services.stage_ask import MAX_ASKS_PER_RUN
+from loregarden.services.stages.stage_ask import MAX_ASKS_PER_RUN
 
 STAGE_ASK_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {

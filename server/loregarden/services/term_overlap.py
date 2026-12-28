@@ -48,6 +48,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from loregarden.services.retrieval_ordering import make_ordering
+
 _MIN_TERM_LEN = 4
 _SCORED_BODY_CHARS = 600
 _WORD = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]+")
@@ -99,6 +101,16 @@ STOPWORDS = frozenset(
 )
 
 
+def term_sequence(text: str) -> list[str]:
+    """The distinctive words of `text`, lowercased, in order and with repeats.
+
+    For a scorer that weighs how often a term occurs (`finding_intake`); `terms`
+    is the same words as a set.
+    """
+    words = _WORD.findall((text or "").lower())
+    return [w for w in words if len(w) >= _MIN_TERM_LEN and w not in STOPWORDS]
+
+
 def terms(text: str) -> set[str]:
     """The distinctive words of `text`, lowercased.
 
@@ -107,8 +119,7 @@ def terms(text: str) -> set[str]:
     ranker mirrors a design that is already settled, and narrowing the minimum
     here would make the two call sites disagree about what a term is.
     """
-    words = _WORD.findall((text or "").lower())
-    return {w for w in words if len(w) >= _MIN_TERM_LEN and w not in STOPWORDS}
+    return set(term_sequence(text))
 
 
 #: A term matching more than this share of the counted corpus separates
@@ -262,10 +273,15 @@ def rank_by_overlap(
     for candidate in candidates:
         overlap = len(query_terms & terms(_scored_text(candidate)))
         if overlap:
-            scored.append({**candidate, "overlap": overlap})
+            ordering = make_ordering(overlap)
+            scored.append({**candidate, "overlap": ordering, "ordering": ordering})
 
     scored.sort(
-        key=lambda row: (row["overlap"], row.get("updated_at") or "", row.get("id") or ""),
+        key=lambda row: (
+            row["overlap"].value,
+            row.get("updated_at") or "",
+            row.get("id") or "",
+        ),
         reverse=True,
     )
     return scored

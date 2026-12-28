@@ -3,7 +3,8 @@
 Commit counts compare by SHA, so a branch squashed into one commit on base still
 looks "ahead" though its changes landed. :func:`branch_work_has_landed` asks the
 content question instead: is every file the branch touched since the merge-base
-byte-identical between its tip and base?
+byte-identical between its tip and base — or, where base has since edited
+one, did base once hold the branch's exact bytes for it?
 
 That is two git processes per branch, and on macOS a git process costs ~27ms
 to start whatever it does. At 214 ahead branches (live repo, 2026-10-21) the
@@ -41,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 LANDED_SCAN_MAX_WORKERS = 8
 #: A pathspec containing any of these is a glob to git; the reuse test only
@@ -95,11 +96,76 @@ def _check(repo_root: Path, base: str, branch: str) -> _Verdict | None:
     diff_proc = _git(repo_root, "diff", "--quiet", base, branch, "--", *changed_files)
     if diff_proc.returncode not in (0, 1):
         return None
-    return _Verdict(landed=diff_proc.returncode == 0, changed_files=changed_files)
+    if diff_proc.returncode == 0:
+        return _Verdict(landed=True, changed_files=changed_files)
+    return _Verdict(
+        landed=_landed_then_moved_on(repo_root, base, branch, changed_files),
+        changed_files=changed_files,
+    )
+
+
+def _differing_files(repo_root: Path, base: str, branch: str, files: tuple[str, ...]) -> list[str]:
+    """The subset of `files` whose bytes are not identical in base and branch."""
+    proc = _git(repo_root, "diff", "--name-only", base, branch, "--", *files)
+    if proc.returncode != 0:
+        return list(files)
+    return [line for line in (proc.stdout or "").splitlines() if line.strip()]
+
+
+def _landed_then_moved_on(
+    repo_root: Path, base: str, branch: str, changed_files: tuple[str, ...]
+) -> bool:
+    """Whether base once held the branch's exact bytes for every file that now differs.
+
+    Byte-identity at base's tip is the cheap answer, and it is wrong the moment
+    base edits a file after taking the branch's work: a Drive thread whose two
+    commits landed as #1346 then woke six times on "pushed but not on main",
+    opening and closing a PR each time (2026-12-23), because three of its four
+    files had moved on since.
+
+    So a file that differs is still landed when base's history *after the
+    merge-base* contains the branch's blob at that path. Limiting the walk to
+    commits base took after the fork is what keeps a branch that reverts a file
+    to an older state from passing: that blob is in base's past, not its future.
+    """
+    differing = _differing_files(repo_root, base, branch, changed_files)
+    if not differing:
+        return True
+    fork = _git(repo_root, "merge-base", base, branch)
+    if fork.returncode != 0 or not (fork.stdout or "").strip():
+        return False
+    span = f"{(fork.stdout or '').strip()}..{base}"
+    return all(_blob_in_span(repo_root, span, branch, path) for path in differing)
+
+
+def _blob_in_span(repo_root: Path, span: str, branch: str, path: str) -> bool:
+    """Whether any commit in `span` holds the branch's blob for `path`."""
+    want = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{branch}:{path}")
+    if want.returncode != 0 or not (want.stdout or "").strip():
+        return False
+    commits = _git(repo_root, "rev-list", span, "--", path)
+    if commits.returncode != 0:
+        return False
+    revisions = [f"{sha}:{path}" for sha in (commits.stdout or "").split()]
+    if not revisions:
+        return False
+    blobs = _git(
+        repo_root,
+        "cat-file",
+        "--batch-check=%(objectname)",
+        stdin="".join(f"{rev}\n" for rev in revisions),
+    )
+    if blobs.returncode != 0:
+        return False
+    return (want.stdout or "").strip() in (blobs.stdout or "").split()
 
 
 def branch_work_has_landed(repo_root: Path, base: str, branch: str) -> bool:
-    """Whether every file `branch` touched since its merge-base is identical in `base`.
+    """Whether every file `branch` touched since its merge-base is in `base`.
+
+    Identical at base's tip, or held there by a commit base took after the fork
+    (:func:`_landed_then_moved_on`) — base editing a file after taking the
+    branch's work does not unland it.
 
     The bar the cleanup dialog pre-selects on, and the only one at which
     removing a ref destroys nothing: the branch's content is already in `base`.

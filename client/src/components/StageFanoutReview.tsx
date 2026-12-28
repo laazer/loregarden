@@ -13,17 +13,23 @@
  * The two buttons are deliberately asymmetric. Promoting names an attempt;
  * declining names none, and says so, because "none of these" is a real answer
  * and the alternative — leaving the group open — leaks N worktrees.
+ *
+ * Attempts run in the background, so the group arrives with some still queued
+ * or running. Each of those offers Stop, the way out of one that hangs: the
+ * server refuses a verdict while any attempt is still working.
  */
 
 import { useState } from "react";
 
-import { describeError } from "../state/toastStore";
+import { api } from "../api/client";
+import { describeError, pushToast } from "../state/toastStore";
 import {
   stageFanoutApi,
   type FanoutAttempt,
   type FanoutDiff,
   type FanoutGroup,
 } from "../lib/stageFanoutApi";
+import { Button } from "./ui/Button";
 import "./StageFanoutReview.css";
 
 interface Props {
@@ -37,11 +43,11 @@ const SETTLED_OUTCOMES = new Set(["promoted", "declined", "cancelled", "failed"]
 const PROMOTABLE = new Set(["succeeded"]);
 
 /** Statuses that mean the attempt is still working. */
-const IN_FLIGHT = new Set(["planned", "queued", "running", "awaiting_permission"]);
+export const IN_FLIGHT = new Set(["planned", "queued", "running", "awaiting_permission"]);
 
 export function StageFanoutReview({ group, onSettled }: Props) {
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const [openFile, setOpenFile] = useState<Record<string, string>>({});
   const [patches, setPatches] = useState<Record<string, string>>({});
   // The fetch failure lives in its own map rather than in `patches`: writing an
@@ -77,13 +83,45 @@ export function StageFanoutReview({ group, onSettled }: Props) {
 
   async function settle(action: () => Promise<FanoutGroup>, key: string) {
     setBusy(key);
-    setError("");
     try {
       onSettled(await action());
     } catch (err) {
-      setError(describeError(err, "Could not settle this fan-out"));
+      pushToast({
+        tone: "error",
+        title: "Could not settle this fan-out",
+        message: describeError(err, "The server refused the verdict"),
+      });
     } finally {
       setBusy("");
+    }
+  }
+
+  async function stop(attempt: FanoutAttempt) {
+    const runId = attempt.agent_run_id;
+    if (!runId || stopping[attempt.id]) return;
+    setStopping((current) => ({ ...current, [attempt.id]: true }));
+    try {
+      const result = await api.cancelRun(runId);
+      pushToast(
+        result.refusal
+          ? {
+              tone: "warning",
+              title: `${attempt.attempt_name} was not stopped`,
+              message: result.refusal,
+            }
+          : {
+              tone: "info",
+              title: `Stopping ${attempt.attempt_name}`,
+              message: "It is marked failed once its agent exits; then you can decide.",
+            },
+      );
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: `Could not stop ${attempt.attempt_name}`,
+        message: describeError(err, "The stop request failed"),
+      });
+      setStopping((current) => ({ ...current, [attempt.id]: false }));
     }
   }
 
@@ -98,29 +136,24 @@ export function StageFanoutReview({ group, onSettled }: Props) {
             {settled
               ? `Settled — ${group.outcome}`
               : anyInFlight
-                ? "Still running. Nothing can be promoted until every attempt is in."
+                ? "Still running in the background; this updates as each attempt finishes. Nothing can be promoted or discarded until every attempt is in."
                 : "Every attempt ran in its own worktree. Promoting one discards the rest."}
           </span>
         </div>
         {!settled && (
-          <button
-            type="button"
-            className="btn-secondary btn-compact"
+          <Button
+            variant="secondary"
+            compact
             disabled={!!busy || anyInFlight}
+            aria-busy={busy === "decline"}
             onClick={() =>
               settle(() => stageFanoutApi.decline(group.ticket_id, group.id), "decline")
             }
           >
             {busy === "decline" ? "Discarding…" : "Keep none"}
-          </button>
+          </Button>
         )}
       </header>
-
-      {error && (
-        <p className="fanout-review__error" role="alert">
-          {error}
-        </p>
-      )}
 
       <div className="fanout-review__columns">
         {group.attempts.map((attempt) => {
@@ -153,6 +186,31 @@ export function StageFanoutReview({ group, onSettled }: Props) {
                 <p className="fanout-attempt__failure">{attempt.failure_details}</p>
               ) : null}
 
+              {!settled && IN_FLIGHT.has(attempt.status) && attempt.agent_run_id ? (
+                <Button
+                  variant="secondary"
+                  compact
+                  disabled={!!stopping[attempt.id]}
+                  aria-busy={!!stopping[attempt.id]}
+                  aria-label={`Stop ${attempt.attempt_name}`}
+                  onClick={() => stop(attempt)}
+                >
+                  {stopping[attempt.id] ? "Stopping…" : "Stop"}
+                </Button>
+              ) : null}
+
+              {diff?.summary ? (
+                <div
+                  className="fanout-attempt__summary scroll-focus-ring"
+                  role="group"
+                  aria-label={`What ${attempt.attempt_name} reported`}
+                  tabIndex={0}
+                  data-testid={`summary-${attempt.attempt_index}`}
+                >
+                  {diff.summary}
+                </div>
+              ) : null}
+
               <ul className="fanout-attempt__files">
                 {(diff?.files ?? []).map((file) => (
                   <li key={file.path}>
@@ -170,7 +228,11 @@ export function StageFanoutReview({ group, onSettled }: Props) {
                   </li>
                 ))}
                 {(diff?.files ?? []).length === 0 && (
-                  <li className="fanout-attempt__empty">No changes recorded for this attempt.</li>
+                  <li className="fanout-attempt__empty">
+                    {IN_FLIGHT.has(attempt.status)
+                      ? "Its changes appear here once it finishes."
+                      : "No changes recorded for this attempt."}
+                  </li>
                 )}
               </ul>
 
@@ -199,9 +261,11 @@ export function StageFanoutReview({ group, onSettled }: Props) {
               ) : null}
 
               {!settled && (
-                <button
-                  type="button"
-                  className="btn-primary btn-compact fanout-attempt__promote"
+                <Button
+                  variant="primary"
+                  compact
+                  className="fanout-attempt__promote"
+                  aria-busy={busy === attempt.id}
                   disabled={!!busy || !PROMOTABLE.has(attempt.status) || !attempt.branch}
                   title={
                     PROMOTABLE.has(attempt.status)
@@ -216,7 +280,7 @@ export function StageFanoutReview({ group, onSettled }: Props) {
                   }
                 >
                   {busy === attempt.id ? "Promoting…" : "Promote this one"}
-                </button>
+                </Button>
               )}
             </article>
           );

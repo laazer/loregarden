@@ -1,4 +1,5 @@
 import type { Approval } from "../api/client";
+import type { ChatMessageView } from "../components/chat/chatUtils";
 
 /** What the agent said alongside an operator question (`tool_input_json.operator_question`). */
 export type OperatorQuestionMeta = {
@@ -44,17 +45,39 @@ export function defaultAnswers(
 }
 
 /**
- * True when the operator's pick differs from the agent's default, which
- * sends the `affects` stage back. A typed custom answer counts as a pick.
+ * True when the operator's answer differs from the agent's default, which
+ * sends the `affects` stage back. A typed custom answer counts as a pick, and
+ * words typed beside the default do too: the server delivers them as an
+ * override, since a confirm would carry them nowhere.
  */
 export function isOverride(
   meta: OperatorQuestionMeta,
   answers: Record<string, string | string[]>,
   customText: Record<string, string>,
+  words = "",
 ): boolean {
+  if (words.trim()) return true;
   const typed = Object.values(customText).find((text) => text.trim());
   const chosen = typed?.trim() ?? Object.values(answers)[0];
   return typeof chosen === "string" && chosen !== "" && chosen !== meta.default;
+}
+
+/**
+ * The options the asking agent marked as meaningless without the operator's
+ * own words ("Reject — say what is wrong"). Read for any kind, since a
+ * blocking question arrives as a decision carrying the same annotation.
+ */
+export function optionsNeedingWords(approval: Approval): string[] {
+  try {
+    const payload = JSON.parse(approval.tool_input_json || "{}") as {
+      operator_question?: { needs_words?: unknown };
+    };
+    const listed = payload.operator_question?.needs_words;
+    return Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    /* silent-ok: an unreadable payload asks for no words here; the server still refuses a pick that needs them */
+    return [];
+  }
 }
 
 /**
@@ -72,4 +95,16 @@ export function stagedAnswers(
   return option
     ? { answers: { [question.question]: option.label }, custom: {} }
     : { answers: {}, custom: { [question.question]: text } };
+}
+
+/** The approval ids a thread already shows as operator-question cards. */
+export function postedQuestionIds(messages: readonly ChatMessageView[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.parts ?? []) {
+      const id = part.primitive === "operator_question" ? (part as { approval_id?: unknown }).approval_id : null;
+      if (typeof id === "string") ids.add(id);
+    }
+  }
+  return ids;
 }

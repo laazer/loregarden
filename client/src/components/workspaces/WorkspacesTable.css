@@ -1,13 +1,35 @@
-/* Workspaces → the workspaces table: needs and their fixes, on StudioIndex.css's table. */
+/* Workspaces → the workspaces table: what waits on you, and setup with its fixes, on StudioIndex.css's table. */
 
 .workspaces-table {
   margin-top: 4px;
+}
+
+/* At 1024px the headers were squeezed to a word per line. */
+.workspaces-table thead th {
+  white-space: nowrap;
 }
 
 .workspaces-gates {
   display: block;
   margin-top: 2px;
   font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.workspaces-table td,
+.workspaces-table tbody th {
+  padding-top: 12px;
+  padding-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspaces-waiting strong {
+  font-size: var(--fs-lead);
+  color: var(--aml);
+}
+
+.workspaces-cell-note {
+  font-size: var(--fs-small);
   color: var(--txm);
 }
 

@@ -66,6 +66,7 @@ export function LaneLogView({ runId }: { runId: string }) {
               {feed === "reconnecting" && (
                 <div className="log-feed-empty">{LOG_FEED_RECONNECTING}</div>
               )}
+              {/* ux-ok: logFeedState decides this pane's empty copy before the map — feed 'empty' renders LOG_FEED_EMPTY and 'empty-detached' renders detachedEmptyText(transport) (client/src/lib/logFeedState.ts:20,27,67-68); a length check here would be a second answer. */}
               {lines.map((line, index) => (
                 <LogLineRow key={`${line.time}-${line.tag}-${index}`} line={line} />
               ))}

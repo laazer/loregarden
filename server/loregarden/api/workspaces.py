@@ -1,11 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
+from loregarden.api.operation_inputs import OperationBody
+from loregarden.api.operation_routes import run_rest_operation
+from loregarden.api.workspace_lookup import workspace_or_404
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     Ticket,
     TicketState,
     WorkflowTemplate,
     Workspace,
-    WorkspaceCreate,
     WorkspaceRuntimeSettings,
     WorkspaceRuntimeUpdate,
     WorkspaceTemplateUpdate,
@@ -17,17 +19,18 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
     workspace_cli_settings,
 )
+from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.dev_preview import PreviewStatus
+from loregarden.services.operations import OperationId
 from loregarden.services.runtime_options import runtime_options_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
 from loregarden.services.workspace_paths import (
     resolve_workspace_root,
     workspace_repo_exists,
 )
 from loregarden.services.workspace_repository import (
-    RepositoryInitError,
     RepositoryInspection,
-    initialize_repository,
     inspect_repo_path,
     inspect_workspace,
 )
@@ -62,13 +65,6 @@ def _summary(session: Session, ws: Workspace) -> dict:
     }
 
 
-def _workspace_or_404(session: Session, slug: str) -> Workspace:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
-    return ws
-
-
 @router.get("")
 def list_workspaces(session: Session = Depends(get_session)) -> list[dict]:
     return [_summary(session, ws) for ws in session.exec(select(Workspace)).all()]
@@ -86,19 +82,24 @@ def probe_repository(path: str) -> dict:
 
 @router.post("/{slug}/repository")
 def create_workspace_repository(slug: str, session: Session = Depends(get_session)) -> dict:
-    """Create, populate and commit the workspace's repository at its missing or empty path."""
-    ws = _workspace_or_404(session, slug)
-    try:
-        created = initialize_repository(ws)
-    except RepositoryInitError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    """Create, populate and commit the workspace's repository at its missing or empty path.
+
+    One atomic creation, not the bootstrap ladder: the button that calls this is
+    offered only on a row that says the repository is missing, so a second click
+    keeps getting the 409 with what is actually at the path. The re-runnable
+    report is `loregarden_bootstrap_workspace`'s answer to its MCP/CLI caller.
+    """
+    ws = workspace_or_404(session, slug)
+    created = run_rest_operation(
+        session, OperationId.WORKSPACE_REPOSITORY_CREATE, {"workspace_slug": slug}
+    )
     return {**_summary(session, ws), "follow_up": created.follow_up}
 
 
 @router.post("/{slug}/archive")
 def archive_workspace(slug: str, session: Session = Depends(get_session)) -> dict:
     """List the workspace apart from the active ones. Idempotent; keeps the first date."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     if ws.archived_at is None:
         ws.archived_at = utcnow()
         session.add(ws)
@@ -110,13 +111,21 @@ def archive_workspace(slug: str, session: Session = Depends(get_session)) -> dic
 @router.post("/{slug}/restore")
 def restore_workspace(slug: str, session: Session = Depends(get_session)) -> dict:
     """Return an archived workspace to the active list. Idempotent."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     if ws.archived_at is not None:
         ws.archived_at = None
         session.add(ws)
         session.commit()
         session.refresh(ws)
     return _summary(session, ws)
+
+
+@router.get("/{slug}/preview")
+def get_workspace_preview(slug: str, session: Session = Depends(get_session)) -> PreviewStatus:
+    """Whether the workspace's own dev server, named in its preview.yaml, answers."""
+    return run_rest_operation(
+        session, OperationId.WORKSPACE_PREVIEW_STATUS, {"workspace_slug": slug}
+    )
 
 
 @router.get("/runtime-options")
@@ -171,9 +180,7 @@ def get_runtime_options(
 def get_workspace_runtime(
     slug: str, session: Session = Depends(get_session)
 ) -> WorkspaceRuntimeSettings:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     return WorkspaceRuntimeSettings(**workspace_cli_settings(ws).__dict__)
 
 
@@ -183,19 +190,18 @@ def update_workspace_runtime(
     body: WorkspaceRuntimeUpdate,
     session: Session = Depends(get_session),
 ) -> WorkspaceRuntimeSettings:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     if body.cli_adapter not in VALID_CLI_ADAPTERS:
         raise HTTPException(400, f"Invalid cli_adapter: {body.cli_adapter}")
     try:
         efforts = validated_effort_pins(body)
+        codex_model = require_available_codex_model(body.codex_model)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     ws.cli_adapter = body.cli_adapter
     ws.claude_model = body.claude_model.strip()
     ws.cursor_model = body.cursor_model.strip()
-    ws.codex_model = body.codex_model.strip()
+    ws.codex_model = codex_model
     ws.lmstudio_base_url = body.lmstudio_base_url.strip()
     ws.lmstudio_model = body.lmstudio_model.strip()
     ws.opencode_model = body.opencode_model.strip()
@@ -209,28 +215,23 @@ def update_workspace_runtime(
     return WorkspaceRuntimeSettings(**workspace_cli_settings(ws).__dict__)
 
 
+class WorkspaceCreateBody(OperationBody, operation=OperationId.WORKSPACE_CREATE):
+    """A workspace to register: its slug, name, checkout path and workflow.
+
+    Cut from the operation's own args model, so the modal cannot send a field
+    the operation drops — and cannot grow one it does not have. There is no
+    GitHub account here and no `create_github`: opting in is
+    `loregarden_bootstrap_workspace`'s, from MCP or the CLI.
+    """
+
+
 @router.post("", status_code=201)
 def create_workspace(
-    body: WorkspaceCreate,
+    body: WorkspaceCreateBody,
     session: Session = Depends(get_session),
 ) -> dict:
-    svc = WorkflowService(session)
-    try:
-        ws = svc.create_workspace(
-            slug=body.slug,
-            name=body.name,
-            workflow_template_slug=body.workflow_template_slug,
-            repo_path=body.repo_path,
-            orchestration_profile_slug=body.orchestration_profile_slug,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {
-        "id": ws.id,
-        "slug": ws.slug,
-        "name": ws.name,
-        "workflow_template_slug": body.workflow_template_slug,
-    }
+    """Register a workspace. Writes nothing on disk; `repo_path` need not exist yet."""
+    return run_rest_operation(session, OperationId.WORKSPACE_CREATE, body.model_dump())
 
 
 @router.patch("/{slug}/workflow")
@@ -252,9 +253,7 @@ def update_workspace_workflow(
 
 @router.get("/{slug}/workflow")
 def get_workspace_workflow(slug: str, session: Session = Depends(get_session)) -> dict:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     template, stages = resolve_workspace_stages(session, ws)
     if not template:
         return {"stages": [], "template_slug": "", "template_name": "", "transitions": []}

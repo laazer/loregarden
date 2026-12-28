@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.models.domain import AgentRun, StageVerdictChannel
-from loregarden.services.run_token_usage import adherence_by_agent, adherence_by_stage
+from loregarden.services.runs.run_token_usage import adherence_by_agent, adherence_by_stage
 
 
 def _run(agent: str, channel: StageVerdictChannel) -> AgentRun:
@@ -62,7 +62,7 @@ def test_unknown_is_not_folded_into_sentinel():
 def test_a_group_with_no_runs_has_no_adherence():
     """None rather than 0.0 — a group with nothing in it has not failed to
     report, and 0% would read as total non-compliance."""
-    from loregarden.services.run_token_usage import VerdictAdherence
+    from loregarden.services.runs.run_token_usage import VerdictAdherence
 
     assert VerdictAdherence(key="nobody").adherence is None
 

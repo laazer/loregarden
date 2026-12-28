@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 
 import { api } from "../../api/client";
 import { renderWithRouter } from "../../test/renderWithRouter";
@@ -20,6 +20,7 @@ const READY = {
 
 describe("BringInChangesButton", () => {
   beforeEach(() => jest.clearAllMocks());
+  afterEach(() => jest.useRealTimers());
 
   it("renders nothing for a workspace that is not the server under test", async () => {
     mockApi.reloadStatus.mockResolvedValue({ ...READY, workspace_slug: "blobert", supported: false });
@@ -31,6 +32,9 @@ describe("BringInChangesButton", () => {
   });
 
   it("triggers a reload and reports when the server is back", async () => {
+    // The button waits a real 1s before its first /health check; on a faked
+    // clock the test steps past it instead of spending it.
+    jest.useFakeTimers();
     mockApi.reloadStatus.mockResolvedValue(READY);
     mockApi.reloadServer.mockResolvedValue({ triggered: true, at: "2026-07-16T20:16:35Z" });
     mockApi.health.mockResolvedValue({});
@@ -41,9 +45,16 @@ describe("BringInChangesButton", () => {
     button.click();
 
     await waitFor(() => expect(mockApi.reloadServer).toHaveBeenCalledWith("loregarden"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Changes are live" })).toBeTruthy(), {
-      timeout: 5000,
+    // The old worker answers /health until it dies, so the first check waits
+    // out its window rather than reporting success against it.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(999);
     });
+    expect(mockApi.health).not.toHaveBeenCalled();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Changes are live" })).toBeTruthy());
   });
 
   it("disables the button and names what is blocking while an agent is running", async () => {

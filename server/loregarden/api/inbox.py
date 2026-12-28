@@ -12,12 +12,14 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services import approval_state
 from loregarden.services.approval_views import (
     ApprovalHistoryItem,
     approval_history,
-    approval_to_view,
+    approval_views,
 )
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
+from loregarden.services.intervention_guard import guard_resolved_approval
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -26,9 +28,10 @@ from loregarden.services.prepared_action import (
     PreparedAction,
     run_prepared_action,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import ValidationError
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 
@@ -38,17 +41,13 @@ def list_approvals(
     ticket_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> list[dict]:
-    from loregarden.models.domain import Approval, ApprovalStatus
-    from loregarden.services.hierarchy_service import collect_ticket_scope_ids
-    from sqlmodel import col, select
-
     query = select(Approval).where(Approval.status == ApprovalStatus.PENDING)
     if ticket_id:
         scope_ids = collect_ticket_scope_ids(session, ticket_id)
         query = query.where(col(Approval.ticket_id).in_(scope_ids))
     query = query.order_by(Approval.created_at.asc())
     approvals = session.exec(query).all()
-    return [approval_to_view(session, item) for item in approvals]
+    return approval_views(session, approvals)
 
 
 @router.get("/approvals/history")
@@ -72,6 +71,7 @@ def resolve_approval(
     try:
         if body.action == ApprovalResolutionAction.IGNORE:
             ignored = svc.ignore(approval_id, reason=body.response)
+            guard_resolved_approval(session, ignored)
             return {"id": ignored.id, "status": ignored.status.value}
         if body.action == ApprovalResolutionAction.RECHECK:
             # Snapshot is probed server-side — never body.answers (clients send none,
@@ -115,6 +115,8 @@ def resolve_approval(
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # A person decided it here, so a control-plane cause ends in its guard.
+    guard_resolved_approval(session, approval)
     return {"id": approval.id, "status": approval.status.value}
 
 
@@ -177,7 +179,10 @@ def run_human_action(
     """
     approval, action, ticket, workspace = _runnable_human_action(session, approval_id)
 
-    result = run_prepared_action(repo_path=workspace.repo_path, action=action)
+    # The ticket's own tree: the agent that prepared the script ran there, and a
+    # stage agent does not commit, so the primary checkout never has it.
+    ticket_root = resolve_ticket_root(session, ticket, workspace)
+    result = run_prepared_action(repo_path=str(ticket_root), action=action)
     callbacks = OrchestrationCallbackService(session)
     callbacks.attach_artifact(
         ticket,
@@ -205,7 +210,7 @@ def run_human_action(
     # Resolving the card is this route's; lifting the block is a requeue, the
     # same one an operator makes, so its reason is recorded and the state is
     # not pinned. The requeue commits the card's approval with it.
-    approval.status = ApprovalStatus.APPROVED
+    approval_state.transition(approval, ApprovalStatus.APPROVED, caller="inbox.run_human_action")
     session.add(approval)
     run_rest_operation(
         session,
@@ -218,6 +223,7 @@ def run_human_action(
             "state": TicketState.IN_PROGRESS,
         },
     )
+    guard_resolved_approval(session, approval)
     return {
         "ok": True,
         "exit_code": result.exit_code,

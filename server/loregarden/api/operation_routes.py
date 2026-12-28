@@ -6,14 +6,14 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
-from loregarden.services.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.docker_leases import UnknownLease
 from loregarden.services.dependency_hold import DependencyHold
-from loregarden.services.docker_leases import UnknownLease
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.initiative_autopilot import AutopilotRefusedError
 from loregarden.services.initiative_membership import MembershipConflictError
+from loregarden.services.memory_errors import MemoryGraphNotConfiguredError
 from loregarden.services.memory_links import MemoryRelationError
-from loregarden.services.memory_store import MemoryGraphNotConfiguredError
 from loregarden.services.merge_queue import QueueNotFound, QueueRefusal
 from loregarden.services.operations import (
     Caller,
@@ -22,6 +22,11 @@ from loregarden.services.operations import (
     Transport,
     run_operation,
 )
+from loregarden.services.operations.chat_history_operations import (
+    ChatSessionNotFound,
+    UnknownCursorError,
+)
+from loregarden.services.operations.chat_wait_operations import WaitLogUnreadable, WaitNotFound
 from loregarden.services.operations.disk_operations import (
     DiskNodeNotFound,
     DiskScanUnreadable,
@@ -30,15 +35,24 @@ from loregarden.services.operations.disk_operations import (
 from loregarden.services.operations.github_issue_operations import IssueNotLinked
 from loregarden.services.operations.initiatives import PlanNotFound
 from loregarden.services.operations.review_operations import CaptureNotFound
+from loregarden.services.operations.ticket_lists import ArtifactNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
-from loregarden.services.run_resolution import RunNotFound
-from loregarden.services.ticket_dependencies import DependencyCycleError
-from loregarden.services.ticket_growth_guard import SizeCapError
-from loregarden.services.ticket_ids import TicketNotFound
-from loregarden.services.ticket_revision_guard import TicketRevisionConflict
+from loregarden.services.runs.run_resolution import RunNotFound
+from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
+from loregarden.services.tickets.ticket_growth_guard import SizeCapError
+from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_plans import (
+    TicketPlanCommitRunning,
+    TicketPlanInvalid,
+    TicketPlanNotDraft,
+    TicketPlanNotFound,
+)
+from loregarden.services.tickets.ticket_revision_guard import TicketRevisionConflict
+from loregarden.services.wait_wake import WaitNotOpen
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
+from loregarden.services.workspace_repository import RepositoryInitError
 from pydantic import ValidationError
 from sqlmodel import Session
 
@@ -83,14 +97,31 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     DiskNodeNotFound: _Status(404),
     IssueNotLinked: _Status(404),
     CaptureNotFound: _Status(404),
+    ArtifactNotFound: _Status(404),
     UnknownWorkspaceError: _Status(404),
     MemoryRelationError: _Status(422),
     MemoryGraphNotConfiguredError: _Status(409),
     InstallerError: _Status(409),
+    # Nothing was created: the detail is what is actually at the path, which is
+    # what the Workspaces table renders inline in its open confirm dialog.
+    RepositoryInitError: _Status(409),
     DiskScanUnreadable: _Status(500),
+    WaitNotFound: _Status(404),
+    # A ticket wait that is settled, or whose ticket is no longer parked.
+    WaitNotOpen: _Status(409, prefix="Nothing to wake: "),
+    # A Home chat page: a thread, or a cursor message in it, that is not there.
+    ChatSessionNotFound: _Status(404),
+    UnknownCursorError: _Status(404),
+    WaitLogUnreadable: _Status(500),
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),
     MergeFailed: _Status(502),
+    # A chat's ticket plan: not there; created or replaced already, or being
+    # created now (nothing changed); a draft with problems, every one listed.
+    TicketPlanNotFound: _Status(404),
+    TicketPlanNotDraft: _Status(409),
+    TicketPlanCommitRunning: _Status(409),
+    TicketPlanInvalid: _Status(422),
     ValueError: _Status(400),
 }
 

@@ -10,13 +10,17 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    CliAdapter,
     ExitActionGateLedger,
+    RunStatus,
+    RuntimeExitActionSnapshot,
     StageStatus,
     Ticket,
     WorkflowStageDef,
+    Workspace,
 )
-from loregarden.services import exit_actions
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services import exit_action_dispatch, exit_actions
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestration import ApprovalService
 from sqlmodel import Session, select
 from tests.test_exit_action_inbox import gated_ticket_fixture  # noqa: F401 - pytest fixture
@@ -286,7 +290,7 @@ def test_successful_recheck_schedules_only_newly_satisfied_actions(
             "loregarden.services.exit_action_dispatch.probe_credentials",
             return_value={"claude_profile": "available"},
         ),
-        patch("loregarden.services.run_service.schedule_orchestration") as scheduled,
+        patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled,
     ):
         result = ApprovalService(db_session).recheck(approval.id)
 
@@ -324,7 +328,7 @@ def test_authority_grant_schedules_execution_without_completing_the_action(
     db_session.add(approval)
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         result = ApprovalService(db_session).grant_authority(
             approval.id, authority_scope="release:publish"
         )
@@ -364,7 +368,7 @@ def test_approve_exit_action_gate_grants_authority_instead_of_completing_stage(
     ticket = db_session.get(Ticket, approval.ticket_id)
     assert ticket is not None
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         result = ApprovalService(db_session).approve_exit_action_gate(approval.id)
 
     assert result is not None
@@ -377,3 +381,61 @@ def test_approve_exit_action_gate_grants_authority_instead_of_completing_stage(
     # Out of AWAITING so the continuation dispatches; not DONE, because the
     # stage still has to run the action it was granted.
     assert ticket.workflow_stage_status == StageStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    ("continuation", "expected"),
+    [
+        (None, ["run-smoke", "read-usage", "publish-release"]),
+        (
+            ExitActionGateLedger(
+                settled_action_keys=["run-smoke"], approved_judgment_keys=["read-usage"]
+            ),
+            ["publish-release"],
+        ),
+    ],
+)
+def test_dispatch_persists_the_snapshot_and_assigns_only_what_the_chain_left(
+    db_session: Session, continuation: ExitActionGateLedger | None, expected: list[str]
+):
+    """The run is stored with the snapshot it was dispatched under and the
+    actions it is expected to carry out; a continuation drops what its chain
+    already settled from both the prompt and the record."""
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    run = AgentRun(
+        run_code="R-dispatch",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="verifier",
+        stage_key="verify",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    db_session.expunge(run)
+    snapshot = RuntimeExitActionSnapshot.model_validate(_snapshot())
+
+    with (
+        patch.object(exit_action_dispatch, "observe_runtime_snapshot", return_value=snapshot),
+        patch.object(exit_action_dispatch, "driver_for_run", return_value="builtin_autopilot"),
+        patch.object(exit_action_dispatch, "continuation_for_dispatch", return_value=continuation),
+    ):
+        assigned = exit_action_dispatch.assign_dispatch_exit_actions(
+            db_session,
+            run=run,
+            workspace=workspace,
+            stage_def=_stage(_ACTIONS[:3]),
+            adapter=CliAdapter.CODEX,
+        )
+
+    assert [action["action_key"] for action in assigned] == expected
+    db_session.rollback()
+    stored = db_session.get(AgentRun, run.id)
+    db_session.refresh(stored)
+    assert json.loads(stored.assigned_exit_action_keys_json) == expected
+    assert (
+        RuntimeExitActionSnapshot.model_validate_json(stored.runtime_exit_action_snapshot_json)
+        == snapshot
+    )

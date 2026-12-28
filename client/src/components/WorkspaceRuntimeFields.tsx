@@ -8,6 +8,7 @@ import type {
   WorkspaceRuntimeSettings,
   WorkspaceSummary,
 } from "../api/client";
+import { codexModelChoices } from "./codexModelChoices";
 import { modelDiscoveryState } from "./modelDiscoveryHint";
 import type { ProbedProvider } from "./modelDiscoveryHint";
 import { Input } from "./ui/Input";
@@ -123,6 +124,7 @@ const SOURCE_LABEL: Record<string, string> = {
   ticket: "this ticket",
   workspace: "workspace default",
   global: "global settings",
+  process: "process default",
   "cli-default": "the CLI's own default",
 };
 
@@ -131,11 +133,6 @@ function sourceLabel(source: string): string {
 }
 
 export function effectiveRuntimeSummary(effective: RuntimeEffective): string {
-  // Nothing above the agent pins a provider: each stage's agent runs on the
-  // adapter and model it declares, so there is no single answer to name.
-  if (effective.cli_adapter_source === "agent") {
-    return "each stage's agent, on the provider and model it declares";
-  }
   const parts = [
     `${effective.cli_adapter} (${sourceLabel(effective.cli_adapter_source)})`,
   ];
@@ -227,8 +224,9 @@ export function WorkspaceRuntimeFields({
       </Select>
     );
   } else if (adapter === "codex") {
-    const codexOptions = options.codex_models ?? [{ id: "", label: "Default (Codex profile)" }];
-    const codexDiscovery = discoveryFor("codex", codexOptions.length);
+    const codexChoices = codexModelChoices(options, runtime.codex_model ?? "");
+    const codexOptions = codexChoices.options;
+    const codexDiscovery = discoveryFor("codex", (options.codex_models ?? []).length);
     modelStep = (
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <Select
@@ -252,7 +250,7 @@ export function WorkspaceRuntimeFields({
         </Select>
         {/* Codex grows no free-text id: its probe is 0.48s and its slug set is
             closed, so the status line is the whole change here. */}
-        <DiscoveryHint text={codexDiscovery.hint} />
+        <DiscoveryHint text={codexChoices.warning ?? codexDiscovery.hint} />
       </div>
     );
   } else if (adapter === "lmstudio") {

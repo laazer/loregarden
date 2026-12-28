@@ -1,6 +1,6 @@
 """What a binary's Mach-O header says about where it can run.
 
-Split out of `enums` (near its size cap). Read by `services.native_git`, which
+Split out of `enums` (near its size cap). Read by `services.git.native_git`, which
 picks the git to spawn, and by the doctor's `native_git` check.
 """
 

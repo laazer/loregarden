@@ -17,7 +17,7 @@ from loregarden.models.domain import (
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.initiative_suggestion_agent import GROUPER_CLI_PROFILE
 from loregarden.services.initiative_suggestions import theme_suggestions
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.testing.factories import make_ticket, utcnow
 from sqlmodel import Session, select
 
@@ -375,8 +375,8 @@ def test_a_failed_agent_turn_names_the_runtime_it_ran_under(client, themed):
             side_effect=RuntimeError("OAuth session expired"),
         ),
         mock.patch(
-            "loregarden.services.initiative_suggestion_agent.resolve_workspace_root",
-            return_value=mock.Mock(is_dir=mock.Mock(return_value=True)),
+            "loregarden.services.initiative_suggestion_agent.workspace_repo_exists",
+            return_value=True,
         ),
     ):
         res = client.post("/api/initiatives/suggestions/agent", json={})

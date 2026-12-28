@@ -133,3 +133,33 @@ test("a ticket with no workflow yet shows a dashed track, not an invented fracti
   expect(link.querySelector(".app-sidebar-ring-progress")).toBeNull();
   expect(link.querySelector(".app-sidebar-ring-track")).toHaveClass("is-unknown");
 });
+
+test("a run quiet for ten minutes says so in place of its elapsed time", () => {
+  queue({
+    activeRuns: [
+      run({
+        run_id: "busy",
+        elapsed_seconds: 547,
+        activity_text: "Walk passed. Generating the remaining sheets next",
+        activity_quiet_seconds: 288,
+      }),
+      run({
+        run_id: "hung",
+        ticket_id: TICKET_B,
+        ticket_title: "Ticket B",
+        slot_number: 2,
+        elapsed_seconds: 1500,
+        activity_text: "call · Bash · pytest",
+        activity_quiet_seconds: 720,
+      }),
+    ],
+  });
+  const [busy, hung] = within(renderSection()).getAllByRole("link");
+
+  expect(busy).toHaveTextContent("9m 7s");
+  expect(busy).not.toHaveTextContent("quiet");
+  expect(busy).toHaveAccessibleName(/latest: Walk passed/);
+  expect(hung).toHaveTextContent("quiet 12m 0s");
+  expect(hung).not.toHaveTextContent("25m 0s");
+  expect(hung).toHaveAttribute("title", "call · Bash · pytest");
+});

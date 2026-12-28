@@ -33,7 +33,18 @@ _STUB_GATE = textwrap.dedent(
             return {"status": "FAIL", "message": "missing",
                     "violations": [{"rule": "handoff_artifact_missing", "message": "no file"}]}
         doc = yaml.safe_load(p.read_text())
-        keys = {c["item_key"] for c in doc["handoff"]["checklist"]}
+        handoff = doc["handoff"]
+        # The counter audit blobert's gate runs (`_audit_handoff_required_counters`):
+        # a required item that is complete with non-empty evidence counts as met.
+        required = [c for c in handoff["checklist"] if c.get("required", True)]
+        met = sum(1 for c in required
+                  if c.get("status") == "complete" and str(c.get("evidence", "")).strip())
+        declared = (handoff.get("required_items_met"), handoff.get("total_required_items"))
+        if declared != (met, len(required)):
+            return {"status": "FAIL", "message": "counters",
+                    "violations": [{"rule": "handoff_counter_mismatch",
+                                    "message": f"declared {declared}, computed {met}/{len(required)}"}]}
+        keys = {c["item_key"] for c in handoff["checklist"]}
         if "test_suite_complete" in keys:
             return {"status": "PASS", "message": "ok"}
         return {"status": "FAIL", "message": "bad keys",
@@ -100,10 +111,12 @@ def test_write_handoff_pass(isolated_db, tmp_path):
             checklist=_good_checklist(),
         )
     assert result["status"] == "PASS"
-    # Both items are required and complete, but neither claims more than
-    # `inferred` — prose in `evidence` used to satisfy the met-counter and no
-    # longer does. See test_verified_items_count_toward_the_met_counter.
-    assert result["required_items_met"] == 0
+    # Both items are required and complete with evidence, so the workspace gate
+    # counts both — and recounts them, refusing any other declared figure
+    # (blob-sprite-studio-227). Neither claims more than `inferred`, so neither
+    # is proven. See test_verified_items_count_toward_the_proven_counter.
+    assert result["required_items_met"] == 2
+    assert result["required_items_proven"] == 0
     assert result["total_required_items"] == 2
     assert result["artifact_id"]
     with Session(isolated_db) as session:
@@ -497,7 +510,7 @@ def test_an_unvalidated_handoff_reaches_the_ticket_not_just_the_agent(isolated_d
         # something is wrong and not what to do about it.
         assert "no handoff gate" in body.lower()
         # And the counters, which are the part they can act on directly.
-        assert "Required items met" in body
+        assert "Required items proven" in body
 
 
 def test_a_validated_handoff_files_no_error(isolated_db, tmp_path):

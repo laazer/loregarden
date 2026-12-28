@@ -272,6 +272,7 @@ def test_the_same_source_reports_the_same_findings_twice():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.usefixtures("package_trees")
 def test_the_live_tree_holds_no_unclassifiable_isinstance_calls():
     repo_root = REPO_ROOT
     # Named explicitly rather than `server/`: `server/.venv` is thousands of
