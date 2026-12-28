@@ -1,9 +1,7 @@
-// kept-for: lg-hive-office-3540 - `poseAt` is position as a pure function of
-// scene time, which is exactly the shape that ticket restores to the floor.
-// main's `useFloorMotion` integrates position from frame deltas instead, so
-// nothing imports this module today; the three `it.failing` cases in
-// hiveClockFloor.test.tsx are written against it and go green when it is wired
-// back in.
+// `lg-hive-office-3540` wired this module back into the floor: `useFloorMotion`
+// reads every body's place from `poseAt` at the injected clock's scene time
+// instead of integrating it from rAF deltas, which is what lets the floor render
+// any instant, resume mid-walk after a remount and freeze while the tab is hidden.
 import type { HiveOfficeErrand } from "./layouts/officeplaceLayout";
 import { findPathTiles, type TilePoint, type WalkGrid } from "./pathfinding";
 import { HIVE_WALK_TILES_PER_S } from "./speed";
@@ -243,6 +241,34 @@ export function retarget(
     path: findPathTiles(start, target, grid),
     t0Scene: sceneNow,
   };
+}
+
+/** One tile-to-tile leg of a walk: the pair a facing is read from. */
+export interface WalkLeg {
+  from: TilePoint;
+  to: TilePoint;
+}
+
+/**
+ * The polyline leg the agent is on `elapsedMs` into `segment`'s walk, or `null` once the
+ * walk is over (a walk with no length is over at once).
+ *
+ * `lg-hive-office-3540`. A sibling of `poseAt`, not a field on `AgentPose`: the floor's
+ * held facing is tile to tile (`lg-hive-office-2783` R1), and once a body no longer
+ * carries `path`/`index` this is the only way left to read that pair. Differencing two
+ * poses would answer with the FRACTIONAL direction instead, which is right most of the
+ * time and wrong exactly at a leg boundary and at a low frame rate — the frame-rate
+ * dependence R1 exists to forbid. It reuses the same cached polyline `poseAt` reads, so
+ * the leg and the place can never disagree about where the walk has got to.
+ */
+export function walkLegAt(segment: AgentSegment, elapsedMs: number): WalkLeg | null {
+  const line = walkOf(segment);
+  if (elapsedMs >= line.durationMs || line.length === 0) return null;
+  const d = Math.max(0, (elapsedMs * HIVE_WALK_TILES_PER_S) / 1000);
+  const { points, cum } = line;
+  let i = 1;
+  while (i < points.length - 1 && cum[i]! <= d) i += 1;
+  return { from: { ...points[i - 1]! }, to: { ...points[i]! } };
 }
 
 /**

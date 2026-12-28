@@ -12,9 +12,12 @@
 
 import { act } from "@testing-library/react";
 
+import { HIVE_WALK_OUT_TILES_PER_S, HIVE_WALK_TILES_PER_S } from "../../../lib/hive/speed";
+
 import {
   activeRun,
   activeRuns,
+  advanceClockTo,
   characterFor,
   characters,
   floor,
@@ -57,8 +60,19 @@ function captureFrames() {
   return {
     request,
     cancel,
-    /** Run every frame scheduled so far, once. */
+    /**
+     * Run every frame scheduled so far, once, at frame time `at` — and move the
+     * harness's pinned `Date.now` to the same instant.
+     *
+     * `lg-hive-office-3540`: a body's position is a function of the injected clock's
+     * SCENE time, and this view's provider takes its clock from `Date.now()`, which
+     * `floorHarness` pins. A frame pumped without moving that advances no walk, so
+     * the walk-dependent cases here (R23-b, R25-b, R25-c) would go red on their
+     * harness rather than on their claim. The clock moves HERE and nowhere else, so
+     * every test still starts at `NOW` and no assertion in this file changes.
+     */
     pump(at = 16) {
+      advanceClockTo(at);
       const pending = callbacks.splice(0, callbacks.length);
       act(() => {
         for (const cb of pending) cb(at);
@@ -78,6 +92,34 @@ afterEach(() => {
   window.matchMedia = realMatchMedia;
   jest.clearAllMocks();
 });
+
+/**
+ * Where a body stands, in TILES, read back off the rendered element.
+ *
+ * `lg-hive-office-3540`: the floor writes `left`/`top` as a percentage of the map
+ * (design D5, an accepted limit against motion_v1), and the map's own size is on the
+ * scene as `--hive-map-w`/`--hive-map-h`. Reading tiles rather than percentages is
+ * what lets a case compare travel along x against travel along y.
+ */
+function tileReader(container: HTMLElement): (runId: string) => { x: number; y: number } {
+  const scene = floor(container).querySelector<HTMLElement>(
+    '[data-testid="machine-floor-scene"]',
+  )!;
+  const mapW = Number(scene.style.getPropertyValue("--hive-map-w"));
+  const mapH = Number(scene.style.getPropertyValue("--hive-map-h"));
+  if (!(mapW > 0 && mapH > 0)) throw new Error("the scene carries no --hive-map-w/h");
+  return (runId) => {
+    const el = characterFor(container, runId);
+    return {
+      x: (Number.parseFloat(el.style.left) / 100) * mapW,
+      y: (Number.parseFloat(el.style.top) / 100) * mapH,
+    };
+  };
+}
+
+function travelled(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
 
 describe("motion shows a state change (R23)", () => {
   beforeEach(() => mockReducedMotion(false));
@@ -132,6 +174,125 @@ describe("motion shows a state change (R23)", () => {
       rerender(undefined as never);
       expect(characterFor(container, "r").className).not.toMatch(/working/);
     }
+  });
+
+  it("walks a departed body out at exactly 1.5x the arriving rate (R23-b, spec D-5)", () => {
+    // Break-pass for spec D-5. `data-walk-speed` is a static attribute: R23-b reads it
+    // and would still pass against a floor that MOVED both bodies at the same rate.
+    // Under this change the walk-out rate is no longer a field on the body — it is
+    // applied by scaling elapsed scene time inline at the floor's one two-speed call
+    // site — so the only honest check is how far each body actually travels.
+    //
+    // Both bodies move in the SAME frames, driven by the one loop, so the ratio of
+    // their displacements is the ratio of their rates whatever the frame series is.
+    const frames = captureFrames();
+    const first = activeRuns(2);
+    queue({ activeRuns: first });
+    const { container, rerender } = renderFloor();
+
+    // run-1 leaves and run-new arrives on the same poll.
+    queue({ activeRuns: [first[0]!, activeRun({ run_id: "run-new", ticket_id: "t-new" })] });
+    rerender(undefined as never);
+
+    const tileAt = tileReader(container);
+
+    expect(characterFor(container, "run-new").className).toMatch(/walk-in/);
+    expect(characterFor(container, "run-1").className).toMatch(/walk-out/);
+
+    // One settling frame first: the departing body is rendered from `motion.departing`,
+    // which is published after the layout effect's paint, so its element has no
+    // left/top until a frame has run.
+    frames.pump(16);
+    const inStart = tileAt("run-new");
+    const outStart = tileAt("run-1");
+
+    // A short window on purpose: far enough to measure, short enough that neither
+    // body turns a corner, which would make euclidean distance read under arc length.
+    for (let n = 2; n <= 9; n += 1) frames.pump(n * 16);
+
+    const inMoved = travelled(inStart, tileAt("run-new"));
+    const outMoved = travelled(outStart, tileAt("run-1"));
+    expect(inMoved).toBeGreaterThan(0);
+    expect(outMoved / inMoved).toBeCloseTo(HIVE_WALK_OUT_TILES_PER_S / HIVE_WALK_TILES_PER_S, 2);
+  });
+
+  it("resumes from where it stood when a departing run comes back (R23-b, spec R5 risk 8)", () => {
+    // The run came back before its character reached the door. The new walk has to
+    // start from WHERE THE BODY STANDS — `retarget(storedSegment, …)` — not from the
+    // desk and not from the door. Passing `null` instead of the stored segment, or
+    // dropping the ledger entry on the way through, teleports the body, and nothing
+    // else in this suite would see it: the class and the final desk are both right.
+    const frames = captureFrames();
+    const first = activeRuns(2);
+    queue({ activeRuns: first });
+    const { container, rerender } = renderFloor();
+
+    // run-1 leaves, and gets part of the way to the door.
+    queue({ activeRuns: [first[0]!] });
+    rerender(undefined as never);
+    for (let n = 1; n <= 12; n += 1) frames.pump(n * 16);
+
+    const tileAt = tileReader(container);
+    // A render at the same instant first, so the two reads below are taken at ONE
+    // scene instant. The tiered loop repaints at `selectFrameRate`'s rate, not at
+    // every pumped frame, so the DOM trails the clock by up to one repaint interval
+    // — and without this the budget below would be measuring that lag rather than
+    // the thing the case is about, passing or failing on where the pump count
+    // happened to land. A re-render moves no clock: `frames.pump` is the only thing
+    // in this file that does.
+    rerender(undefined as never);
+    const leaving = tileAt("run-1");
+    expect(characterFor(container, "run-1").className).toMatch(/walk-out/);
+
+    // It comes back on the next poll, at the same instant.
+    queue({ activeRuns: first });
+    rerender(undefined as never);
+    const returning = tileAt("run-1");
+
+    // No jump: one frame of travel at the FASTER of the two rates is the whole budget.
+    const oneFrame = (HIVE_WALK_OUT_TILES_PER_S * 16) / 1000;
+    expect(travelled(leaving, returning)).toBeLessThanOrEqual(oneFrame);
+    // And it is genuinely out in the room rather than back on its desk already.
+    expect(characterFor(container, "run-1").dataset.atDesk).toBe("false");
+
+    // It then walks back to its desk and stops there.
+    for (let n = 13; n < 900; n += 1) {
+      if (characterFor(container, "run-1").dataset.atDesk === "true") break;
+      frames.pump(n * 16);
+    }
+    expect(characterFor(container, "run-1").dataset.atDesk).toBe("true");
+  });
+
+  it("keeps a mid-walk body walking when the feed goes stale (criterion 9)", () => {
+    // D7: the dim, the stale badge and the forced "no current activity" are the only
+    // stale signals. A read that failed must not freeze the office — a body stopped
+    // mid-aisle reads as a crashed animation, not as a stale feed.
+    const frames = captureFrames();
+    const first = activeRuns(2);
+    queue({ activeRuns: first });
+    const { container, rerender } = renderFloor();
+
+    const arriving = activeRun({ run_id: "run-new", ticket_id: "t-new" });
+    queue({ activeRuns: [...first, arriving] });
+    rerender(undefined as never);
+    expect(characterFor(container, "run-new").dataset.atDesk).toBe("false");
+
+    // Part-way through the walk the read fails: warm error, so the floor dims.
+    for (let n = 1; n <= 4; n += 1) frames.pump(n * 16);
+    queue({ error: "boom", activeRuns: [...first, arriving] });
+    rerender(undefined as never);
+    const scene = floor(container).querySelector<HTMLElement>(
+      '[data-testid="machine-floor-scene"]',
+    )!;
+    expect(scene.className).toMatch(/stale/);
+
+    // The walk carries on to its desk rather than stopping where it stood.
+    for (let n = 5; n < 600; n += 1) {
+      if (characterFor(container, "run-new").dataset.atDesk === "true") break;
+      frames.pump(n * 16);
+    }
+    expect(characterFor(container, "run-new").dataset.atDesk).toBe("true");
+    expect(scene.className).toMatch(/stale/);
   });
 
   it("draws no errand, wander target or pulse (R23-d)", () => {

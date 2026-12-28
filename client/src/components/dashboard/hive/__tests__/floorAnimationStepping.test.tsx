@@ -20,7 +20,9 @@ import {
   exampleBundle,
   mockReducedMotion,
   stubSheetProbe,
+  type FrameCapture,
 } from "../../../../test/hiveBundleFixture";
+import type { SpriteBundle } from "../../../../lib/hive/spriteBundle/types";
 import { HiveClockProvider } from "../HiveClock";
 import { HiveCssFloor } from "../HiveCssFloor";
 import type { Clock } from "../../../../lib/wallClock";
@@ -223,5 +225,233 @@ describe("the floor renders no React tree per frame (R6, risks)", () => {
 
     expect([...drawn].sort()).toEqual(["0", "1"]);
     expect(renders).toBe(before);
+  });
+});
+
+/**
+ * Criterion 12 (`lg-hive-office-3540`, folded in from `lg-findings-triage-3557`).
+ *
+ * The rate-0 branch of `useFloorMotion`'s `loop()` runs one settling `step()` —
+ * criterion 7's, which clears a finished walk's phase, removes a departed body and
+ * forgets its ledger entry — and then calls `stop()`. But `step()` calls
+ * `syncDraws()`, which rewrites the very `draws` that `anyStepping()` reads, so the
+ * rate the branch parked on was computed from an answer its own settling step then
+ * invalidated. The loop must RE-ASK `anyMoving() || anyStepping()` after the
+ * settling step rather than park on the stale answer.
+ *
+ * The asymmetry below is the whole case: the walk must NOT step (so the frame the
+ * park is decided on reads `anyStepping() === false`) while the desk pose the body
+ * settles into MUST step (so the re-ask has a different answer to give). Note that
+ * `bundleWithTyping()` at the top of this file copies `walk` into `typing`, so its
+ * per-direction frame coverage is identical to walk's and this asymmetry never
+ * appears — a case built on it would pass vacuously against the parked loop.
+ */
+const EVERY_DIRECTION = ["north", "east", "south", "west"] as const;
+
+function oneFrame(y: number) {
+  return [{ rect: { x: 0, y, w: 120, h: 168 }, durationMs: 100 }];
+}
+
+function twoFrames(y: number) {
+  return [
+    { rect: { x: 0, y, w: 120, h: 168 }, durationMs: 100 },
+    { rect: { x: 120, y, w: 120, h: 168 }, durationMs: 100 },
+  ];
+}
+
+function animationOf(name: string, sheetUrl: string, frames: ReturnType<typeof twoFrames>) {
+  return {
+    name,
+    loop: true,
+    directions: Object.fromEntries(
+      EVERY_DIRECTION.map((direction) => [
+        direction,
+        { direction, sheetUrl, frames, mirrored: false, source: direction },
+      ]),
+    ),
+  };
+}
+
+/**
+ * `walk` one frame in EVERY direction, `typing` two frames in every direction.
+ *
+ * Every direction rather than the one the walk happens to use: which way the body
+ * faces when it reaches its desk depends on the layout's last leg, and a fixture
+ * that only covered the direction it expected would go quietly vacuous the day the
+ * desk row moved.
+ */
+function bundleWalkStillDeskStepping(): SpriteBundle {
+  const bundle = exampleBundle("pam");
+  const character = bundle.characters.pam!;
+  const sheet = character.animations.walk!.directions.south!.sheetUrl;
+  character.animations.walk = animationOf("walk", sheet, oneFrame(168));
+  character.animations.typing = animationOf("typing", sheet, twoFrames(168));
+  return bundle;
+}
+
+/** The same bundle with the desk pose ALSO single-frame: a true rate of 0. */
+function bundleWalkStillDeskStill(): SpriteBundle {
+  const bundle = bundleWalkStillDeskStepping();
+  const character = bundle.characters.pam!;
+  const sheet = character.animations.walk!.directions.south!.sheetUrl;
+  character.animations.typing = animationOf("typing", sheet, oneFrame(168));
+  return bundle;
+}
+
+/**
+ * A body that is newly SEEN, so it walks in from the door. A body present at the
+ * floor's first paint is placed at its desk and never walks, so the walk is built
+ * by painting an empty floor first and then the same floor with one body on it.
+ *
+ * The two models are built once and reused: `useFloorMotion`'s layout effect keys on
+ * the `agents` array, and rebuilding it per render would re-run the effect — whose
+ * own `wake()` would hand the loop a frame the park under test never asked for.
+ */
+function walkInFloor(bundle: SpriteBundle, clock: Clock) {
+  const empty = world("running", []);
+  const peopled = world("running");
+  const tree = (model: HiveWorldModel) => (
+    <HiveClockProvider clock={clock} speedMultiplier={1} timelineKey="stepping-c12">
+      <HiveCssFloor model={model} bundle={bundle} />
+    </HiveClockProvider>
+  );
+  const { container, rerender } = render(tree(empty));
+  rerender(tree(peopled));
+  return { container, rerender };
+}
+
+function agentElement(container: HTMLElement, id = "run-a"): HTMLElement {
+  const el = container.querySelector<HTMLElement>(`[data-run-id="${id}"]`);
+  if (!el) throw new Error(`no body for ${id}`);
+  return el;
+}
+
+/**
+ * Walk the body to its desk, a tenth of a scene second per pumped frame. Returns the
+ * wall clock the pump has reached, so a caller carries on from there rather than
+ * handing the loop a timestamp that goes backwards.
+ */
+function walkToDesk(
+  container: HTMLElement,
+  clock: ReturnType<typeof manualClock>,
+  frames: FrameCapture,
+): number {
+  let wall = 0;
+  for (let n = 0; n < 60; n += 1) {
+    if (agentElement(container).getAttribute("data-at-desk") === "true") return wall;
+    wall += 100;
+    act(() => clock.advance(100));
+    act(() => frames.pump(wall));
+  }
+  return wall;
+}
+
+describe("the park re-asks after the settling step (criterion 12)", () => {
+  it("keeps stepping the desk pose the settling step resolved, instead of parking on the walk's answer", async () => {
+    const bundle = bundleWalkStillDeskStepping();
+    // The fixture's own asymmetry, asserted rather than assumed: without it the
+    // walk would already be `anyStepping()`, the branch would never see rate 0, and
+    // the case would pass against the very loop it exists to fail.
+    const character = bundle.characters.pam!;
+    for (const direction of EVERY_DIRECTION) {
+      expect(character.animations.walk!.directions[direction]!.frames).toHaveLength(1);
+      expect(character.animations.typing!.directions[direction]!.frames.length).toBeGreaterThan(1);
+    }
+
+    const frames = captureFrames();
+    const clock = manualClock(0);
+    const { container } = walkInFloor(bundle, clock);
+    await waitFor(() => expect(frameOf(container)).not.toBeNull(), PROBE_WAIT);
+
+    const wall = walkToDesk(container, clock, frames);
+    // The settling step itself (criterion 7), which a "fix" that simply deleted it
+    // would red: the walk is over, so the phase is cleared and the body reads as at
+    // its desk, drawing the desk pose rather than `walk`.
+    expect(agentElement(container).getAttribute("data-at-desk")).toBe("true");
+    expect(agentElement(container).getAttribute("data-drawn-animation")).toBe("typing");
+
+    // The loop must still owe a frame. `pending()`, not the spy's call count: the
+    // question is whether the loop re-requested after the settling step, and a
+    // parked loop has nothing outstanding at all.
+    expect(frames.pending()).toBeGreaterThan(0);
+
+    // And the drawn frame must actually keep advancing. The set of frames seen over
+    // a whole 200 ms `typing` cycle, not the one it ends on: sampling a single
+    // instant could land back on frame 0 on a perfectly stepping build.
+    const drawn = new Set<string | null>([frameOf(container)]);
+    for (let n = 1; n <= 6; n += 1) {
+      act(() => clock.advance(50));
+      act(() => frames.pump(wall + 50 * n));
+      drawn.add(frameOf(container));
+    }
+    expect([...drawn].sort()).toEqual(["0", "1"]);
+  });
+
+  it("still parks when the re-ask agrees: a single-frame desk pose after the same walk", async () => {
+    // The other half, so criterion 12 cannot be satisfied by never parking — which
+    // is the ambient loop D6 forbids and what "a true rate of 0 still parks" names.
+    const frames = captureFrames();
+    const clock = manualClock(0);
+    const { container } = walkInFloor(bundleWalkStillDeskStill(), clock);
+    await waitFor(() => expect(frameOf(container)).not.toBeNull(), PROBE_WAIT);
+
+    const wall = walkToDesk(container, clock, frames);
+    expect(agentElement(container).getAttribute("data-at-desk")).toBe("true");
+
+    frames.request.mockClear();
+    act(() => clock.advance(100));
+    act(() => frames.pump(wall + 100));
+    act(() => clock.advance(100));
+    act(() => frames.pump(wall + 200));
+    // One wake to discover there is nothing to do is the ceiling, zero is better.
+    expect(frames.request.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(frameOf(container)).toBe("0");
+  });
+
+  it("parks after a departed body's walk-out, rather than spinning on the draw it left behind", async () => {
+    // The mutation criterion 12's own fix creates. The settling step deletes a
+    // departing body from `bodies.current` and `anyStepping()` reads
+    // `draws.current`, which is keyed by id and NOT emptied by the delete — only by
+    // `syncDraws`'s orphan sweep (useFloorMotion.ts:507-512) running afterwards.
+    // Today that sweep is unobserved, because the branch parks on the stale answer
+    // whatever it says. Once the loop re-asks, an orphan draw with `steps: true` is
+    // an answer of "yes, forever": the loop keeps requesting frames for a body that
+    // has left, on an empty floor, which is the ambient loop D6 forbids.
+    //
+    // An ordinary multi-frame `walk`, so the draw the departed body leaves behind
+    // would genuinely step if anything still counted it.
+    const frames = captureFrames();
+    const clock = manualClock(0);
+    const peopled = world("running");
+    const empty = world("running", []);
+    const bundle = bundleWithTyping();
+    const tree = (model: HiveWorldModel) => (
+      <HiveClockProvider clock={clock} speedMultiplier={1} timelineKey="stepping-c12-out">
+        <HiveCssFloor model={model} bundle={bundle} />
+      </HiveClockProvider>
+    );
+    // Present at the first paint, so it is seated rather than walking in.
+    const { container, rerender } = render(tree(peopled));
+    await waitFor(() => expect(frameOf(container)).not.toBeNull(), PROBE_WAIT);
+    // The feed drops the run: the body walks OUT to the door and is then removed.
+    rerender(tree(empty));
+
+    let wall = 0;
+    for (let n = 0; n < 60; n += 1) {
+      if (container.querySelector('[data-run-id="run-a"]') === null) break;
+      wall += 100;
+      act(() => clock.advance(100));
+      act(() => frames.pump(wall));
+    }
+    // The walk-out really finished and the body really left; without this the park
+    // below is "a floor that never started" and proves nothing.
+    expect(container.querySelector('[data-run-id="run-a"]')).toBeNull();
+
+    frames.request.mockClear();
+    act(() => clock.advance(100));
+    act(() => frames.pump(wall + 100));
+    act(() => clock.advance(100));
+    act(() => frames.pump(wall + 200));
+    expect(frames.request.mock.calls.length).toBeLessThanOrEqual(1);
   });
 });

@@ -2,6 +2,7 @@ import "@testing-library/jest-dom";
 import { configure } from "@testing-library/react";
 import { TextDecoder, TextEncoder } from "node:util";
 
+import { __resetHiveClocksForTest } from "../components/dashboard/hive/HiveClock";
 import { __resetSheetSizesForTest } from "../lib/hive/spriteBundle/sheetSize";
 
 Object.defineProperty(globalThis, "TextEncoder", { value: TextEncoder });
@@ -21,6 +22,12 @@ configure({ asyncUtilTimeout: 5_000 });
 // case is handed to the next, which is how a deliberately-failing probe never
 // fails. Cleared here rather than in each suite, because the hazard is the
 // cache's, not any one test's.
+// The Hive scene timelines are module-level for the same kind of reason, and carry the
+// same hazard. A timeline and its motion ledger are keyed by `timelineKey` and outlive
+// the provider that reads them, so that leaving the Machine page mid-walk and coming
+// back resumes the walk (lg-hive-office-3540, criterion 11). Across two TESTS that is a
+// second case inheriting the first's scene time and its ledger of bodies.
 afterEach(() => {
   __resetSheetSizesForTest();
+  __resetHiveClocksForTest();
 });

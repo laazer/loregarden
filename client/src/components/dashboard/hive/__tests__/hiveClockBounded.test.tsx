@@ -195,6 +195,113 @@ describe("Bounded clock-seam state on a long-lived floor (R10, AC10)", () => {
     expect(clockValue!.ledgerKeys().filter((k) => k.startsWith("flyer:"))).toEqual([]);
   });
 
+  /**
+   * Criterion 7 (lg-hive-office-3540): the `body:` half of the bound AC10 holds for
+   * flights. Each body on the floor carries its `AgentSegment` in the clock ledger so
+   * its walk outlives a remount — which creates exactly the leak `forgetAbsentFlyers`
+   * exists to prevent, one key per run that ever appeared.
+   *
+   * OPEN: no `body:` key exists today, so the first assertion is the red one. Both
+   * halves are here because the delete alone is not enough: a run that disappears
+   * while the floor is UNMOUNTED leaves no body to delete, so the layout effect must
+   * also sweep (spec fb681581, D-4).
+   */
+  it("criterion 7: holds one body: ledger entry per body and none for one that has left", () => {
+    const clock = makeFakeClock(10_000);
+    let clockValue: HiveClockValue | null = null;
+    const capture = (v: HiveClockValue) => {
+      clockValue = v;
+    };
+    const withRuns = (ids: readonly string[]): HiveWorldModel =>
+      buildHiveWorld(
+        ids.map((id) => runBody({ id, agentId: "backend_implementer" })),
+        { skin: "runeplace" },
+      );
+    const tree = (model: HiveWorldModel | null) => (
+      <HiveClockProvider clock={clock} speedMultiplier={1} timelineKey="floor-0-runeplace">
+        <ClockProbe onClock={capture} />
+        {model ? <HiveCssFloor model={model} speedMultiplier={1} /> : null}
+      </HiveClockProvider>
+    );
+    const bodyKeys = () => clockValue!.ledgerKeys().filter((k) => k.startsWith("body:")).sort();
+    const onFloor = (container: HTMLElement, id: string) =>
+      container.querySelector(`.hive-css__agent[data-run-id="${id}"]`) !== null;
+
+    const { container, rerender } = render(tree(withRuns(["run-a", "run-b"])));
+    expect(bodyKeys()).toEqual(["body:run-a", "body:run-b"]);
+
+    // (a) run-b departs: its walk-out runs to the door and the body is removed, and
+    // its key goes with it rather than outliving it.
+    rerender(tree(withRuns(["run-a"])));
+    for (let n = 0; n < 200 && onFloor(container, "run-b"); n += 1) {
+      clock.advance(50);
+      act(() => {
+        jest.advanceTimersByTime(50);
+      });
+    }
+    expect(onFloor(container, "run-b")).toBe(false);
+    expect(bodyKeys()).toEqual(["body:run-a"]);
+
+    // (b) run-a is removed while the floor is UNMOUNTED. There is no body left to
+    // delete the key, so the remount has to sweep it.
+    rerender(tree(null));
+    expect(container.querySelector(".hive-css")).toBeNull();
+    rerender(tree(withRuns([])));
+    expect(bodyKeys()).toEqual([]);
+  });
+
+  /**
+   * The scene registry's cap evicts the LONGEST-LIVED timeline, not the least
+   * recently used (`lg-hive-office-3540`, criterion 11).
+   *
+   * `HiveClock.tsx`'s `scenes` map holds at most `MAX_SCENES` (32) timelines and drops
+   * them in INSERTION order, deliberately not refreshing a key's age when it is
+   * re-acquired. Its written reason — "the cap is set far above the number of
+   * timelines any one session has open" — does not hold: `ArtifactPaneBody` mounts a
+   * provider keyed `agents:<ticket id>` for every ticket whose Agents tab is opened
+   * and never releases it, so 32 tickets in one session is an ordinary operator
+   * session, not an extreme one. Because `machine-floor` is acquired first and its
+   * age is never refreshed, it is the FIRST scene evicted.
+   *
+   * What that costs is exactly what this ticket fixed: the next route change away
+   * from the Machine floor and back finds no `body:` entry to recall, and every body
+   * is seated at its desk mid-stride. Eviction has to be by last use.
+   */
+  it("criterion 11: keeps the machine-floor timeline when a session opens 32 other panes", () => {
+    let floorClock: HiveClockValue | null = null;
+    const capture = (v: HiveClockValue) => {
+      floorClock = v;
+    };
+    // The long-lived floor, acquired first, mid-walk.
+    render(
+      <HiveClockProvider speedMultiplier={1} timelineKey="machine-floor">
+        <ClockProbe onClock={capture} />
+      </HiveClockProvider>,
+    );
+    floorClock!.store("body:run-a", { walking: true });
+    expect(floorClock!.ledgerKeys()).toEqual(["body:run-a"]);
+
+    // The operator works through 32 tickets' Agents tabs. Each mounts and unmounts a
+    // provider under its own `agents:<ticket id>`; nothing releases the scene.
+    for (let n = 0; n < 32; n += 1) {
+      const pane = render(
+        <HiveClockProvider speedMultiplier={1} timelineKey={`agents:ticket-${n}`}>
+          <ClockProbe onClock={() => {}} />
+        </HiveClockProvider>,
+      );
+      pane.unmount();
+    }
+
+    // Back to the Machine floor: a route change re-acquires by key.
+    let resumed: HiveClockValue | null = null;
+    render(
+      <HiveClockProvider speedMultiplier={1} timelineKey="machine-floor">
+        <ClockProbe onClock={(v) => (resumed = v)} />
+      </HiveClockProvider>,
+    );
+    expect(resumed!.ledgerKeys()).toEqual(["body:run-a"]);
+  });
+
   // Break-pass (R10a + AC4): unmounting the floor must NOT evict active ledger entries.
   it("preserves an in-flight flyer ledger entry across floor unmount and remount", () => {
     const clock = makeFakeClock(30_000);
