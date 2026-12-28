@@ -33,15 +33,15 @@ import pytest
 import yaml
 from loregarden.testing import lefthook_config
 from loregarden.testing.lefthook_config import hook_jobs
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 # A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
 pytestmark = pytest.mark.registry
 
 
-LEFTHOOK = REPO_ROOT / "lefthook.yml"
-WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+LEFTHOOK = OWN_CHECKOUT_ROOT / "lefthook.yml"
+WORKFLOWS = OWN_CHECKOUT_ROOT / ".github" / "workflows"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 DISPATCHER = "workspace-gates.sh"
 
 #: The hooks git itself defines, which `lefthook install` writes into .git/hooks.
@@ -175,11 +175,11 @@ def _installed_block() -> list[str]:
     """What `install_workspace_hooks.render_block` writes into another workspace."""
     import importlib.util
 
-    source = REPO_ROOT / "scripts" / "install_workspace_hooks.py"
+    source = OWN_CHECKOUT_ROOT / "scripts" / "install_workspace_hooks.py"
     spec = importlib.util.spec_from_file_location("install_workspace_hooks", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.render_block(REPO_ROOT, "    ")
+    return module.render_block(OWN_CHECKOUT_ROOT, "    ")
 
 
 def _gate_scripts() -> list[str]:
@@ -354,7 +354,9 @@ def test_the_ci_only_hook_runs_a_node_dependent_gate_and_moves_no_script():
         assert (SCRIPTS / gate).is_file(), f"{gate} is listed as a gate but is not in {SCRIPTS}"
     for token in runs.split():
         if token.startswith(".lefthook/scripts/"):
-            assert (REPO_ROOT / token).is_file(), f"the hook names {token}, which does not exist"
+            assert (OWN_CHECKOUT_ROOT / token).is_file(), (
+                f"the hook names {token}, which does not exist"
+            )
 
 
 def test_the_ci_only_hooks_jobs_are_read_by_name_in_written_order():
@@ -472,3 +474,20 @@ def test_piped_is_declared_only_where_it_was_already_earned():
     ]
 
     assert piped == ["pre-push"], piped
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def test_a_lefthook_that_opens_a_pty_per_job_is_refused():
+    """Before 2.1.6, parallel jobs raced `open("/dev/ptmx")` on macOS even with
+    no terminal: 5 of 600 runs of 24 no-op jobs failed with `errno -6`, before
+    the check itself ran. CI's pin has to clear the same floor.
+    """
+    floor = _version(_config()["min_version"])
+    pins = re.findall(r"lefthook@([\d.]+)", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+
+    assert floor >= (2, 1, 6)
+    assert pins
+    assert all(_version(pin) >= floor for pin in pins), pins
