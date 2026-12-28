@@ -346,6 +346,32 @@ def test_ci_runs_the_skip_report(timing):
     assert step["if"] == "${{ !cancelled() }}"
 
 
+def _globs_a_hidden_directory(path: str) -> bool:
+    """Whether upload-artifact would start its walk at a dot-directory for `path`."""
+    parts = path.split("/")
+    first_glob = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
+    return bool(first_glob) and parts[first_glob - 1].startswith(".")
+
+
+def test_an_upload_that_globs_a_hidden_directory_includes_hidden_files():
+    """upload-artifact walks from the last literal directory before a glob and
+    skips it when its name starts with a dot, so the step finds no files at all.
+    PR #1625: four shards passed pytest and failed here, five runs in a row."""
+    globbed = []
+    for workflow in sorted(CI.parent.glob("*.yml")):
+        for job in yaml.safe_load(workflow.read_text())["jobs"].values():
+            for step in job.get("steps", []):
+                if not step.get("uses", "").startswith("actions/upload-artifact@"):
+                    continue
+                if any(map(_globs_a_hidden_directory, step["with"]["path"].split())):
+                    globbed.append((workflow.name, step["name"], step["with"]))
+    assert globbed, "no upload globs a hidden directory; the sidecar glob in ci.yml should"
+    missing = [
+        (name, step) for name, step, args in globbed if args.get("include-hidden-files") is not True
+    ]
+    assert not missing
+
+
 def test_the_required_toolchain_check_says_it_is_not_the_whole_count():
     """A2.6. Two gates, one question: the narrow one must point at the one that answers it."""
     docstring = (

@@ -216,6 +216,9 @@ jobs:
             .profile/server-runner.json
             .profile/server-machine.json
             .profile/could-not-run*.json
+          # The glob makes the action walk `.profile` itself, which it skips as a
+          # hidden directory: nothing uploads, and every shard fails after passing.
+          include-hidden-files: true
           if-no-files-found: error
 
   # The check main's ruleset requires by name. `always()` with no `!cancelled()`:
