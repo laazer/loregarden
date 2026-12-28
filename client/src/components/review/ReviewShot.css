@@ -1,4 +1,4 @@
-/* The screenshot list, wherever a review kit's captures are shown: the Review page and the reader. */
+/* The screenshot list, wherever a review kit's captures are shown with their captions: the reader and a chat card. */
 .review-shots {
   list-style: none;
   margin: 0;
@@ -14,9 +14,18 @@
   overflow-wrap: anywhere;
   display: grid;
   gap: 4px;
+  align-content: start;
+}
+
+.review-shot-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  cursor: zoom-in;
 }
 
 .review-shots img {
+  display: block;
   width: 100%;
   border: 1px solid var(--bd);
   border-radius: 4px;

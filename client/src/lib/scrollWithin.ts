@@ -50,3 +50,12 @@ export function scrollScrollerToBottom(node: HTMLElement, behavior: ScrollBehavi
   const scroller = scrollableAncestor(node);
   scroller?.scrollTo?.({ top: scroller.scrollHeight, behavior });
 }
+
+/** Centre `node` in `row`, a sideways scroller, without moving anything outside it. */
+export function scrollIntoRow(row: HTMLElement, node: HTMLElement): void {
+  const nodeRect = node.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  const delta = nodeRect.left + nodeRect.width / 2 - (rowRect.left + rowRect.width / 2);
+  // `scrollTo?.` because jsdom implements no element scrolling.
+  row.scrollTo?.({ left: row.scrollLeft + delta });
+}

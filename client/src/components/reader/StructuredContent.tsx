@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 
 import { captureUrl } from "../../api/reviewApi";
 import { MarkdownContent } from "../chat/MarkdownContent";
-import { ReviewShot } from "../review/ReviewShot";
+import { ReviewShotList } from "../review/ReviewShotList";
 import {
   asCapturedShots,
   asDiffLines,
@@ -41,12 +41,13 @@ const TicketContext = createContext<string | undefined>(undefined);
 
 function ShotList({ shots, ticketId }: { shots: CapturedShot[]; ticketId: string }) {
   return (
-    <ul className="review-shots">
-      {shots.map((shot) => {
-        const src = captureUrl(ticketId, shot.captureId);
-        return <ReviewShot key={src} src={src} caption={shot.caption} scene={shot.scene} />;
-      })}
-    </ul>
+    <ReviewShotList
+      shots={shots.map((shot) => ({
+        src: captureUrl(ticketId, shot.captureId),
+        caption: shot.caption,
+        scene: shot.scene,
+      }))}
+    />
   );
 }
 

@@ -1,6 +1,6 @@
 import { chatCaptureUrl } from "../../../api/baxterChatApi";
 import { captureUrl } from "../../../api/reviewApi";
-import { ReviewShot } from "../../review/ReviewShot";
+import { ReviewShotList } from "../../review/ReviewShotList";
 import { PrimitiveCard } from "./PrimitiveCard";
 import type { ReviewShotsPart } from "./types";
 
@@ -40,12 +40,9 @@ export function ReviewShotsPrimitive({ part }: { part: ReviewShotsPart }) {
       }
     >
       {valid && source ? (
-        <ul className="review-shots">
-          {shots.map((shot) => {
-            const src = source(shot.capture_id);
-            return <ReviewShot key={src} src={src} caption={shot.caption ?? ""} scene="" />;
-          })}
-        </ul>
+        <ReviewShotList
+          shots={shots.map((shot) => ({ src: source(shot.capture_id), caption: shot.caption ?? "", scene: "" }))}
+        />
       ) : null}
     </PrimitiveCard>
   );
