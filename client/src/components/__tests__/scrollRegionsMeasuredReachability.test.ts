@@ -1101,6 +1101,9 @@ describe("bounded scrolling regions, measured on both axes", () => {
     // over the word "Loading…". AC8 required the three substitute states to
     // move into their own pane in its place, and that pane is a placeholder
     // branch by measurement — one line of text, no control, no collection.
+    // lg-code-knowledge-1335 added the null `share_percent` arm above it in
+    // the same file. Same site, same verdict, and the key form below is
+    // immune to the line shift — no row added and none removed.
     "components/UsageModal.tsx::<div modal-body usage-modal-body usage-modal-empty>",
     "components/chat/DockChatWelcome.tsx::<div dock-welcome>",
     "pages/BranchTriagePage.tsx::<div branch-triage-main branch-triage-empty>",

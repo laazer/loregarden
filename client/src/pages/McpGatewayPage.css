@@ -850,8 +850,16 @@
   color: var(--ac);
 }
 
+/* The server answered, and the answer was wrong: its own fault, so red. */
 .mcp-health--bad {
   color: var(--rdl);
+}
+
+/* Nothing was observed about the server, so this is not a verdict about it —
+   amber, beside the red rather than inside it, because the remedy is the
+   environment Loregarden runs in and not the server's registration. */
+.mcp-health--no-verdict {
+  color: var(--aml);
 }
 
 .mcp-health-when {
