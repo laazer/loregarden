@@ -21,6 +21,9 @@ UI_DESIGN_AGENT_ID = "ui-design-decision"
 #: Reviews a ticket in a browser, on the workspace's own instance; its passing
 #: run must leave a conforming record (`services.visual_qa_result`).
 VISUAL_QA_AGENT_ID = "visual_qa"
+#: Plays the built game before a person's playtest; its passing run must leave
+#: the video of the win (`services.playtest_film`).
+PLAYTESTER_AGENT_ID = "playtester"
 #: Proves a ticket's acceptance criteria met, one by one (`services.criterion_ledger`).
 VERIFIER_AGENT_ID = "verifier"
 #: Blobert TDD's gate: maps each acceptance criterion to its evidence, so in a
@@ -171,6 +174,12 @@ AGENTS: dict[str, dict] = {
         "name": "Blog Post Agent",
         "role_file": "agents/10_blog_post/blog_post_v1.md",
         "timeout": 600,
+    },
+    "playtester": {
+        "name": "Playtester",
+        "role_file": "agents/misc_agents/playtester_v1.md",
+        "timeout": 2700,
+        "claude_model": "sonnet",
     },
     "reference_surveyor": {
         "name": "Reference Surveyor",

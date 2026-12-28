@@ -26,6 +26,7 @@ today.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 #: Constructs that change what a command means, and cannot be reasoned about by
 #: pattern. Each one appears in the live approval history, so none is theoretical.
@@ -68,6 +69,8 @@ _SAFE_VERBS = (
     re.compile(r"^(ruff|mypy|oxlint|tsc)\b"),
     re.compile(r"^git (status|diff|log|show|branch)\b"),
     re.compile(r"^(ls|cat|head|tail|wc|grep|rg|find)\b"),
+    # How a run waits for a command it started in the background.
+    re.compile(r"^sleep \d{1,3}$"),
 )
 
 #: Commands a pipe may feed into. They read their input and write only stdout.
@@ -90,8 +93,16 @@ def _has_forbidden_construct(command: str) -> bool:
     return any(pattern.search(_HARMLESS_STDERR.sub("", command)) for pattern in _FORBIDDEN)
 
 
-def is_safe_command(command: str) -> bool:
+def _starts_with_command(head: str, approved: str) -> bool:
+    return head == approved or head.startswith(f"{approved} ")
+
+
+def is_safe_command(command: str, approved: Sequence[str] = ()) -> bool:
     """Whether this command may run unattended.
+
+    ``approved`` is what the workspace's profile adds (`approvals.commands`):
+    each entry is a command's opening words, and it stands in for a safe verb
+    only. Every other rule here still applies to the whole command.
 
     False for anything unrecognised. That asymmetry is the whole design: a new
     tool, a new flag or a shape nobody anticipated costs one approval click,
@@ -118,6 +129,7 @@ def is_safe_command(command: str) -> bool:
 
     segments = [segment.strip() for segment in body.split("|")]
     head = _TRAILING_STDERR.sub("", segments[0]).strip()
-    if not any(pattern.match(head) for pattern in _SAFE_VERBS):
+    known = any(pattern.match(head) for pattern in _SAFE_VERBS)
+    if not known and not any(_starts_with_command(head, entry) for entry in approved):
         return False
     return all(_SAFE_FILTERS.match(_TRAILING_STDERR.sub("", tail).strip()) for tail in segments[1:])

@@ -283,6 +283,11 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
         consumers=(DocConsumer(kind=ConsumerKind.ROLE_FILE, locator=_AGENT_REGISTRY),),
     ),
     SourceDoc(
+        path="agent_context/agents/misc_agents/playtester_v1.md",
+        mode=ResolutionMode.PLACEHOLDER,
+        consumers=(DocConsumer(kind=ConsumerKind.ROLE_FILE, locator=_AGENT_REGISTRY),),
+    ),
+    SourceDoc(
         path="agent_context/agents/misc_agents/ui_design_decision_v1.md",
         mode=ResolutionMode.PLACEHOLDER,
         consumers=(DocConsumer(kind=ConsumerKind.ROLE_FILE, locator=_AGENT_REGISTRY),),

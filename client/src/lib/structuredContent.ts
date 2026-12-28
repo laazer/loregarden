@@ -218,8 +218,8 @@ export interface CapturedShot {
   scene: string;
 }
 
-/** A stored capture's file name — the server's `review_kit._CAPTURE_ID`. */
-const CAPTURE_ID = /^[0-9a-f]{32}\.(png|jpg|gif|webp)$/;
+/** A stored capture's file name — the server's `review_kit._CAPTURE_ID` or `_VIDEO_ID`. */
+const CAPTURE_ID = /^[0-9a-f]{32}\.(png|jpg|gif|webp|mp4)$/;
 const SHOT_KEYS = new Set(["capture_id", "caption", "scene"]);
 
 /**

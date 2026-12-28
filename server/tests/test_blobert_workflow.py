@@ -20,8 +20,9 @@ def test_blobert_template_loaded(client: TestClient):
     blobert = templates["blobert-tdd"]
     assert blobert["name"] == "Blobert TDD"
     # 0124 inserted `ui-design` before `spec`: blobert gets the design stage too,
-    # with a brief written for a game rather than a page. 20261125 added `verify`.
-    assert blobert["stage_count"] == 13
+    # with a brief written for a game rather than a page. 20261125 added `verify`,
+    # 20261228 `playthrough`.
+    assert blobert["stage_count"] == 14
 
 
 def test_blobert_template_stage_metadata(client: TestClient, db_session: Session):
@@ -44,6 +45,7 @@ def test_blobert_template_stage_metadata(client: TestClient, db_session: Session
         "verify",
         "script_review",
         "ac_gate",
+        "playthrough",
         "playtest",
         "learning",
         "done",
@@ -74,7 +76,7 @@ def test_blobert_template_stage_metadata(client: TestClient, db_session: Session
     ]
 
     optional = {stage.key for stage in stages if stage.optional}
-    assert optional == {"domain_consultation", "playtest", "learning"}
+    assert optional == {"domain_consultation", "playthrough", "playtest", "learning"}
 
 
 def test_blobert_ticket_stage_views_for_stepper(client: TestClient, db_session: Session):

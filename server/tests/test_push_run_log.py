@@ -13,6 +13,9 @@ from pathlib import Path
 import pytest
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
+# The script travels with this module: a branch may change both, so the override a gate
+# hands through (naming the PRIMARY checkout) would drive main's copy against this
+# branch's assertions.
 _SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 _LOG_SCRIPT = _SCRIPTS / "push_run_log.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}

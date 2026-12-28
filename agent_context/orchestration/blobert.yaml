@@ -37,6 +37,11 @@ gates:
       strip_prefix: false
 subagents:
   spawn_via: cli
+# The bot playthrough's play command (`playthrough` stage, agent `playtester`), so a
+# run nobody auto-approved does not stop halfway to ask for it.
+approvals:
+  commands:
+    - PYTHONPATH=asset_generation/python/src bash ci/scripts/asset_python.sh -m blobert_game_bridge_mcp.film play
 callbacks:
   mode: api
 max_stages_per_run: 0

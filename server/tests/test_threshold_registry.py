@@ -26,7 +26,7 @@ from loregarden.services.thresholds.registry import (
 )
 from loregarden.services.thresholds.resolve import resolve_row
 from pydantic import ValidationError
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 #: The first-pass locator-bearing set, measured by the spec stage (assumption A5)
 #: against this worktree. A registry that shipped three rows satisfies every
@@ -55,6 +55,7 @@ MEASURED_FIRST_PASS_KEYS = (
     "MAX_REWORK_REROUTES",
     "MAX_SCREENSHOTS",
     "MAX_CAPTURE_BYTES",
+    "MAX_VIDEO_BYTES",
 )
 
 #: Strings that read as "there is nothing here" and must never stand in for a
@@ -357,7 +358,7 @@ def test_every_code_locator_resolves_against_the_live_tree():
     assert len(code_rows) >= len(MEASURED_FIRST_PASS_KEYS), len(code_rows)
     unresolved = []
     for spec in code_rows:
-        resolved = resolve_row(Path(REPO_ROOT), spec)
+        resolved = resolve_row(Path(OWN_CHECKOUT_ROOT), spec)
         if resolved.outcome is not ResolutionOutcome.RESOLVED or resolved.value is None:
             unresolved.append(f"{spec.key} ({spec.locator}): {resolved.outcome} {resolved.reason}")
     assert unresolved == [], unresolved
@@ -401,7 +402,7 @@ def _named_in_tree_path(spec: ThresholdSpec) -> str:
     """The first path in `where_the_constant_lives` that exists in this checkout."""
     for token in spec.where_the_constant_lives.replace(",", " ").split():
         candidate = token.strip("`'\"")
-        if "/" in candidate and (Path(REPO_ROOT) / candidate).is_file():
+        if "/" in candidate and (Path(OWN_CHECKOUT_ROOT) / candidate).is_file():
             return candidate
     return ""
 
@@ -457,7 +458,7 @@ def test_the_suites_per_test_ceiling_has_a_row_that_reports_the_live_value():
     assert row.locator == "toml:server/pyproject.toml:tool.pytest.ini_options.timeout"
     assert row.unit == "seconds"
 
-    resolved = resolve_row(Path(REPO_ROOT), row)
+    resolved = resolve_row(Path(OWN_CHECKOUT_ROOT), row)
     assert resolved.outcome is ResolutionOutcome.RESOLVED, resolved.reason
     assert resolved.value == _ini_timeout()
 
@@ -489,5 +490,7 @@ def test_the_ceilings_row_says_what_it_cannot_see():
 def _ini_timeout() -> int:
     import tomllib
 
-    raw = tomllib.loads((Path(REPO_ROOT) / "server" / "pyproject.toml").read_text(encoding="utf-8"))
+    raw = tomllib.loads(
+        (Path(OWN_CHECKOUT_ROOT) / "server" / "pyproject.toml").read_text(encoding="utf-8")
+    )
     return raw["tool"]["pytest"]["ini_options"]["timeout"]
