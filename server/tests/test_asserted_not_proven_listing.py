@@ -685,6 +685,12 @@ def test_publish_tree_puts_the_section_in_the_pr_body():
     assert "asserted_not_proven_section" in source
 
 
+# --------------------------------------------------------------------------- #
+# The workspace's own repo_path, which is RELATIVE on the one workspace that
+# matters most (R4, R5's closable rule, R7's bound)
+# --------------------------------------------------------------------------- #
+
+
 def test_a_relative_repo_path_resolves_against_loregardens_root_not_the_cwd(db_session, tmp_path):
     """The live `loregarden` row stores `repo_path = "."`; every other
     workspace is absolute, which is why the factories here never caught this.

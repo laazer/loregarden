@@ -24,6 +24,7 @@ from pathlib import Path
 
 from loregarden.models.domain import AgentRun, RetrievalStep, RunRetrieval
 from loregarden.services.code_map import MAP_FILENAME, lookup_entries, resolve_map_path
+from loregarden.services.retrieval_basis import index_envelope
 from loregarden.services.symbol_map import definitions_for, outline_for, suggest_names
 from loregarden.services.term_overlap import terms
 from loregarden.services.verified_locations.containment import inside
@@ -64,6 +65,16 @@ class Candidates(BaseModel):
     did_you_mean: list[str] = []
     #: How far to trust the index: `matches` is this exact commit.
     index_state: str
+    #: The commit the index was built from, or `unknown` when there is no
+    #: stamp to report. Produced with the two fields below by
+    #: `retrieval_basis.index_envelope`, never spelled here.
+    index_sha: str
+    #: How long ago the index was BUILT, not how old its commit is; null
+    #: exactly when the sha is unknown.
+    index_age_ms: int | None
+    #: A sentence, only once the index describes a commit this checkout has
+    #: moved past. Null — never absent — in every other state.
+    index_stale_warning: str | None = None
     files_behind: int = 0
     documents_remaining: int
 
@@ -154,7 +165,14 @@ def find_candidates(session: Session, checkout: RunCheckout, query: str) -> Cand
         candidates=found[:MAX_CANDIDATES],
         omitted=max(0, len(found) - MAX_CANDIDATES),
         did_you_mean=close,
-        index_state=read.status.freshness.value,
+        # The envelope supplies `index_state` and the three fields beside it.
+        # `files_behind` stays its own argument: it is this arm's alone, and
+        # the second surface carrying the envelope never asked for it.
+        **index_envelope(
+            indexed_sha=read.status.indexed_sha,
+            age_ms=read.status.age_ms,
+            freshness=read.status.freshness.value,
+        ),
         files_behind=read.status.files_behind,
         documents_remaining=_remaining(session, run.id),
     )
