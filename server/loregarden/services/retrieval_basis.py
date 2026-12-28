@@ -26,7 +26,12 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loregarden.models.domain.enums import MemoryStoreState, RetrievalEmptiness
+from loregarden.models.domain.enums import (
+    MemoryReadFailure,
+    MemoryStoreKind,
+    MemoryStoreState,
+    RetrievalEmptiness,
+)
 
 #: On every reply, empty or not. An empty hit list is a statement about the
 #: scope that was queried, never about the world.
@@ -151,6 +156,32 @@ def _join(areas: Sequence[str]) -> str:
     return f"{', '.join(areas[:-1])} or {areas[-1]}"
 
 
+def _check_legs_are_memory_store_states(legs: Mapping[str, MemoryStoreState]) -> None:
+    for kind, state in legs.items():
+        # By type, not by value: `MemoryStoreState` mixes in `str`, so a
+        # bare `"read"` compares equal to a member and would slip a second
+        # vocabulary through an equality check.
+        if not issubclass(type(state), MemoryStoreState):
+            raise TypeError(
+                f"leg {kind!r} must carry a MemoryStoreState, not {state!r}; "
+                "a parallel leg vocabulary is what this type exists to refuse"
+            )
+
+
+def _check_failures_keyed_by_memory_store_kind(
+    failures: Mapping[MemoryStoreKind, MemoryReadFailure],
+) -> None:
+    for store in failures:
+        # By type, as `_check_legs_are_memory_store_states` checks its values
+        # and for the same reason.
+        if not issubclass(type(store), MemoryStoreKind):
+            raise TypeError(
+                f"failures key {store!r} must be a MemoryStoreKind member, not a "
+                "bare string; `MemoryStoreKind` mixes in `str`, so an equality "
+                "check here would accept a second spelling of the store vocabulary"
+            )
+
+
 @dataclass(frozen=True)
 class RetrievalBasis:
     """Why a retrieval answer is the size it is.
@@ -193,6 +224,17 @@ class RetrievalBasis:
     #: Of `not_examined`, the files whose contents are not on this machine
     #: (iCloud evicted them), so no scan could read them however far it ran.
     not_downloaded: int = 0
+    #: Store -> WHY that leg could not be read, for the legs that raised. A
+    #: leg absent from here did not fail; a leg present here answered nothing,
+    #: and `legs` carries ERRORED for it beside this reason.
+    #:
+    #: Keyed by `MemoryStoreKind` the member rather than by its value, unlike
+    #: `legs`, because this map is read by producers in Python and only
+    #: flattened to values at `as_dict`. The key type is checked in
+    #: `__post_init__` for the same reason `legs`' value type is: these enums
+    #: mix in `str`, so a bare `"graph"` compares equal to the member and
+    #: would slip a second spelling of the store vocabulary through.
+    failures: Mapping[MemoryStoreKind, MemoryReadFailure] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -223,18 +265,28 @@ class RetrievalBasis:
                 "workspace's knowledge reached a store, and a rate here would be invented"
             )
         legs = dict(self.legs)
-        for kind, state in legs.items():
-            # By type, not by value: `MemoryStoreState` mixes in `str`, so a
-            # bare `"read"` compares equal to a member and would slip a second
-            # vocabulary through an equality check.
-            if not issubclass(type(state), MemoryStoreState):
-                raise TypeError(
-                    f"leg {kind!r} must carry a MemoryStoreState, not {state!r}; "
-                    "a parallel leg vocabulary is what this type exists to refuse"
-                )
+        _check_legs_are_memory_store_states(legs)
+        failures = dict(self.failures)
+        _check_failures_keyed_by_memory_store_kind(failures)
+        object.__setattr__(self, "failures", MappingProxyType(failures))
         object.__setattr__(self, "legs", MappingProxyType(legs))
         object.__setattr__(self, "dropped_terms", MappingProxyType(dict(self.dropped_terms)))
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
+
+    @property
+    def partial(self) -> bool:
+        """Whether some leg of this answer failed to be read.
+
+        DERIVED, and deliberately not a field. A `partial: bool = False`
+        constructor argument lets a producer report a complete answer over a
+        failures map with two entries in it — one field disagreeing with the
+        other, which is the whole class of defect this dataclass exists
+        against.
+
+        Over `failures` and nothing adjacent: a leg can be UNCONFIGURED, which
+        is not a failure to read. Nothing was there to fail.
+        """
+        return bool(self.failures)
 
     @property
     def notes(self) -> tuple[str, ...]:
@@ -243,7 +295,7 @@ class RetrievalBasis:
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready: the MCP envelope `json.dumps` this with no encoder."""
-        return {
+        emitted: dict[str, Any] = {
             "corpus_total": self.corpus_total,
             "scanned": self.scanned,
             "not_examined": self.not_examined,
@@ -270,6 +322,14 @@ class RetrievalBasis:
             },
             "notes": list(self.notes),
         }
+        if self.failures:
+            # PRESENCE is the signal (criterion 3): an always-present
+            # `"failures": {}` is a key every reply carries, which a reader
+            # branching on the key alone reads as "this one was degraded".
+            emitted["failures"] = {
+                store.value: reason.value for store, reason in self.failures.items()
+            }
+        return emitted
 
 
 def envelope_partial(
@@ -290,6 +350,14 @@ def envelope_partial(
     reduction that dropped nothing is not missing anything.
     """
     partial: dict[str, Any] = dict(extra or {})
+    if basis.failures:
+        # Here rather than in `memory_tools`, so prior_work's envelope grows
+        # the same shape the day its own producer starts recording a failure.
+        # The leg STATE already reaches `partial` through `extra`; this is the
+        # reason beside it, because 'errored' is not 'why'.
+        partial["failures"] = {
+            store.value: reason.value for store, reason in basis.failures.items()
+        }
     if basis.dropped_terms:
         partial["terms"] = dict(basis.dropped_terms)
     partial.update(partial_reductions(basis))

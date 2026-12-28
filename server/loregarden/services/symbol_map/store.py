@@ -39,6 +39,8 @@ from typing import Generic, TypeVar
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.symbol_map_enums import (
     ExtractorTier,
+    Freshness,
+    MapOutcome,
     ParseStatus,
     SourceLanguage,
     SymbolKind,
@@ -126,6 +128,12 @@ class SymbolLocation:
     qualified_name: str
     kind: SymbolKind
     path: str
+    #: **A line number is scoped to the partition's `head_sha` and to nothing
+    #: else.** It is valid only read against that commit, it is unstable under
+    #: a reformat and under a rename of the file it sits in, and it is NEVER
+    #: the identity of the symbol: the `fingerprint` beside it
+    #: (lg-code-knowledge-368) is. Anchor a claim on the fingerprint and use
+    #: the line to go and look.
     line: int
     parent: str
     extractor_tier: ExtractorTier
@@ -145,6 +153,33 @@ class MapRead(Generic[T]):
 
     rows: T
     status: MapStatus
+
+    @property
+    def outcome(self) -> MapOutcome:
+        """What this read ESTABLISHED, so a consumer cannot collapse the three
+        with `if rows:`.
+
+        DERIVED over `(rows, status.freshness)` and deliberately not a field: a
+        stored outcome can be written, and a written outcome can disagree with
+        the status it was supposed to be computed from — which is the defect
+        `MapRead` exists to prevent one layer up, where `map_status()` was a
+        convention the caller was trusted to call and this is a contract.
+
+        **Not `RetrievalEmptiness`**: that vocabulary describes a text search
+        over a corpus, and a symbol lookup tokenises nothing and has no corpus
+        to overlap with, so `NO_TERMS` and `NO_OVERLAP` could never occur here.
+
+        The row this exists for is MATCHES with no rows: the index described
+        this commit and the name is not in it, which IS an answer. Under a sha
+        mismatch or a build in progress, no rows establishes nothing — an
+        absent name under an index describing another commit has said nothing
+        about this one — so that lands COULD_NOT_ANSWER rather than ANSWERED.
+        """
+        if self.status.freshness is Freshness.MATCHES:
+            return MapOutcome.ANSWERED
+        if self.rows:
+            return MapOutcome.DEGRADED
+        return MapOutcome.COULD_NOT_ANSWER
 
 
 def require_a_new_enough_interpreter() -> None:
@@ -315,7 +350,28 @@ def apply_extractions(
             partition_id=partition.id,
             path=path,
             content_id=keys[id(extraction)],
-            indexed_sha=sha,
+            # A FAILED extraction is not watermarked (lg-code-knowledge-1146,
+            # criterion 6). `indexed_sha=sha` is the claim "this path is
+            # indexed as of this commit", and a read that did not happen has
+            # indexed nothing: `extraction_for`'s own docstring names the
+            # transient cases it folds into PARSE_FAILED — a file deleted but
+            # not yet committed as deleted, a symlink whose target is gone —
+            # and stamping those cached a transient failure as the answer for
+            # this commit, forever, because the incremental refresh only ever
+            # re-read git's changed set. `""` is what `refresh._retryable`
+            # selects on, and no reader outside this package consults either
+            # column.
+            #
+            # An UNSUPPORTED_LANGUAGE row IS stamped. That is a DECLINE, not a
+            # failure — the file is never read at all — and a decline that
+            # re-queued on every refresh would be a per-refresh cost nobody
+            # asked for.
+            #
+            # Only the sha is withheld. `index_built_at` is NOT NULL with no
+            # absent value, and a timestamp beside an empty sha names no
+            # commit, so inventing an epoch here would be a fabricated claim
+            # where "" is already an honest one.
+            indexed_sha="" if extraction.parse_status is ParseStatus.PARSE_FAILED else sha,
             index_built_at=stamped_at,
         )
         for path, extraction in extractions
@@ -324,6 +380,29 @@ def apply_extractions(
     session.flush()
     contents.drop_unreferenced(session, released)
     session.commit()
+
+
+def parse_failed_paths(session: Session, partition_id: str) -> set[str]:
+    """The paths of one partition whose last extraction FAILED to parse.
+
+    The retry set (lg-code-knowledge-1146, criterion 6), and the reason it is
+    keyed on `parse_status` rather than on the watermark being behind: the rows
+    already in this state were written BEFORE the withheld stamp above, so they
+    carry `indexed_sha == head_sha` and are not behind at all. A predicate on
+    the sha would never select them and the state would need a migration to
+    clear; this one repairs them on the next refresh with no migration.
+
+    PARSE_FAILED only. UNSUPPORTED_LANGUAGE is a decline and must not re-queue.
+    """
+    rows = session.exec(
+        select(SymbolMapFile.path)
+        .join(SymbolMapContent, col(SymbolMapContent.id) == SymbolMapFile.content_id)
+        .where(
+            SymbolMapFile.partition_id == partition_id,
+            SymbolMapContent.parse_status == ParseStatus.PARSE_FAILED,
+        )
+    ).all()
+    return set(rows)
 
 
 def locations_where(

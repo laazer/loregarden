@@ -16,11 +16,12 @@ what keeps "silently absent" from being recorded as "read, and empty".
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from loregarden.models.domain.enums import (
+    MemoryReadFailure,
     MemoryStoreKind,
     MemoryStoreState,
     RetrievalEmptiness,
@@ -172,6 +173,7 @@ def search_basis(
     obsidian_hits: list[dict[str, Any]],
     reductions: dict[str, Reduction] | None = None,
     not_downloaded: int = 0,
+    failures: Mapping[MemoryStoreKind, MemoryReadFailure] | None = None,
 ) -> RetrievalBasis:
     """Why a memory search answered with the hits it did.
 
@@ -210,7 +212,9 @@ def search_basis(
         scanned=scanned,
         not_examined=corpus_total - scanned,
         legs={kind.value: state for kind, state in readiness.items()},
-        emptiness=search_emptiness(readiness, selection.kept, graph_hits, obsidian_hits),
+        emptiness=search_emptiness(
+            readiness, selection.kept, graph_hits, obsidian_hits, failures=failures
+        ),
         dropped_terms=dict(selection.dropped),
         ceiling_applied=selection.ceiling_applied,
         untouched_sentence=untouched(
@@ -219,6 +223,7 @@ def search_basis(
         ),
         reductions=dict(reductions or {}),
         not_downloaded=not_downloaded,
+        failures=dict(failures or {}),
     )
 
 
@@ -227,12 +232,25 @@ def search_emptiness(
     kept_terms: set[str],
     graph_hits: list[dict[str, Any]],
     obsidian_hits: list[dict[str, Any]],
+    *,
+    failures: Mapping[MemoryStoreKind, MemoryReadFailure] | None = None,
 ) -> RetrievalEmptiness:
-    """Which of the emptinesses this answer is, so no caller has to guess."""
+    """Which of the emptinesses this answer is, so no caller has to guess.
+
+    `failures` sits between NO_TERMS and NO_OVERLAP on purpose. An empty
+    answer from a search where one leg RAISED has not established that nothing
+    overlaps — nobody looked in that leg — so NO_OVERLAP there would be the
+    "we looked and found nothing" claim made over a leg that never looked. It
+    sits BELOW the NO_TERMS check because a query that tokenised to nothing
+    was not searched for in any leg, failed or not, and that is the more
+    specific fact about the answer.
+    """
     if graph_hits or obsidian_hits:
         return RetrievalEmptiness.MATCHED
     if not kept_terms:
         return RetrievalEmptiness.NO_TERMS
+    if failures:
+        return RetrievalEmptiness.STORE_UNAVAILABLE
     if all(state is not MemoryStoreState.READ for state in readiness.values()):
         return RetrievalEmptiness.STORE_UNAVAILABLE
     return RetrievalEmptiness.NO_OVERLAP

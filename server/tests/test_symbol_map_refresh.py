@@ -1023,6 +1023,7 @@ def test_the_report_is_frozen():
         checkout_root="/tmp",
         cold=False,
         seeded=False,
+        parse_failures=0,
     )
 
     with pytest.raises((AttributeError, TypeError, ValueError)):
