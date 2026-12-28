@@ -54,9 +54,9 @@ from loregarden.services.capacity.capacity_progress import (
     describe_progress,
 )
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 JUDGE = SCRIPTS / "judge_test_run.py"
 GUARD_SEAM = SCRIPTS / "test-count-guard.sh"
 SERVER_TESTS = SCRIPTS / "server-tests.sh"
@@ -587,14 +587,20 @@ def test_a_runner_code_the_shell_cannot_represent_never_becomes_a_pass(
     assert PASSED not in _output(result)
 
 
-def test_a_runner_that_itself_exited_69_is_still_ran_and_failed(tmp_path) -> None:
-    """The two codes collide here — 69 is the runner's own and the judge's
-    `could_not_run` — so T-1's words are the only thing that separates them."""
+def test_a_runner_that_exits_69_with_a_real_count_is_could_not_run_not_failed(tmp_path) -> None:
+    """69 is not an ordinary runner code this suite happens to produce: it is the
+    one sentinel `unavailable_register._escalate` writes onto `session.exitstatus`,
+    and only when that session's own exitstatus is still 0 — a real test failure
+    is never overwritten (lg-code-knowledge-2714). So a runner that reports 69
+    alongside a real count is never a red suite in disguise; it is always "ran
+    clean, but an optional host tool this run demanded was absent," which is
+    exactly what `could_not_run` exists to say. The judge trusts the sentinel
+    rather than re-deriving a verdict the runner's own escalation already made."""
     result = _run_judge(tmp_path, exit_code=GATE_EX_UNAVAILABLE, count=412)
 
     assert result.returncode == GATE_EX_UNAVAILABLE, _output(result)
-    assert FAILED in _output(result)
-    assert UNAVAILABLE not in _output(result), "a red suite was reported as a collapsed one"
+    assert UNAVAILABLE in _output(result)
+    assert FAILED not in _output(result), "a could-not-run sentinel was reported as a red suite"
 
 
 def test_a_runner_that_itself_exited_1_is_not_reported_as_verified_nothing(tmp_path) -> None:
@@ -878,7 +884,7 @@ def test_no_module_outside_the_two_runner_plugins_writes_the_count_file() -> Non
     exactly how one recorded number becomes two that disagree."""
     named: dict[str, Path] = {}
     for root in _SEARCHED:
-        for path in sorted((REPO_ROOT / root).rglob("*")):
+        for path in sorted((OWN_CHECKOUT_ROOT / root).rglob("*")):
             if not path.is_file() or _SKIP_PARTS & set(path.parts):
                 continue
             if path.suffix in {".png", ".jpg", ".ico", ".woff", ".woff2", ".lock"}:
@@ -896,7 +902,9 @@ def test_no_module_outside_the_two_runner_plugins_writes_the_count_file() -> Non
         # A reader may name the count path; it may never be the thing a write
         # redirects into. `> "$COUNT_ENV"` is how a shell helper would "also
         # record the count", and that is the second writer this forbids.
-        assert '> "$' + COUNT_ENV not in text, f"{path.relative_to(REPO_ROOT)} writes {COUNT_ENV}"
+        assert '> "$' + COUNT_ENV not in text, (
+            f"{path.relative_to(OWN_CHECKOUT_ROOT)} writes {COUNT_ENV}"
+        )
 
 
 def test_each_recorder_claims_the_count_file_rather_than_replacing_it() -> None:

@@ -6,6 +6,7 @@
     suite_timing.py baseline --repo R --run-id ID --current DIR --work DIR --out FILE
     suite_timing.py check    --repo R --current DIR --work DIR [--summary FILE]
     suite_timing.py ceiling  --profiles DIR [--minutes N] [--repo R --work DIR]
+    suite_timing.py skips    --profiles DIR
 
 Run under server/'s environment: the measuring, the median and the comparison are
 `lore_eden.testing.profile_delta`, next to the `pytest_profile` plugin that writes
@@ -33,6 +34,15 @@ fixed benchmark run on the same runner allows (runner_calibration.py), so a
 change that slows every file alike is not read as a slow runner.
 It also names the server tests whose median on main nears the per-test
 ceiling (near_ceiling.py), as warnings, before one fails a pull request.
+
+`skips` is the only place either suite's skip count is reported: the server
+total, the could-not-run subset (`unavailable_register`'s sidecar) and the
+remainder, plus the client's pending count, each naming how many files it was
+counted from. `server/tests/test_no_toolchain_skips.py` checks only skips
+naming this checkout's REQUIRED toolchain and is not that number. A partial
+read is never a total: a missing, unreadable or short-count shard exits
+non-zero and prints no figure, because a sum over three of four shards looks
+exactly like a smaller sum.
 
 `ceiling` is a hard limit rather than a trend: each server shard's pytest wall
 time, and all shards summed (about what one runner would take), must stay within
@@ -68,6 +78,12 @@ ARTIFACT_PAGES = 5
 SERVER_PROFILE = "server.json"
 JEST_RESULTS = "client-jest.json"
 SERVER_WALL = "server-wall.json"
+#: What could not run in a shard, written by `tests/unavailable_register.py`
+#: whether or not anything did. Absent is UNKNOWN, present-and-empty is zero.
+SIDECAR_FILE = "could-not-run.json"
+#: The one word for a subset no shard recorded. Not 0: "none happened" and
+#: "nobody measured" are the two answers this report exists to keep apart.
+UNKNOWN = "UNKNOWN"
 #: The hard ceiling on the server suite's wall time, per shard and summed.
 CEILING_MINUTES = 30
 #: Every suite CI records; main's history is read until each has a full baseline.
@@ -82,6 +98,39 @@ RUNNER_SPEED = (0.75, 1.5)
 #: The server suite's tests, whose ceiling and exemptions `near_ceiling` reads.
 SERVER_TESTS = Path(__file__).resolve().parents[2] / "server" / "tests"
 
+#: An unreadable server partition is a hard error: a sum over part of it reads
+#: exactly like a smaller sum, which is the defect this report exists to close.
+PARTIAL_READ_MESSAGE = (
+    "::error title=Suite skips::the server skip count was not printed: {n} of "
+    "{total} shard(s) read. Re-run the suite and read the detail below."
+)
+#: A shard whose profile arrived without its could-not-run sidecar: the subset
+#: cannot be split out, and defaulting it to 0 would say nothing could not run.
+UNKNOWN_SUBSET_WARNING = (
+    "::warning title=Suite skips::{n} shard(s) recorded no sidecar, so the "
+    "optional-tool subset is UNKNOWN; re-run them to count it."
+)
+#: Nothing to read is not a clean suite: a reused tree, or an upload that never
+#: happened, must be said rather than counted as zero.
+NO_SHARDS_MESSAGE = (
+    "::error title=Suite skips::no server profile shard was downloaded; re-run "
+    "the server suite before reading a skip count.\nLooked under {path}."
+)
+#: The report itself. The denominators go on the second line rather than the
+#: first: D7's own shape runs past the 140-character row with UNKNOWN in both
+#: slots, and AC5 says the budget wins over a decision's example.
+SKIPS_TOTAL_SUMMARY = (
+    "tests skipped: {total} server ({told} optional host tool, {other} other), "
+    "{client}; see what each number was counted from below.\n"
+    "Counted from {profiles} server profile(s) and {jest} jest result file(s)."
+)
+#: D8: 0 jest skips is the true figure today, so an unmeasured client suite must
+#: not print the same thing a measured zero does.
+UNMEASURED_CLIENT_WARNING = (
+    "::warning title=Suite skips::client not measured: no {file} was downloaded; "
+    "re-run the client suite to count its skips."
+)
+
 Reader = Callable[[str], Any]
 Fetcher = Callable[[str, int], bytes]
 
@@ -92,6 +141,23 @@ def _sibling(name: str) -> Any:
     spec.loader.exec_module(module)
     return module
 
+
+def _check_outcome() -> Any:
+    """The one could-not-run vocabulary, loaded by path from `.lefthook/scripts`."""
+    source = Path(__file__).resolve().parents[1] / "scripts" / "check_outcome.py"
+    source = (
+        source
+        if source.is_file()
+        else Path(__file__).resolve().parents[2] / ".lefthook" / "scripts" / "check_outcome.py"
+    )
+    spec = importlib.util.spec_from_file_location("check_outcome", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CHECK_OUTCOME = _check_outcome()
+COULD_NOT_RUN = CHECK_OUTCOME.CheckOutcome.COULD_NOT_RUN.value
 
 tested_tree = _sibling("tested_tree")
 calibration = _sibling("runner_calibration")
@@ -251,7 +317,12 @@ def main_runs(
 def _baseline(args: argparse.Namespace) -> int:
     try:
         runs = [args.current] + main_runs(
-            args.repo, read_api, fetch_zip, args.work, args.run_id, profile_delta.DEFAULT_RUNS
+            args.repo,
+            read_api,
+            fetch_zip,
+            args.work,
+            args.run_id,
+            profile_delta.DEFAULT_RUNS,
         )
     except (CannotTell, profile_delta.ProfileError, KeyError, TypeError) as exc:
         print(f"::error title=Suite time baseline::could not read main's profiles: {exc}")
@@ -468,7 +539,12 @@ def _server_baseline(repo: str, work: Path | None) -> tuple[dict | None, str]:
             return None, "main has stored no baseline yet"
         extract(fetch_zip(repo, stored[0]["id"]), work / "baseline")
         base = json.loads((work / "baseline" / BASELINE_FILE).read_text(encoding="utf-8"))
-    except (CannotTell, profile_delta.ProfileError, OSError, json.JSONDecodeError) as exc:
+    except (
+        CannotTell,
+        profile_delta.ProfileError,
+        OSError,
+        json.JSONDecodeError,
+    ) as exc:
         return None, f"could not read main's baseline: {exc}"
     try:
         server = base["suites"]["server"]
@@ -524,6 +600,145 @@ def _ceiling(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- how many tests either suite skipped ----------------------------------------
+
+
+def _shard_skips(directory: Path) -> tuple[int | None, str]:
+    """`(skipped tests, problem)` for one shard — exactly one is meaningful.
+
+    A short count is a problem, not a smaller number: a profile holding fewer
+    tests than its own collection recorded measured part of the shard, and
+    summing it reads exactly like a shard that skipped less.
+    """
+    path = directory / SERVER_PROFILE
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+        tests = profile["tests"]
+        collected = (profile.get("scope") or {}).get("collected")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        return None, f"{directory.name}: {SERVER_PROFILE} could not be read ({exc})"
+    if type(collected) is int and len(tests) < collected:
+        return None, (
+            f"{directory.name}: {SERVER_PROFILE} holds {len(tests)} test(s) of "
+            f"{collected} collected, so it measured only part of the shard"
+        )
+    return sum(1 for test in tests if test.get("outcome") == "skipped"), ""
+
+
+def _shard_could_not_run(directory: Path) -> tuple[int | None, int | None, str]:
+    """`(could-not-run count, the run's shard count, problem)` from a shard's sidecars.
+
+    A count of None means no sidecar arrived, which is UNKNOWN and never zero.
+    Under xdist each worker writes its own, so every one in the directory counts.
+    """
+    stem, suffix = SIDECAR_FILE.rsplit(".", 1)
+    found = sorted(directory.glob(f"{stem}*.{suffix}"))
+    if not found:
+        return None, None, ""
+    total = 0
+    shards = None
+    for path in found:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            records = payload["records"]
+        except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            return (
+                None,
+                None,
+                f"{directory.name}: {path.name} could not be read ({exc})",
+            )
+        total += sum(1 for record in records if record.get("outcome") == COULD_NOT_RUN)
+        if type(payload.get("of")) is int and payload["of"] > 0:
+            shards = payload["of"]
+    return total, shards, ""
+
+
+def _client_skips(profiles: Path) -> tuple[int, int] | None:
+    """`(pending, todo)` from jest's own run, or None when the client was not measured."""
+    try:
+        results = json.loads((profiles / "profile-client" / JEST_RESULTS).read_text("utf-8"))
+        return int(results["numPendingTests"]), int(results.get("numTodoTests", 0))
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _server_skips(
+    directories: list[Path],
+) -> tuple[int, int, list[str], int, list[str]]:
+    """`(skipped, could-not-run, shards with no sidecar, shards read, problems)`."""
+    skipped = subset = read = 0
+    unknown: list[str] = []
+    problems: list[str] = []
+    expected: int | None = None
+    for directory in directories:
+        count, problem = _shard_skips(directory)
+        if problem:
+            problems.append(problem)
+        else:
+            skipped += count
+            read += 1
+        recorded, shards, sidecar_problem = _shard_could_not_run(directory)
+        expected = shards or expected
+        if sidecar_problem:
+            problems.append(sidecar_problem)
+        elif recorded is None:
+            unknown.append(directory.name)
+        else:
+            subset += recorded
+    if expected is None:
+        problems.append(
+            "no shard recorded a could-not-run sidecar, so the number of shards this "
+            "run had cannot be read and the partition cannot be shown to be whole"
+        )
+    elif len(directories) != expected:
+        problems.append(
+            f"{len(directories)} shard(s) were downloaded, of the {expected} this run had"
+        )
+    return skipped, subset, unknown, read, problems
+
+
+def _skips(args: argparse.Namespace) -> int:
+    """Report what either suite skipped, or say why no figure can be printed."""
+    directories = sorted(args.profiles.glob("profile-server-*"))
+    if not directories:
+        print(NO_SHARDS_MESSAGE.format(path=args.profiles))
+        return 1
+    skipped, subset, unknown, read, problems = _server_skips(directories)
+    if unknown:
+        print(
+            UNKNOWN_SUBSET_WARNING.format(n=len(unknown))
+            + f"\nWithout a sidecar: {', '.join(unknown)}."
+        )
+    client = _client_skips(args.profiles)
+    if client is None:
+        print(
+            UNMEASURED_CLIENT_WARNING.format(file=JEST_RESULTS)
+            + f"\nLooked in {args.profiles / 'profile-client' / JEST_RESULTS}."
+        )
+    if problems:
+        # No total over a partition read in part: a sum of three of four shards
+        # looks exactly like a smaller sum, which is the whole defect here.
+        print(
+            PARTIAL_READ_MESSAGE.format(n=read, total=len(directories))
+            + "".join(f"\n  {problem}" for problem in problems)
+        )
+        return 1
+    told = UNKNOWN if unknown else str(subset)
+    other = UNKNOWN if unknown else str(skipped - subset)
+    counted = "client not measured" if client is None else f"{client[0]} client ({client[1]} todo)"
+    print(
+        SKIPS_TOTAL_SUMMARY.format(
+            total=skipped,
+            told=told,
+            other=other,
+            client=counted,
+            profiles=len(directories),
+            jest=0 if client is None else 1,
+        )
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -559,6 +774,10 @@ def main(argv: list[str] | None = None) -> int:
     ceiling.add_argument("--repo", default="")
     ceiling.add_argument("--work", type=Path)
     ceiling.set_defaults(handler=_ceiling)
+
+    skips = commands.add_parser("skips")
+    skips.add_argument("--profiles", type=Path, required=True)
+    skips.set_defaults(handler=_skips)
 
     args = parser.parse_args(argv)
     try:
