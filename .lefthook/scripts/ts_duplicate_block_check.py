@@ -66,6 +66,7 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from checkout_walk import walk_checkout  # noqa: E402 - sys.path is set up just above
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
     GateInvocation,
     UnexaminableError,
@@ -215,13 +216,12 @@ def _manifests(repo):
 
     `node_modules` is full of manifests that depend on everything; reading them
     turns the report-only arm into the failing arm in every installed repository.
+    A worktree nested in the checkout is skipped for the same reason: its manifest
+    is another branch's.
     """
-    found = []
-    for path in sorted(repo.rglob("package.json")):
-        relative = path.relative_to(repo)
-        if _SKIPPED_DIRS.isdisjoint(relative.parts):
-            found.append(path)
-    return found
+    return sorted(
+        path for path in walk_checkout(repo, pruned=_SKIPPED_DIRS) if path.name == "package.json"
+    )
 
 
 def kit_dependency(repo):
@@ -254,7 +254,7 @@ def kit_dependency(repo):
             # top level or dependency section is not an object lands here too — it
             # is a file this gate could not read, not a file that declares nothing.
             # The read goes through `read_source_text` like every other read here:
-            # `_manifests` rglobs the WORKING TREE, so a FIFO `package.json` would
+            # `_manifests` walks the WORKING TREE, so a FIFO `package.json` would
             # block it forever with no verdict printed, and one symlinked outside
             # `--repo` would decide the severity arm from a file the repository
             # does not contain.
