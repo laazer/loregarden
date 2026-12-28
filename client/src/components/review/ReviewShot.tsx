@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { sceneName } from "../../lib/reviewScene";
 import { Button } from "../ui/Button";
+import type { Shot } from "./ShotGallery";
 import "./ReviewShot.css";
 
 /**
@@ -9,7 +10,8 @@ import "./ReviewShot.css";
  * than in it, so it can be gone while the record remains; that is said in the
  * image's place, since a broken image reads as a page that did not load.
  */
-export function ReviewShot({ src, caption, scene }: { src: string; caption: string; scene: string }) {
+export function ReviewShot({ shot, open, onOpen }: { shot: Shot; open: boolean; onOpen: () => void }) {
+  const { src, caption, scene } = shot;
   const [missing, setMissing] = useState(false);
   return (
     <li>
@@ -21,11 +23,13 @@ export function ReviewShot({ src, caption, scene }: { src: string; caption: stri
           </Button>
         </div>
       ) : (
-        <a
-          href={src}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`Open full size: ${caption || "screenshot"}`}
+        <Button
+          variant="plain"
+          className="review-shot-open"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={`View larger: ${caption || "screenshot"}`}
+          onClick={onOpen}
         >
           <img
             src={src}
@@ -33,7 +37,7 @@ export function ReviewShot({ src, caption, scene }: { src: string; caption: stri
             loading="lazy"
             onError={() => setMissing(true)}
           />
-        </a>
+        </Button>
       )}
       {scene ? (
         <span className="review-muted" title={scene}>

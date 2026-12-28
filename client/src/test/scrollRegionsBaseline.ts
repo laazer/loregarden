@@ -659,6 +659,10 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/RepoPathExplorer.tsx:94 (gated on runtime state)",
   },
   {
+    selector: ".shot-gallery-caption",
+    reason: "tabbable",
+  },
+  {
     selector: ".scroll-list",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/dashboard/DashboardWorkspacesPane.tsx:82",

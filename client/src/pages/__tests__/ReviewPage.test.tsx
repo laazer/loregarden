@@ -374,25 +374,26 @@ describe("ReviewPage", () => {
     });
   });
 
-  it("names the scene a screenshot shows", async () => {
+  it("names the scene a screenshot shows, in the gallery", async () => {
     renderAt();
 
-    const shot = (await screen.findByRole("img", { name: "Marker pulse" })).closest("li");
-    expect(shot).toHaveTextContent("Scene: level_1");
+    await userEvent.click(await screen.findByRole("button", { name: "View larger: Marker pulse" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Scene: level_1");
   });
 
   it("says a screenshot's file did not load, and lets the reviewer try it again", async () => {
     renderAt();
 
     fireEvent.error(await screen.findByRole("img", { name: "Marker pulse" }));
+    await userEvent.click(screen.getByRole("button", { name: "Did not load: Marker pulse" }));
 
-    expect(screen.queryByRole("img", { name: "Marker pulse" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Open full size: Marker pulse" })).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(/did not load/);
-    expect(screen.getByText("Marker pulse")).toBeInTheDocument();
+    const gallery = within(screen.getByRole("dialog"));
+    fireEvent.error(gallery.getByRole("img", { name: "Marker pulse" }));
+    expect(gallery.getByRole("status")).toHaveTextContent(/did not load/);
+    expect(gallery.getByRole("group", { name: "Caption" })).toHaveTextContent("Marker pulse");
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(screen.getByRole("img", { name: "Marker pulse" })).toBeInTheDocument();
+    await userEvent.click(gallery.getByRole("button", { name: "Try again" }));
+    expect(gallery.getByRole("img", { name: "Marker pulse" })).toBeInTheDocument();
   });
 
   it("shows what the agent captured: screenshot, link and an endpoint check", async () => {
