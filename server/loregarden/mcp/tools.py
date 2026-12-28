@@ -511,7 +511,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "states a fact is refused) or `nothing_to_judge` (what proved it "
                     "instead), `scene` (the scene file to run), "
                     "`screenshots` [{path, caption, scene}] "
-                    "(PNG/JPEG/GIF/WebP files on this machine, copied in at attach "
+                    "(PNG/JPEG/GIF/WebP or MP4 files on this machine, copied in at attach "
                     "time), `links` [{path or url, label}] to open, `requests` "
                     "[{name, method, path, body, expect_status}] the reviewer can send "
                     "from the review page against a local instance, and "

@@ -1,0 +1,33 @@
+/* A video drawn small fills the frame its picture would, with a mark that says it plays. */
+.shot-thumb-video {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.shot-thumb-video video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--bg0);
+}
+
+.shot-thumb-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(40px, 45%);
+  aspect-ratio: 1;
+}
+
+.shot-thumb-play circle {
+  fill: var(--bg0);
+  opacity: 0.8;
+}
+
+.shot-thumb-play path {
+  fill: var(--tx);
+}

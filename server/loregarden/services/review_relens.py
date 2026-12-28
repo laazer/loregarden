@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from loregarden.agents.registry import PLAYTESTER_AGENT_ID
 from loregarden.models.domain import (
     AgentRun,
     ParallelAgentSpec,
@@ -83,6 +84,20 @@ def _read_paths(run: AgentRun) -> set[str] | None:
     return set(json.loads(run.read_paths_json or "[]"))
 
 
+def _decide_by_what_it_ran(
+    spec: ParallelAgentSpec, previous: AgentRun, changed: set[str]
+) -> LensDecision:
+    """A lane that ran the build rests on all of what the build loads, not on what it read.
+
+    The playtester opens a few files and plays all of them, so its reads miss
+    almost any change to the game, and its video would stay on the sign-off
+    showing the build before the rework.
+    """
+    if skip_reason(spec, changed):
+        return LensDecision(spec, False, "passed, and the rework touched nothing it ran", previous)
+    return LensDecision(spec, True, "the rework changed files the build it ran loads")
+
+
 def _decide_one(
     session: Session,
     ticket: Ticket,
@@ -126,6 +141,9 @@ def _decide_one(
     changed = paths_changed_since(session, ticket, previous)
     if changed is None:
         return LensDecision(spec, True, "the rework diff since it passed is not fully recorded")
+
+    if spec.agent_id == PLAYTESTER_AGENT_ID:
+        return _decide_by_what_it_ran(spec, previous, changed)
 
     overlap = sorted(read & changed)
     if overlap:

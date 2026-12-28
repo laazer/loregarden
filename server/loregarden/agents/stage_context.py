@@ -190,7 +190,7 @@ def _review_kit_lines() -> list[str]:
         "scenes. It becomes the reviewer's launch button. Leave it out when the steps start from "
         "the build's own start screen.",
         "- **screenshots**: PNG/JPEG/GIF files you captured of the changed screen or scene "
-        "(10 MB each, 12 at most), at the window size the reviewer's launch opens, never scaled. "
+        "(10 MB each, 12 at most; an MP4 may be 50 MB and plays in place), at the window size the reviewer's launch opens, never scaled. "
         "Show the change happening; a picture of the start view says nothing about it. They are "
         "copied in when you attach, so a temp path is fine. Set `scene` on one taken elsewhere.",
         "- **links**: pages where the change can be seen, as a `path` on the app (`/work-items`). "

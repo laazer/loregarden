@@ -1,8 +1,10 @@
 import { useState } from "react";
 
 import { sceneName } from "../../lib/reviewScene";
+import { isVideo } from "../../lib/shotMedia";
 import { Button } from "../ui/Button";
 import type { Shot } from "./ShotGallery";
+import { ShotThumb } from "./ShotThumb";
 import "./ReviewShot.css";
 
 /**
@@ -13,11 +15,13 @@ import "./ReviewShot.css";
 export function ReviewShot({ shot, open, onOpen }: { shot: Shot; open: boolean; onOpen: () => void }) {
   const { src, caption, scene } = shot;
   const [missing, setMissing] = useState(false);
+  const video = isVideo(src);
+  const noun = video ? "video" : "screenshot";
   return (
     <li>
       {missing ? (
         <div className="review-shot-missing" role="status">
-          <p>The screenshot&rsquo;s file did not load. If it stays missing, ask the agent to capture it again.</p>
+          <p>The {noun}&rsquo;s file did not load. If it stays missing, ask the agent to capture it again.</p>
           <Button variant="plain" className="tab-btn" onClick={() => setMissing(false)}>
             Try again
           </Button>
@@ -28,13 +32,12 @@ export function ReviewShot({ shot, open, onOpen }: { shot: Shot; open: boolean; 
           className="review-shot-open"
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={`View larger: ${caption || "screenshot"}`}
+          aria-label={`${video ? "Play" : "View larger"}: ${caption || noun}`}
           onClick={onOpen}
         >
-          <img
+          <ShotThumb
             src={src}
-            alt={caption || "Screenshot the agent captured"}
-            loading="lazy"
+            alt={caption || `The ${noun} the agent captured`}
             onError={() => setMissing(true)}
           />
         </Button>
