@@ -119,16 +119,23 @@ def make_service_fixture(vault, graph_base):
     """A service over the real vault and the real graph, breakable per leg.
 
     Each call builds a fresh service over the SAME two paths, so the healthy
-    reply and the degraded reply are comparable hit-for-hit."""
+    reply and the degraded reply are comparable hit-for-hit — which is why the
+    graph is seeded AT MOST ONCE. `upsert_node` with no id mints a new node,
+    so re-seeding on a second call would hand the degraded reply a different
+    row id from the baseline and fail a hit-for-hit comparison on the fixture
+    rather than on the behaviour."""
+    seeded = False
 
     def make(*, break_graph: bool = False, break_vault: bool = False) -> AgentMemoryService:
+        nonlocal seeded
         service = AgentMemoryService(
             obsidian=ObsidianMemoryStore(vault), graph_sqlite_base=graph_base
         )
         if break_graph:
             _break_graph(graph_base)
-        else:
+        elif not seeded:
             _seed_graph(service)
+            seeded = True
         if break_vault:
             _break_vault(vault)
         return service

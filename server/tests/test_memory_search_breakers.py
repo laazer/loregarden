@@ -22,6 +22,7 @@ import sqlite3
 
 import pytest
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
+from loregarden.services.memory_errors import MemoryStoreReadError
 from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.memory_store import MemoryGraphStore
 
@@ -56,8 +57,11 @@ def test_a_graph_file_that_is_not_a_database_never_reads_as_read_and_empty(servi
 
     try:
         answer = service.search("retrieval", workspace_slugs=["ws"])
-    except sqlite3.DatabaseError:
-        return  # raised: it reaches the agent as an error, not as emptiness
+    except (sqlite3.DatabaseError, MemoryStoreReadError):
+        # Raised: it reaches the agent as an error, not as emptiness. Since
+        # lg-code-knowledge-1146 the raise is the LABELLED one — this service
+        # has no vault, so the graph is the only leg and every leg failed.
+        return
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ
 
 
@@ -68,7 +72,7 @@ def test_a_graph_directory_where_the_file_should_be_is_not_read(service, graph_b
     (graph_base.parent / "ws" / graph_base.name).mkdir(parents=True)
     try:
         answer = service.search("retrieval", workspace_slugs=["ws"])
-    except (sqlite3.DatabaseError, OSError):
+    except (sqlite3.DatabaseError, OSError, MemoryStoreReadError):
         return  # raised: an error, not an empty answer
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ
 
@@ -231,8 +235,10 @@ def test_a_corrupt_graph_for_one_workspace_in_the_scope_is_not_hidden_by_the_oth
 
     try:
         answer = service.search("retrieval", workspace_slugs=["alpha", "beta"])
-    except sqlite3.DatabaseError:
-        return  # raised: it reaches the agent as an error, not as emptiness
+    except (sqlite3.DatabaseError, MemoryStoreReadError):
+        # As above: the labelled raise, because the graph is this service's
+        # only leg and the fan-out is guarded as one leg rather than per slug.
+        return
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ, (
         "one healthy workspace does not make the scope's graph leg READ"
     )

@@ -109,8 +109,41 @@ def test_a_path_answers_with_its_outline(session, run):
     assert [found["name"] for found in reply["candidates"]] == ["pkg.f2.thing_2"]
 
 
-def test_a_task_in_words_reaches_the_repositorys_own_map(session, run):
-    reply = call(session, run, query="where is the migration registry")
+@pytest.fixture
+def unindexed_run(session, make_run, repo):
+    """A run in the same tree with NO map built for it.
+
+    Added by lg-code-knowledge-1146: since criterion 9 the AGENTS.md task
+    table is consulted only where the index read established nothing, so the
+    arm that still reaches it needs a checkout with no partition.
+    """
+    run = make_run()
+    run.start_repo_path = str(repo)
+    session.add(run)
+    session.commit()
+    return run
+
+
+def test_a_task_in_words_reaches_the_repositorys_own_map(session, unindexed_run):
+    """Migrated by lg-code-knowledge-1146, criterion 9, assertion UNCHANGED.
+
+    What moved is which checkout it runs against. `find_candidates` now spends
+    the AGENTS.md task table only where `MapRead.outcome` says the read
+    established nothing; a CURRENT index that does not hold the query has
+    answered, and guessing from the task table on top of an answer is the
+    collapse that criterion exists to stop. A checkout with no partition is
+    exactly that "established nothing", and AGENTS.md is the only answer
+    there is.
+
+    **The cost this records.** On a checkout whose index IS current — every
+    healthy repository, most of the time — a task asked in words now gets no
+    task-table answer at all, because a phrase is never a symbol name and the
+    index therefore "answers" every one of them with zero rows. Criterion 9
+    names that trade and `test_symbol_map_read_outcome.py
+    ::test_a_fresh_index_with_no_such_symbol_does_not_spend_the_fallback`
+    pins it; it is raised as an operator question rather than decided here.
+    """
+    reply = call(session, unindexed_run, query="where is the migration registry")
     assert reply["candidates"] == [
         {"path": "pkg/f0.py", "line": 0, "name": "", "what": "Migration registry"}
     ]

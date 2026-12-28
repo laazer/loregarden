@@ -166,6 +166,30 @@ class RetrievalEmptiness(str, Enum):
     STORE_UNAVAILABLE = "store_unavailable"
 
 
+class MemoryReadFailure(str, Enum):
+    """WHY one memory leg could not be read, beside the state that says THAT it
+
+    could not. ``MemoryStoreState.ERRORED`` is the state; this is the reason,
+    and the two are deliberately not one field: "errored" sends an operator
+    looking without saying where to look.
+
+    Three members, and each is what the guard can actually tell apart from the
+    exception the leg raised — never more. A vocabulary finer than the guard
+    can observe would be a classification nobody measured.
+    """
+
+    #: The store's files would not be read at all: a vault path that is gone,
+    #: a dangling note symlink, a permission refusal (``OSError``).
+    STORE_UNREADABLE = "store_unreadable"
+    #: The store opened and its contents are not what it claims to be — a
+    #: graph file that is not a SQLite database (``sqlite3.DatabaseError``).
+    STORE_CORRUPT = "store_corrupt"
+    #: The leg raised something else. Honest rather than absent: a reason
+    #: nobody anticipated is still a reason, and dropping it back into
+    #: ``STORE_UNREADABLE`` would be a claim about a cause nobody read.
+    READ_ERROR = "read_error"
+
+
 class RetrievalVerdict(str, Enum):
     """What a calibrated localization statistic may claim about a hit list.
 

@@ -149,6 +149,12 @@ class SymbolMapSymbol(SQLModel, table=True):
     kind: SymbolKind = Field(sa_column=str_enum_column(SymbolKind))
     #: 1-based, `ast.AST.lineno` semantics — the `def`/`class` line, never a
     #: decorator above it.
+    #: **A line number is scoped to the partition's `head_sha` and to nothing
+    #: else.** It is valid only read against that commit, it is unstable under
+    #: a reformat and under a rename of the file it sits in, and it is NEVER
+    #: the identity of the symbol: the `fingerprint` beside it
+    #: (lg-code-knowledge-368) is. Anchor a claim on the fingerprint and use
+    #: the line to go and look.
     line: int
     #: The enclosing class name for a Python method, "" otherwise.
     parent: str = ""

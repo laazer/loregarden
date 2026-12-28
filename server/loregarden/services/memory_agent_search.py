@@ -22,11 +22,15 @@ was too common".
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+import logging
+import sqlite3
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
+from loregarden.models.domain.enums import MemoryReadFailure, MemoryStoreKind, MemoryStoreState
 from loregarden.models.domain.memory_enums import MemoryNodeType
 from loregarden.services.memory_authority import SEARCH_GRAPH_KINDS, SEARCH_OBSIDIAN_KINDS
+from loregarden.services.memory_errors import MemoryStoreReadError
 from loregarden.services.memory_scope import scope_readiness, search_basis
 from loregarden.services.retrieval_basis import Reduction, reduce_to
 from loregarden.services.retrieval_ordering import make_ordering
@@ -36,6 +40,10 @@ from loregarden.services.term_overlap import select_terms
 if TYPE_CHECKING:  # import cycle: these are this module's callers
     from loregarden.services.memory_service import AgentMemoryService
     from loregarden.services.memory_store import MemoryGraphStore, MemoryNote, ObsidianMemoryStore
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 #: How many vault notes one leg reads before it stops. The vault has no
 #: predicate to narrow with — matching means reading the file — so this bound
@@ -231,6 +239,180 @@ def _merge_ordering(row: dict[str, Any]) -> tuple[int, str, str]:
     return (row["ordering"].value, row.get("updated_at") or "", row["id"])
 
 
+class LegOutcome(NamedTuple):
+    """What one guarded memory leg produced, or the typed reason it did not.
+
+    `value` is `None` only when the leg raised: a leg that read a store and
+    matched nothing returns its own empty answer, which is a different fact
+    and the one this whole ticket exists to keep separate.
+    """
+
+    value: Any
+    failure: MemoryReadFailure | None = None
+    error: BaseException | None = None
+
+
+def _failed(
+    store: MemoryStoreKind, query: str, exc: Exception, reason: MemoryReadFailure
+) -> LegOutcome:
+    """One failed leg, logged once and returned as a value.
+
+    Never silent: the failure goes to `warning` — `debug` and `info` sit below
+    the default handler level — AND travels back as the typed reason the basis
+    carries, so a degraded reply says which leg died and why.
+    """
+    logger.warning(
+        "memory search: the %s leg failed (%s) for %r; the reply is degraded",
+        store.value,
+        reason.value,
+        query,
+        exc_info=True,
+    )
+    return LegOutcome(value=None, failure=reason, error=exc)
+
+
+def read_leg(read: Callable[[], T], *, store: MemoryStoreKind, query: str) -> LegOutcome:
+    """Run one leg, recording WHY it failed instead of taking the reply down.
+
+    **Deliberately not `agents/inherited_wisdom.py:_safely`, and not lifted
+    into a shared helper with it.** That function's contract is that it NEVER
+    raises — a briefing degrades to a shorter briefing and that is the whole
+    answer. This one must let every-leg-failed become a raise, which only the
+    caller can decide because only the caller knows what the other legs did. A
+    shared helper taking a raise-if-all-failed flag would be one function with
+    two contracts; two honest ones is the lesser cost, so the SHAPE (guard,
+    typed reason, labelled store) is followed rather than the code shared.
+
+    The reason is read off the exception by `except` arm rather than by an
+    `isinstance` ladder: these three are all the guard can actually tell apart,
+    and a vocabulary finer than the guard can observe would be a
+    classification nobody measured.
+    """
+    try:
+        return LegOutcome(value=read())
+    except sqlite3.DatabaseError as exc:
+        # The store opened and is not what it claims to be — a graph file that
+        # is not a SQLite database.
+        return _failed(store, query, exc, MemoryReadFailure.STORE_CORRUPT)
+    except OSError as exc:
+        # The files would not be read at all: a vault path that is gone, a
+        # dangling note symlink, a permission refusal.
+        return _failed(store, query, exc, MemoryReadFailure.STORE_UNREADABLE)
+    except Exception as exc:  # noqa: BLE001 - degraded on purpose; reported, never swallowed
+        # Honest rather than absent: a reason nobody anticipated is still a
+        # reason, and folding it into one of the two above would be a claim
+        # about a cause nobody read.
+        return _failed(store, query, exc, MemoryReadFailure.READ_ERROR)
+
+
+class VaultLeg(NamedTuple):
+    """Everything the vault leg measured, so the caller never half-reads it."""
+
+    hits: list[dict[str, Any]]
+    reduction: Reduction
+    corpus: int
+    examined: int
+    evicted: int
+
+
+def _vault_leg(
+    service: AgentMemoryService, *, own: str, kept_terms: set[str], limit: int
+) -> VaultLeg:
+    """The vault leg, whole: its counts, its matches and what the cap dropped.
+
+    One function so the guard wraps one unit. A leg that failed after its
+    corpus count but before its scan would otherwise leave the basis holding a
+    corpus for a leg that contributed nothing — a number the arithmetic check
+    in `RetrievalBasis` cannot catch, because it is internally consistent and
+    simply untrue.
+    """
+    store = service.obsidian
+    assert store is not None  # the caller checks; this is the type narrowing
+    corpus = store.count_notes(workspace_slug=own)
+    evicted = store.count_evicted_notes(workspace_slug=own)
+    scan = vault_notes_for_terms(store, kept_terms, workspace_slug=own)
+    matched_notes = [n for n in scan.matches if n.note_type in SEARCH_OBSIDIAN_KINDS]
+    emitted_notes = matched_notes[:limit]
+    return VaultLeg(
+        hits=[_vault_hit(note) for note in emitted_notes],
+        reduction=reduce_to(
+            [note.id for note in matched_notes],
+            [note.id for note in emitted_notes],
+            reason=f"the reply carries at most {limit} vault hits",
+            key=str,
+        ),
+        corpus=corpus,
+        examined=scan.examined,
+        evicted=evicted,
+    )
+
+
+class GraphLeg(NamedTuple):
+    """Everything the graph fan-out measured, across every slug it read."""
+
+    hits: list[dict[str, Any]]
+    reduction: Reduction | None
+    corpus: int
+    counts: dict[str, int]
+    read_any: bool
+
+
+def _graph_leg(
+    service: AgentMemoryService,
+    *,
+    scope: list[str],
+    readiness_by_slug: dict[str, dict[MemoryStoreKind, MemoryStoreState]],
+    kept_terms: set[str],
+    limit: int,
+) -> GraphLeg:
+    """The graph leg, whole, over every slug of the scope.
+
+    The fan-out is INSIDE the guard rather than guarded per slug: a scope is
+    one answer, and reporting hits from slug A beside a silent failure on slug
+    B would be a partial corpus presented as the scope's. `read_any` is what
+    tells an unconfigured scope (nothing to read) from a read one.
+    """
+    corpus = 0
+    counts: dict[str, int] = {}
+    matched_rows: list[dict[str, Any]] = []
+    read_any = False
+    for slug in scope:
+        if readiness_by_slug[slug][MemoryStoreKind.GRAPH] is not MemoryStoreState.READ:
+            continue
+        graph = service.graph_for_workspace(slug)
+        if graph is None:
+            continue
+        read_any = True
+        for kind, count in graph.node_type_counts(slug).items():
+            counts[kind] = counts.get(kind, 0) + count
+            corpus += count
+        matched_rows += [
+            {**row, "source": "sqlite"}
+            for row in graph.search_terms(kept_terms, workspace_slug=slug)
+        ]
+
+    if not read_any:
+        return GraphLeg(hits=[], reduction=None, corpus=0, counts={}, read_any=False)
+    # Merge, THEN filter to the searchable kinds, THEN cap — in that order.
+    # Capping first lets an unsearchable foreign node occupy a slot; capping
+    # per slug lets the slug order decide which equally matching hits survive.
+    merged = sorted(matched_rows, key=_merge_ordering, reverse=True)
+    searchable = [row for row in merged if row.get("node_type") in SEARCH_GRAPH_KINDS]
+    hits = searchable[:limit]
+    return GraphLeg(
+        hits=hits,
+        reduction=reduce_to(
+            [row["id"] for row in searchable],
+            [row["id"] for row in hits],
+            reason=f"the reply carries at most {limit} graph hits",
+            key=str,
+        ),
+        corpus=corpus,
+        counts=counts,
+        read_any=True,
+    )
+
+
 def agent_search(
     service: AgentMemoryService,
     query: str,
@@ -273,59 +455,73 @@ def agent_search(
     readiness_by_slug = {slug: service.store_readiness(workspace_slug=slug) for slug in scope}
     readiness = scope_readiness(readiness_by_slug.values())
     selection = select_terms(query)
-    obsidian_hits: list[dict[str, Any]] = []
-    graph_hits: list[dict[str, Any]] = []
-    reductions: dict[str, Reduction] = {}
 
-    vault_corpus = vault_examined = vault_evicted = 0
+    vault = LegOutcome(value=None)
     if service.obsidian:
-        vault_corpus = service.obsidian.count_notes(workspace_slug=own)
-        vault_evicted = service.obsidian.count_evicted_notes(workspace_slug=own)
-        scan = vault_notes_for_terms(service.obsidian, selection.kept, workspace_slug=own)
-        vault_examined = scan.examined
-        matched_notes = [n for n in scan.matches if n.note_type in SEARCH_OBSIDIAN_KINDS]
-        emitted_notes = matched_notes[:limit]
-        obsidian_hits = [_vault_hit(note) for note in emitted_notes]
-        reductions["obsidian"] = reduce_to(
-            [note.id for note in matched_notes],
-            [note.id for note in emitted_notes],
-            reason=f"the reply carries at most {limit} vault hits",
-            key=str,
+        vault = read_leg(
+            lambda: _vault_leg(service, own=own, kept_terms=selection.kept, limit=limit),
+            store=MemoryStoreKind.VAULT,
+            query=query,
+        )
+    graph = read_leg(
+        lambda: _graph_leg(
+            service,
+            scope=scope,
+            readiness_by_slug=readiness_by_slug,
+            kept_terms=selection.kept,
+            limit=limit,
+        ),
+        store=MemoryStoreKind.GRAPH,
+        query=query,
+    )
+
+    # VAULT first, so the labelled raise below is deterministic: the legs are
+    # attempted in this order and the first that failed is the one named.
+    failures = {
+        store: outcome.failure
+        for store, outcome in ((MemoryStoreKind.VAULT, vault), (MemoryStoreKind.GRAPH, graph))
+        if outcome.failure is not None
+    }
+    # A leg ANSWERED when it read a store at all. An unconfigured leg answered
+    # nothing and failed at nothing, which is why this is not `value is not
+    # None` on the vault side alone.
+    answered = (service.obsidian is not None and vault.failure is None) or (
+        graph.value is not None and graph.value.read_any
+    )
+    if failures and not answered:
+        # EVERY leg failed. This may not come back as a reply with zero hits:
+        # an outage rendered as "nothing has been recorded about this" is the
+        # cheapest of the emptinesses standing in for the most expensive.
+        store = next(iter(failures))
+        raise MemoryStoreReadError(store) from (
+            vault.error if store is MemoryStoreKind.VAULT else graph.error
         )
 
+    reductions: dict[str, Reduction] = {}
+    # The surviving leg's hits become the reply UNCHANGED. Where the GRAPH leg
+    # failed, `obsidian_hits` below is substituted for the pair of them and
+    # the reply is DEGRADED — the vault's hits standing in for an answer that
+    # should have carried both legs; where the VAULT leg failed, `graph_hits`
+    # stands in for the same pair. Neither is re-ranked or re-capped because
+    # its neighbour died, and `failures` is what says the reply is partial.
+    vault_corpus = vault_examined = vault_evicted = 0
+    obsidian_hits: list[dict[str, Any]] = []
+    if vault.value is not None:
+        obsidian_hits = vault.value.hits
+        reductions["obsidian"] = vault.value.reduction
+        vault_corpus = vault.value.corpus
+        vault_examined = vault.value.examined
+        vault_evicted = vault.value.evicted
+
+    graph_hits: list[dict[str, Any]] = []
     graph_corpus = 0
     counts: dict[str, int] = {}
-    matched_rows: list[dict[str, Any]] = []
-    read_any_graph = False
-    for slug in scope:
-        if readiness_by_slug[slug][MemoryStoreKind.GRAPH] is not MemoryStoreState.READ:
-            continue
-        graph = service.graph_for_workspace(slug)
-        if graph is None:
-            continue
-        read_any_graph = True
-        for kind, count in graph.node_type_counts(slug).items():
-            counts[kind] = counts.get(kind, 0) + count
-            graph_corpus += count
-        matched_rows += [
-            {**row, "source": "sqlite"}
-            for row in graph.search_terms(selection.kept, workspace_slug=slug)
-        ]
-
-    if read_any_graph:
-        # Merge, THEN filter to the searchable kinds, THEN cap — in that
-        # order. Capping first lets an unsearchable foreign node occupy a
-        # slot; capping per slug lets the slug order decide which equally
-        # matching hits survive.
-        merged = sorted(matched_rows, key=_merge_ordering, reverse=True)
-        searchable = [row for row in merged if row.get("node_type") in SEARCH_GRAPH_KINDS]
-        graph_hits = searchable[:limit]
-        reductions["graph"] = reduce_to(
-            [row["id"] for row in searchable],
-            [row["id"] for row in graph_hits],
-            reason=f"the reply carries at most {limit} graph hits",
-            key=str,
-        )
+    if graph.value is not None:
+        graph_hits = graph.value.hits
+        graph_corpus = graph.value.corpus
+        counts = graph.value.counts
+        if graph.value.reduction is not None:
+            reductions["graph"] = graph.value.reduction
 
     return {
         "query": query,
@@ -335,7 +531,11 @@ def agent_search(
         "graph": graph_hits,
         "basis": search_basis(
             workspace_slugs=scope,
-            readiness=readiness,
+            # A failed leg reports ERRORED rather than whatever the readiness
+            # sample saw before the read: the file was there and would not be
+            # read, which `sample_readiness` cannot observe. This is the search
+            # path's first producer of ERRORED (enums.py).
+            readiness={**readiness, **dict.fromkeys(failures, MemoryStoreState.ERRORED)},
             selection=selection,
             node_type_counts=counts,
             # Both legs, because a reply holding vault hits beside a
@@ -348,6 +548,7 @@ def agent_search(
             obsidian_hits=obsidian_hits,
             reductions=reductions,
             not_downloaded=vault_evicted,
+            failures=failures,
         ),
     }
 
