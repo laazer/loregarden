@@ -88,7 +88,7 @@ def _http_error(response: httpx.Response) -> str:
 
 
 def _scan_activity(days_back: int = 7):
-    from loregarden.services.usage_service import UsageBreakdownItem
+    from loregarden.services.usage_breakdown import UsageBreakdownItem
 
     totals = codex_usage.model_token_totals(days_back)
     grand_total = sum(totals.values())
