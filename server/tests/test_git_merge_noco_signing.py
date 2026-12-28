@@ -17,7 +17,6 @@ could report green having asserted nothing at all.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import typing
 from dataclasses import fields
@@ -38,9 +37,9 @@ from loregarden.services.git.git_merge_noco import (
 )
 from tests.worktree_helpers import commit_on, git, make_repo
 
-needs_ssh_keygen = pytest.mark.skipif(
-    shutil.which("ssh-keygen") is None, reason="needs ssh-keygen to make a signing key"
-)
+#: ssh-keygen is an optional host tool: the fixture skips and records a
+#: could-not-run, which LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 turns into exit 69.
+needs_ssh_keygen = pytest.mark.usefixtures("needs_ssh_keygen")
 
 
 @pytest.fixture

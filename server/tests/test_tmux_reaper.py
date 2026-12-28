@@ -21,7 +21,9 @@ from pathlib import Path
 import pytest
 from tests.tmux_reaper import owner_pid, pid_exists, reap_orphaned_test_servers
 
-pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+# tmux is an optional host tool: the fixture skips and records a could-not-run,
+# which LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 turns into exit 69 (tests/toolchain.py).
+pytestmark = pytest.mark.usefixtures("needs_tmux")
 
 
 @pytest.fixture(name="socket_dir")

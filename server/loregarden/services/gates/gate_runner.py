@@ -8,8 +8,9 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from loregarden.config import settings
@@ -23,12 +24,20 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.gates.gate_producer import operation_in_progress_at
-from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
+from loregarden.services.gates.gate_tree_guard import (
+    UNGUARDED_MESSAGE,
+    attributable,
+    contended_message,
+    fingerprint,
+    rewrite_message,
+    rewritten,
+)
 from loregarden.services.gates.workflow_gates import workflow_gate_commands_for
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import scrubbed_git_env
@@ -38,6 +47,7 @@ from loregarden.services.orchestration_profile import (
     GatesConfig,
     OrchestrationProfile,
 )
+from loregarden.services.runs.run_concurrency import gated_run, runs_writing_tree
 from loregarden.services.target_branch import TargetBranchError, target_branch_name
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
@@ -47,6 +57,12 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRANSITION_SCRIPT = "ci/scripts/run_workflow_transition_gates.py"
+
+#: "which agent runs wrote this tree between these two moments" — the
+#: attribution a gate needs to know whether a change in its window is its own.
+#: `run_transition_gates` binds it to `run_concurrency.runs_writing_tree`;
+#: a caller with no session passes None and gets the plain before/after guard.
+Writers = Callable[[datetime, datetime], Sequence[object]]
 
 #: How much of a timed-out command's output is kept on its result: the end,
 #: where a hung command's last words are.
@@ -612,16 +628,85 @@ def run_transition_gates(
             templates,
             env=lease.env,
             gates=profile.gates,
+            writers=_writers_of(
+                session, workspace, ticket, repo_root, orch_run=orch_run, stage_key=from_stage
+            ),
         )
     finally:
         lease.release(session)
     return replace(result, commands=commands, config_digest=digest)
 
 
+def _writers_of(
+    session: Session,
+    workspace: Workspace,
+    ticket: Ticket,
+    repo_root: Path,
+    *,
+    orch_run: OrchestrationRun | None = None,
+    stage_key: str = "",
+) -> Writers:
+    """Which agent runs wrote `repo_root` in a window, less the one being gated.
+
+    The stage's own run is still in flight while its transition gates run — the
+    orchestrator evaluates the edge before closing it — so counting it would
+    discard every result twice and report UNAVAILABLE forever. Resolved once,
+    here, rather than per command: a run that appears mid-evaluation is a
+    writer the next command's window will see anyway.
+
+    WHICH in-flight run is excluded is the whole of it, and it is identified
+    rather than sampled: `run_concurrency.gated_run` is handed the
+    orchestration run and the stage being left, the two things
+    `run_transition_gates` already holds, because a ticket with a second run in
+    flight is ordinary. Excluding the wrong one is the same wedge as excluding
+    none, and it fails silently — the gate just reports UNAVAILABLE forever.
+    """
+    own = gated_run(
+        session,
+        ticket.id,
+        orchestration_run_id=orch_run.id if orch_run is not None else None,
+        stage_key=stage_key,
+    )
+    own_id = own.id if own is not None else None
+
+    def writers(since: datetime, until: datetime) -> Sequence[object]:
+        return [
+            run.run_code
+            for run in runs_writing_tree(
+                session,
+                workspace_id=workspace.id,
+                repo_root=repo_root,
+                since=since,
+                until=until,
+                excluding_run_id=own_id,
+            )
+        ]
+
+    return writers
+
+
+#: Guarded attempts one gate command gets: the first, and one re-run if the
+#: first was discarded because an agent wrote the tree under it
+#: (`_run_judging_an_unchanged_tree`). The retry policy and `_lease_ttl`'s
+#: budget BOTH read this, because sizing the lease for fewer attempts than the
+#: gate takes hands the machine to another holder while this gate is still
+#: using it, and nothing errors when it does (`gate_capacity.py:79`).
+ATTEMPTS_PER_COMMAND = 2
+
+
 def _lease_ttl(gates: GatesConfig, templates: list[str]) -> int:
-    """Seconds the gate lease must outlive: every command twice, plus the script twice."""
+    """Seconds the gate lease must outlive the worst case one gate run can reach.
+
+    Each command gets `ATTEMPTS_PER_COMMAND` guarded attempts, and every
+    attempt carries its own timeout retry (`_run_once_more_on_timeout`), so one
+    attempt can spend a command's whole timeout budget two times over. The
+    transition script is one more command on the same terms, and the trailing
+    budget is the gate's own setup and teardown.
+    """
     budget = sum(gates.timeout_for(template) for template in templates)
-    return 2 * (budget + DEFAULT_GATE_TIMEOUT_SECONDS) + DEFAULT_GATE_TIMEOUT_SECONDS
+    # 2: the one timeout retry each attempt carries.
+    executions = ATTEMPTS_PER_COMMAND * 2
+    return executions * (budget + DEFAULT_GATE_TIMEOUT_SECONDS) + DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 def _run_once_more_on_timeout(
@@ -668,22 +753,123 @@ def _naming_a_half_finished_operation(result: GateRunResult, repo_root: Path) ->
     return replace(result, message=f"{note}{result.message}")
 
 
-def _run_judging_an_unchanged_tree(
-    command: str, repo_root: Path, *, env: dict[str, str], timeout: int
-) -> GateRunResult:
-    """The command's verdict, unless it passed and rewrote an existing file (`gate_tree_guard`)."""
+@dataclass(frozen=True)
+class _Attempt:
+    """One run of a gate command: the verdict to keep, or why there is none."""
+
+    #: The verdict, or None when the tree moved under the command.
+    kept: GateRunResult | None
+    #: The agent runs that wrote the tree in the command's window.
+    contenders: tuple[str, ...] = ()
+    #: What changed in that window, for the operator — not for the verdict.
+    paths: tuple[str, ...] = ()
+    #: Commands this attempt re-ran after a timeout. Carried even when `kept` is
+    #: None: the retry was really spent, and the count a person reads is of what
+    #: the gate did, not of what it decided. The VERDICT of a discarded attempt
+    #: still goes nowhere — that is AC4, and the two travel separately.
+    retries: tuple[str, ...] = ()
+
+
+def _one_guarded_attempt(
+    command: str, repo_root: Path, *, env: dict[str, str], timeout: int, writers: Writers | None
+) -> _Attempt:
+    """Run the command once and decide whether its verdict is about this tree."""
+    since = utcnow()
     before = fingerprint(repo_root)
     result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
+    # The after-fingerprint FIRST, and only then who wrote: who-wrote must be
+    # asked over the whole interval what-changed is measured over. Fingerprinting
+    # is a git status plus a content hash of every tracked file, so a run that
+    # starts during it writes files the diff sees; asked over the shorter
+    # interval, attribution misses them and the gate is reported FAILED with the
+    # rewrite message — a race routed to the stage's own agent, which is the
+    # collapse D3 exists to stop.
+    after = fingerprint(repo_root) if before is not None else None
+    contenders = tuple(str(run) for run in writers(since, utcnow())) if writers else ()
+    guarded = before is not None and after is not None
+    # `attributable` is the one place WHO wrote is weighed against WHAT changed:
+    # None means no verdict over this tree may be kept, [] means nothing changed.
+    changed = (
+        attributable(before, after, agent_worked=bool(contenders))
+        if guarded
+        else (None if contenders else [])
+    )
+    if changed is None:
+        moved = tuple(rewritten(before, after)) if guarded else ()
+        logger.warning(
+            "gate %r judged a tree %s wrote; discarding its result", command, ", ".join(contenders)
+        )
+        return _Attempt(None, contenders=contenders, paths=moved, retries=result.timeout_retries)
     if not result.ok:
-        return _naming_a_half_finished_operation(result, repo_root)
-    if before is None:
-        return result
-    after = fingerprint(repo_root)
-    changed = rewritten(before, after) if after is not None else []
+        return _Attempt(_naming_a_half_finished_operation(result, repo_root))
+    if not guarded:
+        return _Attempt(replace(result, message=f"{UNGUARDED_MESSAGE} {result.message}".strip()))
     if not changed:
-        return result
+        return _Attempt(result)
     logger.warning("gate %r passed but rewrote %s", result.command, ", ".join(changed))
-    return replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
+    return _Attempt(
+        replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
+    )
+
+
+def _run_judging_an_unchanged_tree(
+    command: str,
+    repo_root: Path,
+    *,
+    env: dict[str, str],
+    timeout: int,
+    writers: Writers | None = None,
+) -> GateRunResult:
+    """The command's verdict, unless it rewrote an existing file, or an agent did.
+
+    A gate that passed while rewriting what it judged FAILS (`gate_tree_guard`).
+    A gate whose tree an agent run wrote during its window has no verdict at
+    all: the result is discarded and the command run again, once. `writers`
+    answers "which agent runs wrote this tree between these two moments"; with
+    no session to ask — `_dry_run_one`'s throwaway checkout of HEAD, with no
+    agent anywhere near it — it is None and the plain before/after guard
+    stands, which is the correct reading there.
+
+    One discard is silent: it costs a re-run and nothing a person must read. A
+    second consecutive one is UNAVAILABLE (never FAILED, which would route a
+    race to the stage's own agent) and says so.
+
+    A discarded attempt's timeout retry is carried into whatever verdict is
+    finally returned, because the retry was spent whether or not its verdict
+    survived; `retried` counts COMMANDS, so a command retried in more than one
+    attempt is still one entry.
+    """
+    attempts: list[_Attempt] = []
+    for _ in range(ATTEMPTS_PER_COMMAND):
+        attempt = _one_guarded_attempt(
+            command, repo_root, env=env, timeout=timeout, writers=writers
+        )
+        attempts.append(attempt)
+        if attempt.kept is not None:
+            return replace(
+                attempt.kept,
+                timeout_retries=_commands_retried(attempts, attempt.kept.timeout_retries),
+            )
+    runs = sorted({run for attempt in attempts for run in attempt.contenders})
+    paths = sorted({path for attempt in attempts for path in attempt.paths})
+    return GateRunResult(
+        ok=False,
+        outcome=GateOutcome.UNAVAILABLE,
+        message=contended_message(runs, paths, command),
+        command=command,
+        timeout_retries=_commands_retried(attempts, ()),
+    )
+
+
+def _commands_retried(attempts: list[_Attempt], kept: tuple[str, ...]) -> tuple[str, ...]:
+    """Every command any attempt re-ran after a timeout, each named once.
+
+    `_run_gate_commands` reports `len(retried)` as "N passed only on a retry
+    after timing out", so the unit is the command. Order follows first use, so
+    the count a person reads does not depend on set iteration.
+    """
+    ordered = dict.fromkeys([name for attempt in attempts for name in attempt.retries] + list(kept))
+    return tuple(ordered)
 
 
 def _run_gate_commands(
@@ -696,6 +882,7 @@ def _run_gate_commands(
     *,
     env: dict[str, str],
     gates: GatesConfig,
+    writers: Writers | None = None,
 ) -> GateRunResult:
     """Run the transition script, then each configured command, stopping at the first failure."""
     ran = 0
@@ -721,7 +908,11 @@ def _run_gate_commands(
             context,
         )
         result = _run_judging_an_unchanged_tree(
-            script_command, repo_root, env=env, timeout=DEFAULT_GATE_TIMEOUT_SECONDS
+            script_command,
+            repo_root,
+            env=env,
+            timeout=DEFAULT_GATE_TIMEOUT_SECONDS,
+            writers=writers,
         )
         retried += result.timeout_retries
         if result.ok:
@@ -752,7 +943,7 @@ def _run_gate_commands(
     for template in templates:
         command = format_gate_command(template, context)
         result = _run_judging_an_unchanged_tree(
-            command, repo_root, env=env, timeout=gates.timeout_for(template)
+            command, repo_root, env=env, timeout=gates.timeout_for(template), writers=writers
         )
         retried += result.timeout_retries
         if not result.ok:
