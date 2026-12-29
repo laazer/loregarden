@@ -34,11 +34,8 @@ from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, CliAdapter, RunStatus
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.runs.run_output_files import RESUME_STEM_SUFFIX
-from loregarden.services.stages.stage_report import (
-    REPORT_BLOCK_REMINDER,
-    parse_stage_report,
-    result_envelope,
-)
+from loregarden.services.stages.stage_report import parse_stage_report, result_envelope
+from loregarden.services.stages.stage_report_contract import REPORT_BLOCK_REMINDER
 
 logger = logging.getLogger(__name__)
 

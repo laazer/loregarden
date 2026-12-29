@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -274,3 +275,24 @@ def test_a_chat_turn_carries_no_stage_report_hook(tmp_path):
         orchestrated=False,
     )
     assert "Stop" not in json.loads(inv.argv[inv.argv.index("--settings") + 1])["hooks"]
+
+
+@pytest.mark.parametrize("module", ["stage_report_stop_hook", "background_work_stop_hook"])
+def test_refusing_a_turn_without_a_report_loads_no_domain_models(module, tmp_path):
+    """Every turn's end waits for this hook, and those imports took it seconds."""
+    probe = (
+        f"import sys; from loregarden.agents import {module} as hook;"
+        "answer = hook.main(sys.stdin.read());"
+        "heavy = ('sqlalchemy', 'sqlmodel', 'loregarden.models', 'loregarden.db');"
+        "print(bool(answer), [m for m in sys.modules if m.startswith(heavy)])"
+    )
+    task = {"id": "b1", "status": "running", "command": "pytest"}
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        input=json.dumps({"session_id": uuid.uuid4().hex, "background_tasks": [task]}),
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert done.stdout.strip() == "True []", done.stdout
