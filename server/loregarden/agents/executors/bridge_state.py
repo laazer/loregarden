@@ -1,7 +1,7 @@
 """The permission bridge's run data and the base its parts share.
 
 `PermissionBridgeRunner` is assembled from mixins (`bridge_fast_approve`,
-`bridge_scope_reroute`, `bridge_cards`); this module holds what all of them
+`bridge_cards`); this module holds what all of them
 read: the result a run returns, the per-run context, the loop state threaded
 through the step handlers, and `BridgeRunnerBase` — the session the runner
 works in and the two writes every part makes (a control response to the
@@ -37,7 +37,6 @@ class RunContext:
     workspace_root: str
     auto_approve: bool
     agent_id: str
-    agent_name: str
 
 
 @dataclass

@@ -67,6 +67,17 @@ class ReworkPausePayload(BaseModel):
 
     target_stage: str = ""
     unresolved_names: list[str] = Field(default_factory=list)
+    #: Raised because a run changed files another implementer owns
+    #: (`run_scope_settlement`), so no charged round need stand behind it.
+    path_crossing: bool = False
+
+
+def pause_is_path_crossing(approval_payload: str) -> bool:
+    """Whether this pause was raised over file ownership rather than rejected rounds."""
+    try:
+        return ReworkPausePayload.model_validate_json(approval_payload or "{}").path_crossing
+    except ValidationError:  # silent-ok: rework_pause_target logs the same unreadable payload
+        return False
 
 
 def rework_pause_target(approval_payload: str) -> str:
@@ -146,6 +157,7 @@ def file_rework_pause(
     stage_key: str,
     target_stage: str,
     message: str,
+    path_crossing: bool = False,
 ) -> Approval:
     """Put a stopped rework loop in the inbox as a decision someone can make.
 
@@ -182,7 +194,7 @@ def file_rework_pause(
             ]
         ),
         tool_input_json=ReworkPausePayload(
-            target_stage=target_stage, unresolved_names=names
+            target_stage=target_stage, unresolved_names=names, path_crossing=path_crossing
         ).model_dump_json(),
         status=ApprovalStatus.PENDING,
     )

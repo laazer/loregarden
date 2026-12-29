@@ -1,7 +1,7 @@
 """Pin the agent a ticket's next dispatch of a stage must use.
 
-The pin already existed — `tickets.scope_reroute_agent`, set by the permission
-bridge when a scoped implementer is denied a cross-scope write — and classify
+The pin already existed — `tickets.scope_reroute_agent`, set
+when a scoped implementer changes files its sibling owns — and classify
 routing honours it above its own keyword scoring, consuming it at dispatch. What
 did not exist was a way for a person to set it.
 

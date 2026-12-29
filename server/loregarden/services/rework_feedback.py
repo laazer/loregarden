@@ -83,6 +83,16 @@ def rework_feedback_artifact_title(target_stage: str) -> str:
     return f"Rework feedback — {target_stage}"
 
 
+def scope_handoff_ledger(stage_key: str) -> str:
+    """The counter for implementers handing ``stage_key`` to each other over file ownership.
+
+    Apart from the stage's own ledger because `_charged` never charges a hand-off
+    that moved the tree, and two implementers who keep changing each other's files
+    always move it. `reset_rework_budget` gives both back.
+    """
+    return f"{stage_key} (scope hand-offs)"
+
+
 def _tree_sha(session: Session, ticket: Ticket, run_id: str | None) -> str:
     """HEAD of the checkout the run actually executed in.
 
@@ -261,6 +271,18 @@ def reset_rework_budget(session: Session, ticket: Ticket, *, target_stage: str, 
     if not target_stage:
         return 0
     forgiven = rework_reroute_count(session, ticket, target_stage)
+    handoffs = scope_handoff_ledger(target_stage)
+    handed = rework_reroute_count(session, ticket, handoffs)
+    _mark_reset(session, ticket, target_stage, reason=reason, forgiven=forgiven)
+    if handed:
+        _mark_reset(session, ticket, handoffs, reason=reason, forgiven=handed)
+    session.commit()
+    return forgiven + handed
+
+
+def _mark_reset(
+    session: Session, ticket: Ticket, target_stage: str, *, reason: str, forgiven: int
+) -> None:
     session.add(
         Artifact(
             ticket_id=ticket.id,
@@ -271,8 +293,6 @@ def reset_rework_budget(session: Session, ticket: Ticket, *, target_stage: str, 
             ),
         )
     )
-    session.commit()
-    return forgiven
 
 
 def rework_reroute_count(session: Session, ticket: Ticket, target_stage: str) -> int:
@@ -356,9 +376,9 @@ def record_reroute_exhausts_budget(
     the one before it.
 
     ``check_convergence`` exists because repetition does not mean the same thing
-    on every path that shares this ledger. A scope-denial reroute
-    (`permission_bridge`) writes the SAME denial message every round by
-    construction — it is the same denial, bouncing between implementers — so
+    on every path that shares this ledger. A scope hand-off
+    (`run_scope_settlement`) can name the same files every round by
+    construction, as they bounce between implementers, so
     identical rounds are its normal shape rather than evidence of a stuck loop,
     and only the count should stop it. Rework findings are the opposite: an
     unchanged finding against an unchanged tree is exactly the signal.

@@ -468,9 +468,8 @@ class BuiltinOrchestrator:
         not been judged, so advancing past it — or running its exit gate — would
         decide an outcome nobody produced.
 
-        **A scope-denial reroute** pinned the sibling implementer
-        (`permission_bridge._try_scope_reroute`); the run "failed" only because
-        the wrong specialist ran. A parallel stage never sets the pin, so its
+        **A pinned agent** (`run_scope_settlement`, or a reject naming one): the
+        stage goes to that agent next, whatever the run that just ended said. A parallel stage never sets the pin, so its
         flow is untouched.
 
         **A transient retry** (`run_completion`, via `stage_transient_retry`):
@@ -950,10 +949,9 @@ class BuiltinOrchestrator:
             return True
 
         if completed.status != RunStatus.SUCCEEDED:
-            # A scope-denied implementer set a reroute pin and reset this stage to
-            # PENDING (see permission_bridge._try_scope_reroute). The run "failed"
-            # only because the wrong specialist ran — don't block; let this pass
-            # continue so the stage re-dispatches to the sibling the pin names.
+            # An agent is pinned for this stage's next run (`stage_agent_pin`, or a
+            # reject naming one): don't block; let this pass continue so the stage
+            # re-dispatches to the agent the pin names.
             if ticket.scope_reroute_agent:
                 return False
             # The boundary check parked this stage on an approval rather than

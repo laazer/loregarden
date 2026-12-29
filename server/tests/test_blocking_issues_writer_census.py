@@ -58,9 +58,6 @@ class Writer:
 #: Every writer under `server/loregarden/`, keyed `path::enclosing.function`, with
 #: how many times it clears the field inside that function. Read at 86fea17e40.
 CENSUS: dict[str, Writer] = {
-    "agents/executors/bridge_scope_reroute.py::ScopeRerouteMixin._try_scope_reroute": Writer(
-        REENTERED, 1, StageStatus.PENDING, "a scope reroute sets the stage PENDING, then clears"
-    ),
     "services/approval_resolution.py::apply_park_resolution": Writer(
         REENTERED,
         2,
@@ -270,10 +267,10 @@ def test_every_blocking_issues_writer_is_classified():
 
 
 def test_the_census_counts_what_the_grep_counts():
-    """Thirty sites, so a reader can check this against the artifact and
+    """Twenty-nine sites, so a reader can check this against the artifact and
     against `grep -rn 'blocking_issues *= *\"\"' server/loregarden` by hand."""
-    assert sum(writers_in(SOURCE_ROOT).values()) == 30
-    assert sum(w.count for w in CENSUS.values()) == 30
+    assert sum(writers_in(SOURCE_ROOT).values()) == 29
+    assert sum(w.count for w in CENSUS.values()) == 29
 
 
 def test_the_two_writers_ac11_names_are_the_detector_s_to_catch():

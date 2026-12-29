@@ -43,7 +43,7 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 
 #: Every function that settles a run as FAILED itself (rather than handing a
 #: FAILED result to `complete_run`). Each must reach `run_state`. The permission
-#: bridge's rejection and scope denial hand theirs over now (lg-workflow-integrity-3266).
+#: bridge's rejection hands its own over now (lg-workflow-integrity-3266).
 _KNOWN_WRITERS = (
     ("services/agent_turn_runner.py", "_finish_run"),
     # Home chat's and branch triage's `_settle` end their turn's run through this.
