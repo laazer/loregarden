@@ -139,6 +139,7 @@ from loregarden.services.invariant_registry import (
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
+    NO_SYMBOL_MAP_PARTITION_IS_PINNED_BUILDING,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
@@ -895,6 +896,13 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
     _invariant(ORPHANED_SYMBOL_MAP_PARTITION),
+    # A partition whose BUILDING stamp outlived the refresh that set it
+    # (lg-code-knowledge-1149). After the orphan sweep, so a stamped partition
+    # whose checkout is gone is retired rather than having its stamp cleared
+    # moments before it is deleted. Not at startup: it repairs nothing a
+    # minute later would not, and clearing a stamp during boot would race the
+    # run-entry refreshes boot is about to dispatch.
+    _invariant(NO_SYMBOL_MAP_PARTITION_IS_PINNED_BUILDING),
     # After the orphan sweep, which settles partitions whose checkout is gone
     # first; this one retires the ones still on disk but idle (3070).
     _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE),

@@ -319,12 +319,16 @@ def test_the_seed_pairs_each_watermark_with_the_content_id_beside_it(
     build_symbol_map(session, workspace.id, primary)
     ancestor_id = _partition_id(session, workspace.id, primary)
 
-    ancestor_rows = _rows_by_path(session, ancestor_id)
-    for row_view in ancestor_rows.values():
-        row = session.get(SymbolMapFile, row_view.id)
+    for row in session.exec(
+        select(SymbolMapFile).where(SymbolMapFile.partition_id == ancestor_id)
+    ).all():
         row.semantic_content_id = row.content_id
         session.add(row)
     session.commit()
+    # Read AFTER the stamping, not before: `_rows_by_path` returns detached
+    # copies, so a snapshot taken first would compare the seeded rows against
+    # the watermarks the ancestor had before this test gave it any.
+    ancestor_rows = _rows_by_path(session, ancestor_id)
 
     from loregarden.services.symbol_map.refresh import seed_from_ancestor
     from loregarden.services.symbol_map.sources import head_sha

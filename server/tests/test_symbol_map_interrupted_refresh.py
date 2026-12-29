@@ -820,7 +820,34 @@ def _arrange(session: Session, partition_id: str, member: Freshness) -> None:
     """
     if member is _interrupted():
         _delete_file_rows(session, partition_id)
+    else:
+        _ensure_a_file_row(session, partition_id)
     _stamp_age(session, partition_id, _window() + _ONE_SECOND)
+
+
+def _ensure_a_file_row(session: Session, partition_id: str) -> None:
+    """Give *partition_id* a committed generation again if it has none.
+
+    Needed because arranging the two states in one test is destructive in one
+    direction only: `_delete_file_rows` empties the partition, and nothing
+    puts a row back, so a loop over both members would arrange the published
+    state over an emptied partition and read the unpublished verdict. Named
+    here rather than inline in the loop, beside the mapping it restores.
+    """
+    if _file_row_count(session, partition_id):
+        return
+    content_id = session.exec(select(SymbolMapContent.id)).first()
+    assert content_id, "the build left contents behind; deleting file rows does not drop them"
+    session.add(
+        SymbolMapFile(
+            partition_id=partition_id,
+            path="pkg/alpha.py",
+            content_id=content_id,
+            indexed_sha="deadbeef",
+        )
+    )
+    session.commit()
+    session.expire_all()
 
 
 def _delete_file_rows(session: Session, partition_id: str) -> None:

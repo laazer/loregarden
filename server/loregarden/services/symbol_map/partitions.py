@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import UTC, date
+from datetime import UTC, date, datetime, timedelta
 
 from loregarden.models.domain import InvariantReentry
 from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapPartition
@@ -158,6 +158,137 @@ def delete_partition(session: Session, row: SymbolMapPartition) -> None:
     contents.drop_unreferenced(session, released)
     session.delete(row)
     session.commit()
+
+
+# -- the pinned BUILDING stamp (lg-code-knowledge-1149) ------------------------
+
+
+def pinned_building_partitions(session: Session) -> list[Violation]:
+    """Every partition whose `refresh_started_at` outlived the writer that set it.
+
+    `refresh._stamp_building` stamps before the analysis pass and the stamp is
+    cleared by the transaction that publishes the rows, or by
+    `refresh_symbol_map`'s `except BaseException` — which a SIGKILL skips.
+    Nothing else in the package clears it, so that checkout reads an
+    interruption verdict until a refresh runs there again, and
+    `idle_partitions` keeps each workspace's newest partition whatever its
+    age. This is the detector for the stamp nobody came back for.
+
+    Keyed on the stamp's AGE and never on its presence: a stamp inside
+    `INTERRUPTED_REFRESH_AFTER` is an ordinary concurrent refresh, and on a
+    box running parallel stage dispatch a detector that named every one of
+    those would file a DEFECT bug per pass for healthy work.
+
+    `entered_at` is the stamp's own time, which is exactly when the row
+    entered the state — so backlog and re-entry are judged against the fact
+    rather than against an unrelated `updated_at`.
+    """
+    # Imported here rather than at module scope: `refresh` imports this
+    # module's package siblings, and the window belongs beside the writer that
+    # sets the stamp, not beside the detector that reads it.
+    from loregarden.services.symbol_map.refresh import INTERRUPTED_REFRESH_AFTER, stamp_age
+
+    rows = session.exec(select(SymbolMapPartition).order_by(SymbolMapPartition.id)).all()
+    if not rows:
+        return []
+
+    stale: list[tuple[SymbolMapPartition, timedelta]] = []
+    for row in rows:
+        age = stamp_age(row)
+        if age is not None and age >= INTERRUPTED_REFRESH_AFTER:
+            stale.append((row, age))
+
+    if len(rows) > 1 and len(stale) == len(rows):
+        # The same refusal rule `orphaned_partitions` applies to a mass
+        # disappearance. A clock that jumped forward, or a database opened on
+        # another host, makes every stamp look stale at once — and that is a
+        # statement about the clock, not about any writer, so reporting it as
+        # N separate DEFECT violations is the firehose the rule exists to stop.
+        return _refusal(
+            f"all {len(rows)} registered partitions read as stamped past the liveness "
+            "window at once, which is what a clock that jumped forward or a database "
+            "opened on another host looks like"
+        )
+
+    return [
+        Violation(
+            subject_id=row.id,
+            ticket_id=None,
+            entered_at=_stamped_at_utc(row),
+            detail=(
+                f"symbol map partition {row.checkout_identity} has been marked as having a "
+                f"refresh in progress for {age.total_seconds():.0f} s, which is past the "
+                "liveness window: the refresh that stamped it never finished"
+            ),
+        )
+        for row, age in stale
+    ]
+
+
+def _stamped_at_utc(row: SymbolMapPartition) -> datetime | None:
+    stamped_at = row.refresh_started_at
+    if stamped_at is None:  # pragma: no cover - the caller only passes stamped rows
+        return None
+    return stamped_at if stamped_at.tzinfo is not None else stamped_at.replace(tzinfo=UTC)
+
+
+def release_pinned_building_partitions(session: Session, violations: Sequence[Violation]) -> int:
+    """Clear the stamp on each confirmed pin. Returns how many were released.
+
+    It clears the STAMP and nothing else. `delete_partition` is right there in
+    this module and is the wrong tool: the partition very likely holds a
+    complete committed generation — possibly its workspace's only seed — and
+    deleting it would make every "no longer pinned" assertion pass while
+    costing every checkout in that workspace a cold build. No file row is
+    removed, no content is dropped, and `head_sha` is left exactly as it was,
+    so the next read compares against the same commit it always would have.
+
+    Each subject is re-judged first. The world moves between detect and
+    repair, and a refresh that started thirty seconds ago owns that stamp —
+    clearing it would hand the next reader a half-written index as complete,
+    which is the failure `refresh_started_at` exists to prevent, reintroduced
+    by its own repair.
+    """
+    from loregarden.services.symbol_map.refresh import INTERRUPTED_REFRESH_AFTER, stamp_age
+
+    released = 0
+    for violation in violations:
+        if violation.subject_id == REFUSAL_SUBJECT:
+            continue
+        row = session.get(SymbolMapPartition, violation.subject_id)
+        if row is None:
+            continue
+        session.refresh(row)
+        age = stamp_age(row)
+        if age is None or age < INTERRUPTED_REFRESH_AFTER:
+            continue
+        row.refresh_started_at = None
+        session.add(row)
+        released += 1
+    session.commit()
+    return released
+
+
+NO_SYMBOL_MAP_PARTITION_IS_PINNED_BUILDING = Invariant(
+    name="no_symbol_map_partition_is_pinned_building",
+    ticket="lg-code-knowledge-1149",
+    statement=(
+        "no symbol map partition is marked as having a refresh in progress for longer "
+        "than the liveness window"
+    ),
+    detect=pinned_building_partitions,
+    repair=release_pinned_building_partitions,
+    # DEFECT and not EXPECTED: nothing legitimate enters this state. A refresh
+    # that is killed outright is a writer whose guard did not run, which is a
+    # defect in the guard and not the world behaving normally — unlike an
+    # ephemeral checkout being removed, which no writer can prevent.
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 29),
+    prevented_by=(
+        "server/tests/test_symbol_map_interrupted_refresh.py::"
+        "test_every_writer_of_the_refresh_stamp_is_enumerated"
+    ),
+)
 
 
 ORPHANED_SYMBOL_MAP_PARTITION = Invariant(

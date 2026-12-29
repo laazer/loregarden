@@ -273,6 +273,12 @@ def _check(anchor: SymbolAnchor, index: _Index) -> GroundingCheck:
     return _decided(anchor, GroundingVerdict.MISSING, "")
 
 
+#: The build-state verdicts that mean a writer stopped part-way, as opposed to
+#: a comparison that came out unequal. Together so a third one added later
+#: inherits the sentence rather than falling through to the sha comparison.
+_INTERRUPTED = frozenset({Freshness.INTERRUPTED, Freshness.INTERRUPTED_AFTER_PUBLISHING})
+
+
 def _no_comparison_reason(
     freshness: Freshness, partition: SymbolMapPartition | None, repo_root: Path
 ) -> str:
@@ -285,6 +291,20 @@ def _no_comparison_reason(
     """
     if freshness is Freshness.BUILDING:
         return "the symbol map for this checkout is being built right now"
+    if freshness in _INTERRUPTED:
+        # Named rather than left to the sha sentence below, which under an
+        # interruption at a matching sha reads "the map describes abc123, this
+        # checkout is abc123" — a sentence that explains nothing and reads as
+        # a broken tool.
+        held = (
+            "it holds a generation that may have landed"
+            if freshness is Freshness.INTERRUPTED_AFTER_PUBLISHING
+            else "it published nothing"
+        )
+        return (
+            "the symbol map for this checkout was interrupted: a refresh stamped it and "
+            f"never finished, and {held}. The next refresh of this checkout re-reads it"
+        )
     if partition is None or freshness is Freshness.NO_PARTITION:
         return "no symbol map for this checkout"
     try:

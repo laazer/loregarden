@@ -83,12 +83,35 @@ class Freshness(StrEnum):
     stamps `symbol_map_partitions.refresh_started_at` before any row is
     written and clears it on commit, so a reader entering while a peer
     refreshes the same partition sees it.
+
+    **Two axes, and the paragraph above is about only one of them.** That
+    argument — four, and a dirty working tree is not a fifth — is about the
+    COMPARISON axis: what an indexed sha against live HEAD can and cannot
+    see. `BUILDING` was never on that axis. It is on the BUILD-STATE axis:
+    what the writer of these rows was doing when it last touched them, which
+    the comparison cannot answer at all. `interrupted` and
+    `interrupted_after_publishing` (lg-code-knowledge-1149) are two more
+    positions on that same build-state axis, not a fifth comparison. Reading
+    the first paragraph as forbidding them is reading an argument about one
+    axis as a cap on the other, and the members below are reachable for the
+    same kind of reason `BUILDING` is: a refresh killed outright skips the
+    `except BaseException` that clears its stamp, so `refresh_started_at`
+    outlives the writer that set it, and without these two every later read
+    of that checkout says `building` forever about a process that is gone.
     """
 
     MATCHES = "matches"
     SHA_MISMATCH = "sha_mismatch"
     NO_PARTITION = "no_partition"
     BUILDING = "building"
+    #: A stamp with no live writer over a partition holding NO file rows: a
+    #: generation that published nothing, so there is nothing to serve.
+    INTERRUPTED = "interrupted"
+    #: The same stamp over a partition that DOES hold a committed generation:
+    #: work that may have landed, neither done nor failed. The ordinary shape
+    #: — a seeded partition commits its rows before the pass that was killed
+    #: ever stamped.
+    INTERRUPTED_AFTER_PUBLISHING = "interrupted_after_publishing"
 
 
 class MapOutcome(StrEnum):
