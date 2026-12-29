@@ -417,19 +417,36 @@ test("entry names inside a scrolling list are still text in the row", async () =
 
 // AC7 — the active entry is scrolled into view on load.
 
-test("the entry for the current route is scrolled into its section's window", async () => {
-  // jsdom implements no scrolling at all, so `scrollIntoView` does not exist on
-  // an element and has to be supplied. What is checked is that the sidebar asks
-  // for the *marked* entry to be revealed, and asks with `nearest` so an entry
-  // already in view does not jump. Whether the browser then scrolls far enough
-  // is a browser check.
+test("the entry for the current route is scrolled into its section's window, and nothing outside the rail moves", async () => {
+  // jsdom has no layout and no scrolling, so both are supplied: the row sits
+  // 300px below the foot of its list. The list must do the scrolling itself —
+  // `scrollIntoView` also scrolls the page around an iframe holding this app,
+  // which is how the dashboard's Preview section threw the dashboard down.
   const scrollIntoView = jest.fn();
+  const scrollTo = jest.fn();
+  const original = Element.prototype.getBoundingClientRect;
   Element.prototype.scrollIntoView = scrollIntoView;
+  Element.prototype.scrollTo = scrollTo as unknown as Element["scrollTo"];
+  const css = document.createElement("style");
+  css.textContent = ".app-sidebar-list, body { overflow-y: auto; }";
+  document.head.append(css);
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.matches("[aria-current]")) return { top: 570, bottom: 600 } as DOMRect;
+    if (this.matches(".app-sidebar-list, body")) return { top: 100, bottom: 300 } as DOMRect;
+    return original.call(this);
+  };
+  try {
+    await renderLoadedSidebar("/view/v-tab-20");
 
-  await renderLoadedSidebar("/view/v-tab-20");
-
-  const active = await screen.findByRole("link", { name: "Tab 20" });
-  expect(active).toHaveAttribute("aria-current", "page");
-  expect(scrollIntoView.mock.instances).toContain(active);
-  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    const active = await screen.findByRole("link", { name: "Tab 20" });
+    expect(active).toHaveAttribute("aria-current", "page");
+    expect(scrollTo).toHaveBeenCalledWith({ top: 300 });
+    expect(new Set(scrollTo.mock.instances)).toEqual(new Set([sectionList("Tabs")]));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  } finally {
+    css.remove();
+    Element.prototype.getBoundingClientRect = original;
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+    delete (Element.prototype as Partial<Element>).scrollTo;
+  }
 });
