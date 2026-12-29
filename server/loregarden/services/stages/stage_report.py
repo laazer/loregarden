@@ -20,6 +20,7 @@ from loregarden.services.interruption_messages import (
     RESTART_INTERRUPTION_MARKER,
     STRANDED_STAGE_MESSAGE,
 )
+from loregarden.services.stages.stage_report_contract import STAGE_REPORT_SENTINEL
 from loregarden.services.usage_limits import detect_usage_limit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -33,7 +34,6 @@ _SENTINEL_RE = re.compile(
 
 _VALID_STATUSES = {"pass", "fail", "needs_rework", "blocked"}
 
-STAGE_REPORT_SENTINEL = "<<<LOREGARDEN_STAGE_REPORT>>>"
 _SENTINEL = STAGE_REPORT_SENTINEL
 
 
@@ -601,17 +601,6 @@ class _CliResultLine(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     terminal_reason: str = ""
-
-
-#: The report block as an agent is asked for it after its turn ended without one:
-#: by the Stop hook on a Claude run, and by the resumed turn on a cursor run.
-REPORT_BLOCK_REMINDER = (
-    "end with the stage report: <<<LOREGARDEN_STAGE_REPORT>>>, one JSON object such as "
-    '{"status": "pass", "confidence": 0.9, "reroute_to_stage": null, "reroute_context": ""} '
-    "with status one of pass|fail|needs_rework|blocked, then <<<END_STAGE_REPORT>>>. If you "
-    "cannot establish the outcome, report `blocked` with `blocked_kind: harness` and say what "
-    "you could not finish."
-)
 
 
 class CliResultEnvelope(BaseModel):

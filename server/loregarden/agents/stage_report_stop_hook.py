@@ -33,6 +33,9 @@ settling as a pass after the run. Both read the database the server names
 with ``--db``, read-only, and let the stop through, saying why on stderr,
 whenever they cannot run.
 
+Only a stop with a report to parse or check loads the domain models and the
+services: importing them costs seconds, and this runs at the end of every turn.
+
 Wired in by ``cli_hook_settings.stage_report_hook_settings``; run as
 ``python -m loregarden.agents.stage_report_stop_hook --db <path>``.
 """
@@ -46,18 +49,17 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from loregarden.agents.stage_report_criteria import unsettled_refusal
-from loregarden.agents.stage_report_reject import unshown_reject_refusal
 from loregarden.mcp.caller import GROUP_STAGE_KEYS_ENV, RUN_ID_ENV
-from loregarden.models.domain import StageReportStatus
-from loregarden.services.stages.stage_report import (
+from loregarden.services.stages.stage_report_contract import (
     REPORT_BLOCK_REMINDER,
-    StageReport,
-    parse_stage_report,
+    STAGE_REPORT_SENTINEL,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy.exc import SQLAlchemyError
+
+if TYPE_CHECKING:
+    from loregarden.services.stages.stage_report import StageReport
 
 #: Refusals per session before the stop is let through. Each one lets the agent
 #: wait up to the Bash ceiling (10 minutes) in a single foreground call, and the
@@ -216,7 +218,14 @@ def turn_report(hook_input: StopHookInput, transcript_lines: list[str]) -> Stage
         if block.type == _TEXT
     ]
     texts.append(hook_input.last_assistant_message or "")
-    return parse_stage_report("\n".join(texts))
+    text = "\n".join(texts)
+    if STAGE_REPORT_SENTINEL not in text:
+        return None
+    # Imported here: the parser loads the domain models, about a second on every
+    # stop, and most refused stops hold no report to parse.
+    from loregarden.services.stages.stage_report import parse_stage_report  # noqa: PLC0415
+
+    return parse_stage_report(text)
 
 
 def _completed_by_tool(transcript_lines: list[str]) -> bool:
@@ -319,6 +328,13 @@ def _ledger_refusal(report: StageReport, db_path: Path | None) -> str | None:
     if not run_id:
         print(f"stage-report stop hook: no {RUN_ID_ENV}; report not checked", file=sys.stderr)
         return None
+    # Imported here: the ledger checks load the services and SQLAlchemy, seconds
+    # that only a turn with a report to check should pay.
+    from loregarden.agents.stage_report_criteria import unsettled_refusal  # noqa: PLC0415
+    from loregarden.agents.stage_report_reject import unshown_reject_refusal  # noqa: PLC0415
+    from loregarden.models.domain import StageReportStatus  # noqa: PLC0415
+    from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
+
     try:
         if report.status == StageReportStatus.PASS:
             return unsettled_refusal(db_path, run_id)
