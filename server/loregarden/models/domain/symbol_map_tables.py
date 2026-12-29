@@ -73,6 +73,15 @@ class SymbolMapPartition(SQLModel, table=True):
     #: behind — a stamp nothing clears pins every later read at BUILDING
     #: forever while every test about a successful refresh still passes.
     refresh_started_at: datetime | None = Field(default=None)
+    #: The schema generation of the derived rows this partition holds
+    #: (lg-code-knowledge-1149). Compared with `==` against
+    #: `services.derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION` on
+    #: every read; any difference means these rows were written under rules
+    #: this build does not know, so they are not an index this build has.
+    #: Defaults to `""`, which differs from every constant: a partition written
+    #: before this column existed reads as unusable rather than being
+    #: backfilled into a claim nobody checked.
+    index_generation: str = ""
 
 
 class SymbolMapContent(SQLModel, table=True):
@@ -119,6 +128,16 @@ class SymbolMapFile(SQLModel, table=True):
     #: key component: 284's per-file refresh updates this row in place, so no
     #: current-generation selection rule exists anywhere.
     indexed_sha: str = ""
+    #: The `content_id` an EXPENSIVE semantic pass last read this row at, or
+    #: NULL where none ever has (lg-code-knowledge-1149). The second of two
+    #: independent watermarks over the one content hash: `content_id` is the
+    #: free AST pass's, and this one moves only when the semantic pass moves
+    #: it, so a cheap re-read cannot launder an expensive result as fresh.
+    #: Nullable with NO default and no foreign key — see
+    #: `services.symbol_map.contents.is_semantically_stale` for all three
+    #: reasons. Nothing in this package writes it yet; its producer is
+    #: lg-code-knowledge-285.
+    semantic_content_id: str | None = Field(default=None)
     index_built_at: datetime = Field(default_factory=utcnow)
 
 

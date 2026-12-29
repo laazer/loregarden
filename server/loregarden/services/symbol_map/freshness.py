@@ -15,6 +15,31 @@ The fresh path still costs exactly one `rev-parse`. `files_behind` runs the
 delta oracle only once the verdict is ALREADY a mismatch or BUILDING, so the
 surfaces this milestone exists to make cheap pay nothing for the lag number
 they are now able to report.
+
+**The direction this verdict errs in, as a rule and not as three behaviours.**
+It is coarse on purpose: it OVER-FLAGS rather than under-flags. The two
+mistakes are not each other's mirror image. What a consumer does with a stale
+verdict is fall back to live grep — slower, and right. What it does with a
+wrongly confident one is report line numbers that have moved, which is a wrong
+answer delivered in the voice of a correct one. So every way of failing to look
+lands stale-side, and a new verdict whose direction is unclear goes stale-side
+too. This package's analogue of each of the three cases the reference engine
+names:
+
+- its *file vanished* — git cannot be run at all here (`OSError`, the ordinary
+  case being a worktree removed out from under a partition) → `SHA_MISMATCH`;
+- its *present but never fingerprinted* — there is something stored and no
+  basis on which to trust it: no commit to compare against
+  (`UnbornHeadError`), or a partition stamped with a schema generation this
+  build does not know → `NO_PARTITION`, the "nothing it holds can be trusted"
+  arm, which reports no sha and no measured coverage;
+- its *no source file at all* — `partition is None` is also `NO_PARTITION`,
+  and that one is an ABSENCE rather than a staleness claim: the reader never
+  indexed this checkout, so there is nothing to be stale about.
+
+`map_status` recomputes all of this on every call and persists none of it. A
+stored verdict is a verdict about a moment that has passed, and the consumer
+has no way to check the database for itself.
 """
 
 from __future__ import annotations
@@ -30,8 +55,9 @@ from loregarden.models.domain.symbol_map_tables import (
     SymbolMapFile,
     SymbolMapPartition,
 )
+from loregarden.services import derived_index_generation
 from loregarden.services.rates import rate
-from loregarden.services.symbol_map import sources
+from loregarden.services.symbol_map import liveness, sources
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.values import UNMEASURED_COVERAGE, ParseCoverage
 from sqlalchemy import func
@@ -44,12 +70,21 @@ from sqlmodel import Session, col, select
 #: and four zeros would claim a complete index over a repository that has none.
 _COLD = (0, 0, 0.0, UNMEASURED_COVERAGE)
 
+#: The verdicts that mean "there are rows and no basis for trusting them".
+#: Each reports `_COLD` and no sha: a sha out of a partition nobody finished
+#: writing, or wrote under rules this build does not know, is the confident
+#: answer `map_status` may not give.
+_NOT_TO_BE_TRUSTED = frozenset(
+    {Freshness.NO_PARTITION, Freshness.INTERRUPTED, Freshness.INTERRUPTED_AFTER_PUBLISHING}
+)
+
 
 @dataclass(frozen=True)
 class MapStatus:
     """What a query can honestly say about the index it just searched."""
 
-    #: MATCHES | SHA_MISMATCH | NO_PARTITION | BUILDING.
+    #: MATCHES | SHA_MISMATCH | NO_PARTITION | BUILDING | INTERRUPTED |
+    #: INTERRUPTED_AFTER_PUBLISHING.
     freshness: Freshness
     #: `now - partition.built_at`, floored at 0 so clock skew never produces a
     #: negative a renderer has no format for.
@@ -111,15 +146,53 @@ def _age_ms(built_at: datetime) -> int:
     return max(0, int((utcnow() - _as_utc(built_at)).total_seconds() * 1000))
 
 
-def _verdict(partition: SymbolMapPartition, repo_root: Path) -> Freshness:
-    """The four-valued comparison, with every way of not being able to look
-    landing on a verdict rather than on an exception.
+def _build_state(session: Session, partition: SymbolMapPartition) -> Freshness | None:
+    """What the WRITER of these rows was last seen doing, or None if nothing.
+
+    Read before the sha comparison, because a stamp outranks it: a partition
+    being written is not a partition whose sha means anything yet.
+
+    The window is the only thing that tells a live peer from a dead one. A
+    refresh killed outright skips the `except BaseException` that would clear
+    its stamp, so `refresh_started_at` outlives the process; inside the window
+    that is an ordinary concurrent refresh, and past it the writer is gone.
+    Which interruption it is comes from the rows themselves and never from a
+    column: `apply_extractions` writes one generation in ONE transaction, so a
+    stamped partition either holds a committed generation (work that may have
+    landed) or holds nothing (a generation that published nothing).
+
+    The window lives in `liveness`, a leaf both this reader and the writer
+    that sets the stamp import at module scope — the fact is one fact, and two
+    spellings of it would disagree exactly at the boundary.
+    """
+    age = liveness.stamp_age(partition)
+    if age is None:
+        return None
+    if age < liveness.INTERRUPTED_REFRESH_AFTER:
+        return Freshness.BUILDING
+    if _indexed_files(session, partition.id) == 0:
+        return Freshness.INTERRUPTED
+    return Freshness.INTERRUPTED_AFTER_PUBLISHING
+
+
+def _verdict(session: Session, partition: SymbolMapPartition, repo_root: Path) -> Freshness:
+    """The comparison, with every way of not being able to look landing on a
+    verdict rather than on an exception.
 
     The one answer it may not give is the confident one: MATCHES out of a
     comparison that never happened is the designed grep fallback never firing.
     """
-    if partition.refresh_started_at is not None:
-        return Freshness.BUILDING
+    building = _build_state(session, partition)
+    if building is not None:
+        return building
+    if partition.index_generation != derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION:
+        # Rows written under rules this build does not know are not an index
+        # this build has. NO_PARTITION and not SHA_MISMATCH: under a
+        # generation bump the stored sha may EQUAL live HEAD, and
+        # `retrieval_basis.index_envelope` turns `sha_mismatch` into a
+        # sentence saying the indexed sha is not the commit in front of the
+        # caller — false here, in the field written to stop a confident lie.
+        return Freshness.NO_PARTITION
     try:
         current = sources.head_sha(repo_root)
     except sources.UnbornHeadError:
@@ -213,10 +286,12 @@ def status_for(
             coverage=coverage,
             indexed_sha=None,
         )
-    freshness = _verdict(partition, repo_root)
-    if freshness is Freshness.NO_PARTITION:
-        # A partition exists but there is no commit to compare it against, so
-        # nothing it holds can be trusted — including its coverage.
+    freshness = _verdict(session, partition, repo_root)
+    if freshness in _NOT_TO_BE_TRUSTED:
+        # A partition exists and there is no basis on which to trust it: no
+        # commit to compare against, a generation this build does not know, or
+        # a generation whose writer is gone. Nothing it holds can be trusted —
+        # including its coverage, and including its sha.
         age_ms, files_behind, build_progress, coverage = _COLD
         return MapStatus(
             freshness=freshness,
