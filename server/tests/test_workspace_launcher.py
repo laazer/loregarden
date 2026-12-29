@@ -266,6 +266,7 @@ def test_an_old_install_is_migrated_once_and_names_no_machine(machine: Machine) 
 
     for text in (migrated, (machine.repo / LAUNCHER).read_text()):
         assert OLD_PATH not in text and str(OWN_CHECKOUT_ROOT) not in text and "/Users/" not in text
+    assert os.access(machine.repo / LAUNCHER, os.X_OK)
     assert migrated.count("loregarden.sh capacity-run.sh") == 1
     assert "--run-timeout 600 -- echo the-suite-ran" in migrated
     assert machine.git("config", "--local", "loregarden.root") == str(OWN_CHECKOUT_ROOT)
