@@ -59,9 +59,17 @@ export function HomeMachineCapacity({ titles }: { titles: TicketTitles }) {
 
   return (
     <section className="home-section" aria-label="Machine capacity">
-      <div className="home-section-head">
-        <h2>Machine capacity</h2>
-        <span className="home-section-count">{status?.enabled ? standing(status) : status || error ? "" : "…"}</span>
+      <div className="home-section-head home-capacity-head">
+        <div className="home-capacity-heading">
+          <h2>Machine capacity</h2>
+          {status?.enabled ? (
+            <span className="home-section-count">
+              <span>{describeRoom(status.host)}</span> · <span>{standing(status)}</span>
+            </span>
+          ) : (
+            <span className="home-section-count">{status || error ? "" : "…"}</span>
+          )}
+        </div>
         <Link className="home-section-link" to={machinePath("capacity")}>
           Machine →
         </Link>
@@ -106,7 +114,6 @@ function CapacitySummary({
   const { picked, pick } = usePicked([...tops, ...waiting], (row) => row.lease_id, troubled);
   return (
     <>
-      <p className="home-capacity-verdict">{describeRoom(status.host)}</p>
       <div className="capacity-scene">
         <CapacityGarden
           host={status.host}
