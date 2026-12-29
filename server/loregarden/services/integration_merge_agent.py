@@ -117,7 +117,7 @@ INTEGRATION_MERGE_CLI_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_INTEGRATION_MERGE_TIMEOUT",
     tmp_prefix="loregarden-integration-merge-",
     reply_cap=8000,
-    hold_for_background=True,
+    judged_on_work=True,
 )
 
 #: Markers git writes into a conflicted file. `=======` alone is left out: it is

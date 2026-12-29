@@ -44,6 +44,7 @@ AREA_MAPPER_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_AREA_MAPPER_TIMEOUT",
     tmp_prefix="loregarden-area-mapper-",
     reply_cap=40_000,
+    judged_on_work=False,
 )
 
 #: What the description of one entry contributes to the prompt, at most.

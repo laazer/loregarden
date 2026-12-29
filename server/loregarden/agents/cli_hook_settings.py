@@ -17,6 +17,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from loregarden.agents.control_plane_http_hook import GUARDED_API_ENV
 from loregarden.agents.mcp_context import unverified_api_base_url
 from loregarden.config import settings
 from loregarden.models.domain import CliAdapter
@@ -77,18 +78,29 @@ def _stage_report_stop_hook() -> dict[str, object]:
     }
 
 
-def _control_plane_http_hook() -> dict[str, object]:
-    command = (
-        f"{shlex.quote(sys.executable)} -m loregarden.agents.control_plane_http_hook "
-        f"{shlex.quote(unverified_api_base_url())}"
-    )
-    return {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
-
-
 _STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
 _SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
 _HOOK_BYPASS_GUARD = Path(__file__).with_name("hook_bypass_guard.py")
 _BROAD_KILL_GUARD = Path(__file__).with_name("broad_kill_guard.py")
+_HTTP_GUARD = Path(__file__).with_name("control_plane_http_hook.py")
+
+
+def _control_plane_http_hook() -> dict[str, object]:
+    command = (
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_HTTP_GUARD))} "
+        f"{shlex.quote(unverified_api_base_url())}"
+    )
+    return {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
+
+
+def cursor_http_guard_env() -> dict[str, str]:
+    """The environment that turns on the cursor plugin's HTTP guard for one run.
+
+    The plugin's ``hooks.json`` is one static file for every cursor run, chat
+    included, so the address the hook refuses travels beside it.
+    """
+    return {GUARDED_API_ENV: unverified_api_base_url()}
+
 
 #: The cursor plugin whose ``beforeShellExecution`` hooks run the shell guards.
 #: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
@@ -134,15 +146,17 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
     ]
 
 
-def chat_hook_settings(*, hold_for_background: bool = False) -> str:
-    """``--settings`` JSON for a chat turn: the shell guards.
+def chat_hook_settings(*, judged_on_work: bool = False) -> str:
+    """``--settings`` JSON for a one-shot or chat turn: the shell guards.
 
-    ``hold_for_background`` adds the ``Stop`` hook that keeps the turn from
-    ending while a command it started still runs
-    (``agents/background_work_stop_hook``).
+    ``judged_on_work`` adds what a turn nobody watches needs: the hook that keeps its
+    Bash off this control plane's HTTP API (``agents/control_plane_http_hook``),
+    and the ``Stop`` hook that keeps it from ending while a command it started
+    still runs (``agents/background_work_stop_hook``).
     """
     hooks: dict[str, list[dict[str, object]]] = {"PreToolUse": _shell_guard_hooks()}
-    if hold_for_background:
+    if judged_on_work:
+        hooks["PreToolUse"].insert(0, _control_plane_http_hook())
         command = f"{shlex.quote(sys.executable)} -m loregarden.agents.background_work_stop_hook"
         hooks["Stop"] = [{"hooks": [{"type": "command", "command": command, "timeout": 60}]}]
     return json.dumps({"hooks": hooks})

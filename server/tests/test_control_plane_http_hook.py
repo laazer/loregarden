@@ -8,23 +8,19 @@ the command text naming this server's address; other ports stay open.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+from loregarden.agents import control_plane_http_hook
 from loregarden.agents.cli_claude import build_interactive_invocation
 from loregarden.agents.cli_hook_settings import stage_run_hook_settings
-from loregarden.agents.control_plane_http_hook import (
-    HookInput,
-    control_plane_pattern,
-    denies,
-)
+from loregarden.agents.control_plane_http_hook import GUARDED_API_ENV, denial
 
 BASE = "http://127.0.0.1:8000"
-
-
-def _bash(command: str) -> HookInput:
-    return HookInput.model_validate({"tool_name": "Bash", "tool_input": {"command": command}})
 
 
 @pytest.mark.parametrize(
@@ -38,7 +34,7 @@ def _bash(command: str) -> HookInput:
     ],
 )
 def test_a_command_naming_the_control_plane_is_denied(command):
-    assert denies(_bash(command), control_plane_pattern(BASE))
+    assert denial(command, BASE)
 
 
 @pytest.mark.parametrize(
@@ -52,20 +48,13 @@ def test_a_command_naming_the_control_plane_is_denied(command):
     ],
 )
 def test_other_addresses_and_commands_are_left_alone(command):
-    assert not denies(_bash(command), control_plane_pattern(BASE))
-
-
-def test_only_bash_is_judged():
-    other = HookInput.model_validate(
-        {"tool_name": "Read", "tool_input": {"command": "curl 127.0.0.1:8000"}}
-    )
-    assert not denies(other, control_plane_pattern(BASE))
+    assert not denial(command, BASE)
 
 
 def test_a_configured_host_is_matched_as_well_as_loopback():
-    pattern = control_plane_pattern("http://devbox.local:9100")
-    assert denies(_bash("curl devbox.local:9100/api/tickets"), pattern)
-    assert denies(_bash("curl 127.0.0.1:9100/api/tickets"), pattern)
+    base = "http://devbox.local:9100"
+    assert denial("curl devbox.local:9100/api/tickets", base)
+    assert denial("curl 127.0.0.1:9100/api/tickets", base)
 
 
 def _hook_command(settings_json: str) -> str:
@@ -123,3 +112,28 @@ def test_an_unreadable_input_does_not_wedge_bash():
     # Exit 1 is Claude Code's non-blocking hook error: reported, and the tool runs.
     assert done.returncode == 1
     assert done.stdout == ""
+
+
+def _system_pythons() -> list[str]:
+    system = "/usr/bin/python3"
+    return [sys.executable, *([system] if Path(system).exists() else [])]
+
+
+@pytest.mark.parametrize("python", _system_pythons())
+def test_cursor_is_refused_only_on_a_run_that_names_the_address(python):
+    """cursor-agent's hook file is static, so the address arrives in the run's environment."""
+    env = {key: value for key, value in os.environ.items() if key != GUARDED_API_ENV}
+
+    def answer(**extra: str) -> str:
+        return subprocess.run(
+            [python, control_plane_http_hook.__file__, "--cursor"],
+            input=json.dumps({"command": "curl 127.0.0.1:8000/api/tickets"}),
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout
+
+    assert json.loads(answer(**{GUARDED_API_ENV: BASE}))["permission"] == "deny"
+    assert answer() == ""

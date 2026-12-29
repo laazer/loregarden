@@ -86,6 +86,7 @@ TICKET_SPLIT_CLI_PROFILE = CliAgentProfile(
     tmp_prefix="loregarden-ticket-split-",
     # Children carry the parent's criteria and description verbatim between them.
     reply_cap=80_000,
+    judged_on_work=False,
 )
 
 

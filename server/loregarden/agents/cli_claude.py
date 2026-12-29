@@ -363,7 +363,7 @@ def claude_triage_invocation(
     granted_servers: Sequence[str] | None = None,
     db_session=None,
     chat_run_id: str = "",
-    hold_for_background: bool = False,
+    judged_on_work: bool = False,
 ) -> CliInvocation:
     """Claude's one-shot chat invocation — see ``build_triage_invocation``.
 
@@ -407,7 +407,7 @@ def claude_triage_invocation(
         argv.extend(["--add-dir", str(extra)])
     append_model_flag(argv, triage_model)
     append_claude_effort_flag(argv, effort)
-    argv.extend(["--settings", chat_hook_settings(hold_for_background=hold_for_background)])
+    argv.extend(["--settings", chat_hook_settings(judged_on_work=judged_on_work)])
     argv.extend(tool_flags)
     # Chat/studio oneshot — not a pipeline stage. Keep create_ticket open.
     append_mcp_cli_args(

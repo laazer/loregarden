@@ -84,6 +84,7 @@ TRIAGE_CLI_PROFILE = CliAgentProfile(
     # Runaway-output guard only: a long answer is the answer. Anything past this is
     # cut with a visible marker (see `cap_reply`).
     reply_cap=200_000,
+    judged_on_work=False,
 )
 
 

@@ -50,6 +50,7 @@ GROUPER_CLI_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_INITIATIVE_GROUPER_TIMEOUT",
     tmp_prefix="loregarden-initiative-grouper-",
     reply_cap=40_000,
+    judged_on_work=False,
 )
 
 #: Sprint candidates listed in the prompt, best first; the rest are summarised.

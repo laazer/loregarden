@@ -9,6 +9,7 @@ from pathlib import Path
 
 from loregarden.agents.cli_hook_settings import (
     CURSOR_GUARD_PLUGIN,
+    cursor_http_guard_env,
     permission_bypass_enabled,
 )
 from loregarden.agents.cli_invocation import (
@@ -102,6 +103,7 @@ def cursor_print_invocation(
         )
     return CliInvocation(
         argv=argv,
+        env=cursor_http_guard_env() if orchestrated else {},
         stdin_prompt=stdin_prompt,
         adapter="cursor",
         cwd=str(workspace_root),
@@ -135,6 +137,7 @@ def cursor_triage_invocation(
     effort: str,
     read_only: bool,
     stream_json: bool,
+    judged_on_work: bool = False,
 ) -> CliInvocation:
     """Cursor's one-shot chat invocation — see ``build_triage_invocation``."""
     argv = [
@@ -172,6 +175,7 @@ def cursor_triage_invocation(
     append_mcp_cli_args(argv, adapter="cursor", orchestrated=False)
     return CliInvocation(
         argv=argv,
+        env=cursor_http_guard_env() if judged_on_work else {},
         adapter="cursor",
         cwd=str(workspace_root),
         model=cursor_model,
