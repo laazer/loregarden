@@ -247,17 +247,25 @@ def has_reported(hook_input: StopHookInput, transcript_lines: Iterable[str]) -> 
     return turn_report(hook_input, lines) is not None or _completed_by_tool(lines)
 
 
+def running_tasks(hook_input: StopHookInput) -> str:
+    """The background tasks still running, named for the agent; "" when there are none."""
+    return "; ".join(
+        f"{task.id} ({task.command or task.description})"
+        for task in hook_input.background_tasks
+        if task.status == _RUNNING
+    )
+
+
 def refusal_reason(hook_input: StopHookInput) -> str:
     """What the agent is told when its stop is refused."""
-    running = [task for task in hook_input.background_tasks if task.status == _RUNNING]
+    running = running_tasks(hook_input)
     lead = (
         "This stage run has not reported its outcome, and ending your turn ends the "
         "run: the process exits and nothing will notify you afterwards."
     )
     if running:
-        names = "; ".join(f"{task.id} ({task.command or task.description})" for task in running)
         lead += (
-            f" Still running in the background: {names}. Wait for it now in the "
+            f" Still running in the background: {running}. Wait for it now in the "
             "foreground and read its output, or stop it if it is a full-suite sweep "
             "and run only the tests your change reaches "
             "(agent_context/agents/common_assets/test_selection_v1.md)."
@@ -271,7 +279,7 @@ def _counter_path(session_id: str) -> Path:
     return _STATE_DIR / f"{digest}.count"
 
 
-def _record_block(session_id: str) -> int:
+def count_refusal(session_id: str) -> int:
     """Count one more refusal for this run's session; return the new total."""
     path = _counter_path(session_id)
     try:
@@ -338,7 +346,7 @@ def decide(
         reason = None
     else:
         reason = refusal_reason(hook_input)
-    if reason is None or _record_block(hook_input.session_id) > MAX_BLOCKS:
+    if reason is None or count_refusal(hook_input.session_id) > MAX_BLOCKS:
         return None
     return reason
 

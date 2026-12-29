@@ -134,9 +134,18 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
     ]
 
 
-def chat_hook_settings() -> str:
-    """``--settings`` JSON for a chat turn: the shell guards and nothing else."""
-    return json.dumps({"hooks": {"PreToolUse": _shell_guard_hooks()}})
+def chat_hook_settings(*, hold_for_background: bool = False) -> str:
+    """``--settings`` JSON for a chat turn: the shell guards.
+
+    ``hold_for_background`` adds the ``Stop`` hook that keeps the turn from
+    ending while a command it started still runs
+    (``agents/background_work_stop_hook``).
+    """
+    hooks: dict[str, list[dict[str, object]]] = {"PreToolUse": _shell_guard_hooks()}
+    if hold_for_background:
+        command = f"{shlex.quote(sys.executable)} -m loregarden.agents.background_work_stop_hook"
+        hooks["Stop"] = [{"hooks": [{"type": "command", "command": command, "timeout": 60}]}]
+    return json.dumps({"hooks": hooks})
 
 
 def stage_run_hook_settings(*, stage_report: bool) -> str:

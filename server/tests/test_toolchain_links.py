@@ -41,7 +41,7 @@ from loregarden.services.toolchain_links import own_toolchain_links
 from loregarden.services.worktree_lifecycle import KeepReason, checkout_loss
 from loregarden.services.worktree_snapshot import read_tree
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.source_ast import parse_source
 from tests.worktree_helpers import git, make_repo
 
@@ -345,6 +345,7 @@ EXEMPT = {
     "services/checkout_guard.py": "lists what git ignores, which an untracked link is not",
     "services/disk_usage/safety.py": "asks about one path a person chose to delete",
     "services/integration_merge_agent.py": "a tree it cut itself, which is never linked",
+    "services/git/ignored_files.py": "a merge turn's own cut tree, compared with an earlier read",
     "services/change_pr.py": "a tree it cut itself, which is never linked",
     "services/workspace_repository.py": "a repository's first commit, before any worktree",
 }
@@ -380,7 +381,7 @@ def _unguarded_sweeps(source: str) -> list[int]:
 
 @pytest.mark.usefixtures("package_trees")
 def test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files():
-    package = REPO_ROOT / "server" / "loregarden"
+    package = OWN_CHECKOUT_ROOT / "server" / "loregarden"
     unguarded = {}
     for path in sorted(package.rglob("*.py")):
         lines = _unguarded_sweeps(path.read_text(encoding="utf-8"))

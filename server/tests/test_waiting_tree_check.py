@@ -295,3 +295,56 @@ def test_a_check_that_could_not_run_is_recorded_as_such_and_retried_later(
     now = utcnow()
     assert not is_due(session, tree, now=now)
     assert is_due(session, tree, now=now + timedelta(minutes=31))
+
+
+@pytest.mark.parametrize("merging", [True, False])
+def test_the_brief_says_a_build_in_this_tree_does_not_reach_the_check(merging: bool):
+    """Two blob-rust-terrain-108 turns built a gitignored library, staged nothing, and stopped."""
+    brief = integration_merge_agent._failing_brief(
+        branch="integration/x",
+        base="main",
+        tips=("a" * 40, "b" * 40),
+        about="",
+        failing="libterrain_gdext.dylib (no such file)",
+        previous="",
+        budget="",
+        merging=merging,
+    )
+
+    assert "new checkout that holds only committed files" in brief
+    assert "make the script that needs the file build it, and stage that script" in brief
+    assert "Run tests in the foreground" in brief
+
+
+def test_a_turn_that_only_built_an_ignored_file_is_told_the_check_will_not_have_it(
+    session, workspace, repo, root
+):
+    """blob-rust-terrain-108: two turns each built the missing library and left no change."""
+    commit_on(repo, "main", ".gitignore", "target/\n__pycache__/\n")
+    commit_on(repo, "main", "broken.txt", "main's change the branch collides with\n")
+    told: list[str] = []
+
+    def build_by_hand(*args, tree, refused, **kwargs) -> str:
+        told.append(refused)
+        for made in ("target/lib.dylib", "__pycache__/x.pyc"):
+            (tree / made).parent.mkdir()
+            (tree / made).write_text("built\n")
+        return "Built the library; it passes here."
+
+    with mock.patch.object(integration_merge_agent, "_run_agent", side_effect=build_by_hand):
+        for _ in range(2):
+            run_check(_only_tree(session, workspace))
+
+    first, second = told
+    assert first == ""
+    assert "gitignored files that no commit carries: target/." in second
+    assert "make the script that needs it build it" in second
+    assert "__pycache__" not in second
+    [card] = _cards(session, root)
+    assert "no commit carries: target/." in card.impact
+
+
+def test_a_turn_that_built_nothing_is_not_told_it_did(session, workspace, repo, root):
+    _carded(session, workspace, repo)
+    [card] = _cards(session, root)
+    assert "gitignored" not in card.impact
