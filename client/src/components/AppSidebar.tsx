@@ -55,6 +55,7 @@ import type { TicketStatusSummary } from "../api/types";
 import { railCounts } from "../lib/railCounts";
 import { followScreenArea } from "../lib/screenArea";
 import { runningTickets } from "../lib/runningTickets";
+import { revealWithin } from "../lib/scrollWithin";
 import type { SidebarEntry, ViewSummary } from "../lib/viewsApi";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { pushToast } from "../state/toastStore";
@@ -446,9 +447,10 @@ export function AppSidebar({
    *
    * Each section scrolls on its own, so an entry can sit below the fold of a
    * list that is itself entirely on screen, and nothing about the rail says so —
-   * on load the user would simply see no marked entry anywhere. `block:
-   * "nearest"` scrolls only as far as it must, so an entry already in view does
-   * not jump.
+   * on load the user would simply see no marked entry anywhere. `revealWithin`
+   * scrolls only as far as it must, so an entry already in view does not jump,
+   * and never past the panel, so a client embedded in the dashboard's Preview
+   * frame does not scroll the dashboard.
    *
    * Focus needs no equivalent: focusing an element scrolls its scroll containers
    * to reveal it, and every keyboard path into a row goes through `focus()`.
@@ -456,8 +458,9 @@ export function AppSidebar({
    */
   useEffect(() => {
     if (!isReady) return;
-    const current = panelRef.current?.querySelector<HTMLElement>("[aria-current]");
-    current?.scrollIntoView?.({ block: "nearest" });
+    const panel = panelRef.current;
+    const current = panel?.querySelector<HTMLElement>("[aria-current]");
+    if (panel && current) revealWithin(panel, current);
   }, [isReady, pathname]);
 
   const handleBlur = (event: FocusEvent<HTMLElement>) => {
