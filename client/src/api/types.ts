@@ -428,6 +428,60 @@ export interface TicketLedger {
 }
 
 /** One row from the raw ticket artifact feed (Artifacts tab). */
+/**
+ * Freshness vocabulary for a derived knowledge artifact (lg-code-knowledge-1189).
+ *
+ * Five members, one closed enum, never a boolean: a boolean has to compute FRESH
+ * as "no drifts found", which over an empty anchor list is true — absence of
+ * evidence reported as positive evidence. `unanchored` is the day-one state of
+ * nearly every document in the corpus, so it is the common case and not an edge.
+ */
+export type DocumentFreshnessState =
+  | "fresh"
+  | "drifted"
+  | "unanchored"
+  | "source_gone"
+  | "detector_unavailable";
+
+/** One anchored source file and how it stands against the checkout in front of us. */
+export interface DocumentAnchorDrift {
+  /** Repository-relative tracked path, as the anchor stored it. */
+  path: string;
+  drift: "changed" | "missing";
+}
+
+/**
+ * How a document stands against the sources it derives from, as it rides in on
+ * the row that carries the document. Recomputed server-side on every read.
+ */
+export interface DocumentFreshness {
+  state: DocumentFreshnessState;
+  /** When the anchor set was last written; null for a document never anchored. */
+  anchored_at: string | null;
+  anchor_count: number;
+  /** What MOVED, and nothing else; how many were read is `anchor_count`. */
+  drifts: DocumentAnchorDrift[];
+  /** Cited paths that resolve to no tracked file here, awaiting a human attestation. */
+  foreign_citations: string[];
+  /**
+   * How many of this document's OWN citations resolve to a file tracked in the
+   * repository — how many anchors a re-anchor would write right now. Distinct
+   * from `anchor_count`, which is how many were written at the last anchoring
+   * and is 0 for every never-anchored document. This is what tells a document
+   * that can be anchored this second apart from one that cites no source at
+   * all; both are `unanchored` with a count of 0.
+   *
+   * Optional, and read STRICTLY against 0 rather than through a `?? 0`: a
+   * payload that does not carry it must leave the re-anchor OFFERED. Withholding
+   * the only remedy in the product from a document that has one is the defect;
+   * offering it to a document that turns out to have nothing to anchor costs a
+   * refusal the server states in words.
+   */
+  anchorable_citation_count?: number;
+  /** One sentence naming why the state is what it is; "" when there is nothing to say. */
+  reason: string;
+}
+
 export interface TicketArtifactItem {
   id: string;
   kind: string;
@@ -451,6 +505,13 @@ export interface TicketArtifactItem {
   content_truncated?: boolean;
   /** UTF-8 size of the shortened `content`, beside `content_bytes` for the whole. */
   content_shown_bytes?: number;
+  /**
+   * How this row stands against the sources it derives from. Present only on
+   * documents (a run log has no anchor set), and it RIDES IN ON THE ROW: the
+   * chip never asks for it, because a per-row query over a 525-row feed is the
+   * design failing (the lg-code-knowledge-1149 precedent).
+   */
+  freshness?: DocumentFreshness;
 }
 
 export interface TicketArtifactsFeed {
@@ -948,6 +1009,8 @@ export interface TicketPlanDocument {
   kind: string;
   title: string;
   summary: string;
+  /** How the document stands against the sources it derives from; absent until the server says. */
+  freshness?: DocumentFreshness;
 }
 
 /**

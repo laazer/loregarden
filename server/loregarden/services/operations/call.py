@@ -28,6 +28,9 @@ from loregarden.services.operations.detached_orchestration_operations import (
 )
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
+from loregarden.services.operations.document_reanchor_operations import (
+    DOCUMENT_REANCHOR_OPERATIONS,
+)
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
 from loregarden.services.operations.finding_occurrence_operations import (
     FINDING_OCCURRENCE_OPERATIONS,
@@ -151,6 +154,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *WRONG_RESULT_OPERATIONS,
         *CHAT_TICKET_OPERATIONS,
         *TICKET_PLAN_OPERATIONS,
+        *DOCUMENT_REANCHOR_OPERATIONS,
     )
 }
 

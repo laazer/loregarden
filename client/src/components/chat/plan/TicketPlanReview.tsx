@@ -29,6 +29,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { PaneSkeleton } from "../../ui/PaneSkeleton";
 import { StaleReadNotice } from "../../ui/StaleReadNotice";
 import { StatusChip } from "../../ui/StatusChip";
+import { DocumentFreshnessChip } from "../../ui/DocumentFreshnessChip";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { Select } from "../../ui/Select";
@@ -241,7 +242,15 @@ function DocumentTable({
       <tbody>
         {documents.map((document) => (
           <tr key={document.ref} className="plan-review-row">
-            <td className="plan-review-doc-title">{document.title}</td>
+            <td className="plan-review-doc-title">
+              {document.title}
+              {/* In the same cell as the title (lg-code-knowledge-1189 D2/AC12):
+                  the third and last surface a person meets a document on. A
+                  document still being planned has no artifact row, so the server
+                  says nothing about it and the chip reads `Not anchored` — which
+                  is true of it. */}
+              <DocumentFreshnessChip freshness={document.freshness} />
+            </td>
             <td className="plan-review-type">{document.kind}</td>
             <td className="plan-review-ref">
               <Button

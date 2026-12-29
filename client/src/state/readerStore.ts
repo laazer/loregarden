@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import type { DocumentFreshness } from "../api/types";
+
 /**
  * The one place long prose opens to be read.
  *
@@ -33,6 +35,13 @@ export interface ReaderDocument {
    * `ReaderHost` fetches the rest and calls `completeDocument`.
    */
   partial?: ReaderPartial;
+  /**
+   * How the document stands against the sources it derives from, when the row
+   * that opened it carried one (lg-code-knowledge-1189). It travels WITH the
+   * document rather than being fetched here, which is what makes the listing row
+   * and the reader header read from one place.
+   */
+  freshness?: DocumentFreshness;
 }
 
 /** Where the rest of a shortened document lives, and how much of it is missing. */

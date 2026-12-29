@@ -52,6 +52,9 @@ from loregarden.services.dependency_invariants import (
     NO_WAIT_LOOP_THROUGH_A_PARENT,
 )
 from loregarden.services.diff_artifact_repair import DIFFS_SHOW_NO_DELETED_FILE_HEADER
+from loregarden.services.document_anchors.anchor_counts import (
+    ANCHOR_COUNTS_MATCH_THEIR_ANCHOR_ROWS,
+)
 from loregarden.services.done_ticket_blocks import (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
@@ -393,4 +396,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
     NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
     FIX_COVERAGE_POINTERS_RESOLVE,
+    ANCHOR_COUNTS_MATCH_THEIR_ANCHOR_ROWS,
 )

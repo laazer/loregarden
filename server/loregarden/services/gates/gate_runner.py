@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services import orchestration_capacity, verbatim_files
+from loregarden.services.document_anchors import freshness
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
@@ -49,6 +50,7 @@ from loregarden.services.orchestration_profile import (
 )
 from loregarden.services.runs.run_concurrency import gated_run, runs_writing_tree
 from loregarden.services.target_branch import TargetBranchError, target_branch_name
+from loregarden.services.tickets.ticket_documents import document_index
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -528,6 +530,77 @@ def _parent_lease_for_gates(
     return _ParentCapacity(lease_id=reservation.lease_id)
 
 
+#: The freshness states a transition gate refuses for: the three that say a
+#: source CHANGED. UNANCHORED is absent on purpose — see `_stale_documents`.
+GATE_REFUSING_FRESHNESS = frozenset(
+    {
+        freshness.DocumentFreshness.DRIFTED.value,
+        freshness.DocumentFreshness.SOURCE_GONE.value,
+        freshness.DocumentFreshness.DETECTOR_UNAVAILABLE.value,
+    }
+)
+
+
+def _stale_documents(session: Session, ticket: Ticket, repo_root: Path) -> GateRunResult | None:
+    """A refusal naming every derived document on this chain that is not FRESH, or None.
+
+    ONE CALL, INSIDE THIS MODULE — not a new gate module and not a second gate
+    registry (lg-code-knowledge-1189 AC7, and the ticket's own out-of-scope
+    list). The orchestrator already evaluates `run_transition_gates` on every
+    edge, so "called at every stage transition" needs no per-stage
+    configuration; following that seam beats making two conventions.
+
+    A document whose sources moved is a brief that no longer describes the code
+    the next stage is about to read, so the transition waits for a person to
+    re-anchor it rather than handing an agent a stale one.
+
+    THE REFUSAL SET IS NARROWER THAN "not FRESH", and deliberately narrower
+    than the read path's (spec artifact 7/8 REVISED). Only the three states
+    that say something CHANGED refuse; UNANCHORED never does. The party a
+    transition gate refuses is an orchestrator, which can re-anchor nothing,
+    and UNANCHORED is the state all 1,930 latest documents hold on the morning
+    this lands — 478 of which cite no path at all and so can never be anchored
+    (AC4 refuses an empty anchor set). Refusing on it stops the first
+    transition of effectively every ticket in the workspace, permanently rather
+    than until a queue is worked.
+
+    The read path stays wide: it withholds a non-FRESH body for EVERY state,
+    UNANCHORED included, while the listing still shows the row and its state.
+    The halves are asymmetric because they cost different things — a withheld
+    body costs the next stage a brief it can work without, a refused transition
+    costs it the ability to run at all.
+    """
+    # The predicate is `services/document_anchors/freshness.state_for`, reached
+    # through the listing so it runs ONCE for the whole chain against the tree
+    # the stage just wrote in — and called from inside this function, which is
+    # the whole of the gate. There is no anchor gate module and no second gate
+    # registry; following the seam that already runs on every edge beats making
+    # a second convention.
+    documents = [
+        item
+        for item in document_index(session, ticket, limit=None, repo_root=repo_root)
+        if str(item.get("freshness") or "") in GATE_REFUSING_FRESHNESS
+    ]
+    if not documents:
+        return None
+    named = "; ".join(
+        f"{item.get('title')} ({item.get('freshness')}, {item.get('external_id')}, "
+        f"artifact_id {item.get('artifact_id')})"
+        for item in documents
+    )
+    return GateRunResult(
+        ok=False,
+        outcome=GateOutcome.FAILED,
+        message=(
+            f"{len(documents)} document(s) on this ticket or its ancestors no longer stand "
+            f"against the sources they derive from, so the brief the next stage would be "
+            f"given may be wrong: {named}. Re-anchor each one with "
+            "loregarden_reanchor_document, which takes one artifact at a time and records "
+            "who said why."
+        ),
+    )
+
+
 def run_transition_gates(
     session: Session,
     profile: OrchestrationProfile,
@@ -562,6 +635,14 @@ def run_transition_gates(
             outcome=GateOutcome.FAILED,
             message=f"Workspace repo path does not exist: {repo_root}",
         )
+
+    # Before the configured commands, and before the capacity lease any of them
+    # would need: the freshness check costs one `git ls-files` and refuses on
+    # the control plane's own rows, so paying for the machine first would be
+    # queueing for a gate that may never run (lg-code-knowledge-1189 AC7).
+    stale = _stale_documents(session, ticket, repo_root)
+    if stale is not None:
+        return stale
 
     context = build_gate_context(
         workspace=workspace,

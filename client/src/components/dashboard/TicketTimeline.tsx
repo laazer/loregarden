@@ -20,6 +20,7 @@ import { StageFanoutPanel } from "../StageFanoutPanel";
 import { ChildStageBoard } from "./ChildStageBoard";
 import { BetweenVisits, useTicketHistoryLines, VisitHistory } from "./TimelineHistory";
 import { Button } from "../ui/Button";
+import { DocumentFreshnessChip } from "../ui/DocumentFreshnessChip";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { formatShortTime, openOutput, outputTitle } from "../../lib/ticketOutputs";
 import { KindTag, VerdictPill } from "./outputParts";
@@ -635,6 +636,15 @@ function OutputList({
             <KindTag item={item} />
             <span className="tl-output-title">{outputTitle(item)}</span>
             <VerdictPill item={item} />
+            {/* The fourth AC12 surface, and the one a person lands on first:
+                this row renders a document from the same feed as the Outputs
+                table, through the same `openOutput`, and carried its
+                `freshness` to the reader while showing none of it here — a
+                state reachable only by opening the document is "a staleness
+                badge the user must navigate to". The SAME component as the
+                other three, never a second spelling, and a `<span>` so it stays
+                non-interactive content inside this row's button. */}
+            {item.freshness ? <DocumentFreshnessChip freshness={item.freshness} /> : null}
           </Button>
         </li>
       ))}

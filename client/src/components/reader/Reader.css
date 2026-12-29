@@ -321,6 +321,23 @@ h4.sc-heading {
 @media (max-width: 640px) {
   .reader-header {
     padding: 14px 14px 10px 16px;
+    /* The actions row is unshrinkable, and on a document it holds four controls
+       (Source, Copy, Re-anchor…, close). At 390 that left the title 48px wide
+       over seven lines of about two characters each, against 148px for a
+       non-document row in the same table. The header wraps instead: the title
+       takes the width it needs, the actions take the line under it. */
+    flex-wrap: wrap;
+  }
+
+  .reader-heading {
+    flex-basis: 100%;
+  }
+
+  .reader-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+    margin-top: 10px;
   }
 
   .reader-body {

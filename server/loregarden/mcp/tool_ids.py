@@ -128,6 +128,7 @@ class McpTool(StrEnum):
     ATTACH_CHAT_IMAGE = "loregarden_attach_chat_image"
     RECORD_OCCURRENCE = "loregarden_record_occurrence"
     PROPOSE_TICKET_PLAN = "loregarden_propose_ticket_plan"
+    REANCHOR_DOCUMENT = "loregarden_reanchor_document"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -686,6 +687,15 @@ ORCHESTRATED_DENIED_MCP_ARGUMENTS: dict[McpTool, frozenset[str]] = {
     # closed ticket's clean checkout is what it is for — and only the argument
     # that drops the work-losing premises is a person's call.
     McpTool.RELEASE_TICKET_CHECKOUT: frozenset({"discard_uncommitted"}),
+    # `foreign_attested` IS the per-document human attestation AC6 requires
+    # (lg-code-knowledge-1189): a person saying this prose derives from no file
+    # in this repository, which no check can tell apart from a file this
+    # repository deleted. An agent that may set it attests to its own
+    # documents, and the body the read path withholds from it unlocks on the
+    # next turn. The tool itself stays available — re-anchoring a drifted
+    # all-local document is ordinary agent work, and the gate's own refusal
+    # text points agents at it — and only the attestation is a person's call.
+    McpTool.REANCHOR_DOCUMENT: frozenset({"foreign_attested"}),
 }
 
 #: Why each tool's arguments above are denied, in the words the refused caller
@@ -703,6 +713,11 @@ ORCHESTRATED_DENIAL_REASONS: dict[McpTool, str] = {
     "without the argument to clear a checkout that holds nothing, and end `blocked` with a "
     "`decision` whose option is the `loregarden-cli.sh mcp call "
     "loregarden_release_ticket_checkout ticket_id=<id> discard_uncommitted=true` command.",
+    McpTool.REANCHOR_DOCUMENT: "it is the per-document attestation that a human derived "
+    "this prose from no file tracked here, which is a person's call and not an orchestrated "
+    "run's. Call the tool without the argument to re-anchor what does resolve locally, and "
+    "end `blocked` with a `decision` whose option is the `loregarden-cli.sh mcp call "
+    "loregarden_reanchor_document artifact_id=<id> foreign_attested=true` command.",
 }
 
 

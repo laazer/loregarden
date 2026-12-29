@@ -86,7 +86,11 @@ NEEDS_A_TICKET_CHECKOUT = "loregarden_settle_criterion"
 #   to a caller outside this process. test_external_harness.py drives both over MCP.
 #   loregarden_read_artifact -> needs the id of a row written earlier in the same run,
 #   which the argument table is built before; test_mcp_documents writes one and reads it.
-NEEDS_A_WRITTEN_ARTIFACT = "loregarden_read_artifact"
+#   loregarden_reanchor_document -> needs a written document AND a git checkout whose
+#   tracked files its body cites, since the anchor set is derived from those citations
+#   and hashed against that tree; the seed has no such pairing. test_document_anchors_
+#   reanchor.py drives every arm of it against a real checkout.
+NEEDS_A_WRITTEN_ARTIFACT = frozenset({"loregarden_read_artifact", "loregarden_reanchor_document"})
 #   loregarden_merge_pull_request -> merges only a PR GitHub says can merge now, so a
 #   well-formed call needs a git repository and a GitHub answering for it; the seed
 #   has neither, and its honest answer here is a refusal. test_pull_request_merge.py
@@ -646,6 +650,11 @@ def _feature_loop_chat(client: TestClient) -> str:
     return chat_session_id
 
 
+@pytest.mark.slow(
+    reason="it calls every advertised MCP tool over JSON-RPC through a real TestClient — "
+    "about 120 round trips — and what it exists to assert is that the WHOLE surface is "
+    "wired, so it cannot be split without losing the question"
+)
 def test_every_advertised_tool_is_callable(client: TestClient, isolated_db, tmp_path):
     """Call each tool once with well-formed args; none may return a JSON-RPC error.
 
@@ -828,7 +837,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db, tmp_
         *WRITES_A_REPOSITORY_ON_DISK,
         NEEDS_AN_UNDECIDED_FINDING,
         NEEDS_A_TICKET_CHECKOUT,
-        NEEDS_A_WRITTEN_ARTIFACT,
+        *NEEDS_A_WRITTEN_ARTIFACT,
         NEEDS_A_MERGEABLE_PULL_REQUEST,
         *NEEDS_AN_EXTERNAL_HARNESS_RUN,
         *NEEDS_A_DISPATCHED_SURVEY_PASS,

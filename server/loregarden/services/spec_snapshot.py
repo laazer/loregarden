@@ -54,6 +54,14 @@ class SpecSnapshot(BaseModel):
     description_sha: str
     criteria: tuple[str, ...]
     documents: dict[str, str]
+    #: Each document's anchor freshness state at dispatch, by artifact id
+    #: (lg-code-knowledge-1189). The snapshot is what a run was GIVEN, and a
+    #: document that changed state between two runs was a different brief — one
+    #: run got its body and the other got the state instead. Outside `digest`
+    #: on purpose: freshness moves when a source file moves, which is not the
+    #: spec changing underneath a run, and treating it as one would hold a pass
+    #: every time somebody edited a file the brief cites.
+    document_freshness: dict[str, str] = {}
 
     def digest(self) -> str:
         canonical = self.model_dump_json(include={"description_sha", "criteria"}) + "".join(
@@ -98,10 +106,14 @@ class SpecDrift:
 
 def spec_snapshot(session: Session, ticket: Ticket) -> SpecSnapshot:
     """The ticket's spec as a run dispatched now would be given it."""
+    listed = document_index(session, ticket)
     return SpecSnapshot(
         description_sha=hashlib.sha256((ticket.description or "").encode()).hexdigest(),
         criteria=tuple(load_criteria(ticket.acceptance_criteria_json)),
-        documents={item["artifact_id"]: item["title"] for item in document_index(session, ticket)},
+        documents={item["artifact_id"]: item["title"] for item in listed},
+        document_freshness={
+            item["artifact_id"]: str(item["freshness"]) for item in listed if item.get("freshness")
+        },
     )
 
 

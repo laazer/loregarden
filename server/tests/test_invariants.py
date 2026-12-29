@@ -54,6 +54,7 @@ from loregarden.services.parallel_queue import ParallelQueueService, claim_free_
 from loregarden.services.queue_slot_claims import RESERVATION_GRACE
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.testing.factories import make_ticket
+from sqlalchemy import text as sql_text
 from sqlmodel import Session, col, select
 
 # REPO_ROOT is imported for its absence: the prevention-pointer check must NOT
@@ -1136,3 +1137,118 @@ def test_a_prevention_pointer_that_names_nothing_in_its_own_tree_still_fails():
     renamed = replace(invariant, prevented_by=f"{module}::test_renamed_out_from_under_it")
     with pytest.raises(AssertionError, match="has no test_renamed_out_from_under_it"):
         test_every_defect_invariant_points_at_a_prevention_test_that_exists(renamed)
+
+
+# ==========================================================================
+# lg-code-knowledge-1189 AC5 — the denormalised anchor count reconciles
+#
+# SQLite's CHECK cannot reference another table, so `document_anchorings`
+# carries `anchor_count` as a column beside the rows it counts. A number
+# maintained in two places drifts, and a drifted count is a freshness claim made
+# against a count nobody checked — so the CHECK is only half the fix and this
+# invariant is the other half.
+# ==========================================================================
+
+ANCHOR_COUNT_INVARIANT = "anchor_counts_match_their_anchor_rows"
+
+
+def _anchor_count_invariant() -> Invariant:
+    return next(i for i in INVARIANTS if i.name == ANCHOR_COUNT_INVARIANT)
+
+
+@pytest.fixture(name="skewed_anchoring")
+def skewed_anchoring_fixture(db_session: Session) -> str:
+    """One anchoring row claiming three anchors and holding one.
+
+    Built in the fixture, not the test body: a setup failure in a test body is
+    indistinguishable from the detector failing to find anything.
+    """
+    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+    ticket = make_ticket(db_session, workspace_id=workspace.id, title="Anchored document")
+    artifact = Artifact(
+        ticket_id=ticket.id,
+        run_id=None,
+        kind="finding",
+        title="Prior art",
+        content_json=json.dumps({"format": "markdown", "body": "`pkg/widget.py`"}),
+    )
+    db_session.add(artifact)
+    db_session.commit()
+    db_session.execute(
+        sql_text(
+            "INSERT INTO document_anchorings "
+            "(id, artifact_id, anchored_at, anchored_by, body_hash, anchor_count, state, "
+            " foreign_citation_count) "
+            "VALUES ('skew-1', :artifact, '2026-12-01T00:00:00', 'operator', 'beef', 3, "
+            " 'drifted', 0)"
+        ),
+        {"artifact": artifact.id},
+    )
+    db_session.execute(
+        sql_text(
+            "INSERT INTO document_anchors (id, anchoring_id, path, blob_hash, resolution) "
+            "VALUES ('skew-anchor-1', 'skew-1', 'pkg/widget.py', 'deadbeef', 'exact')"
+        )
+    )
+    db_session.commit()
+    return "skew-1"
+
+
+def test_the_anchor_count_invariant_detects_a_skewed_count(db_session: Session, skewed_anchoring):
+    invariant = _anchor_count_invariant()
+
+    found = invariant.detect(db_session)
+
+    assert [violation.subject_id for violation in found] == [skewed_anchoring]
+    assert "3" in found[0].detail and "1" in found[0].detail
+
+
+def test_the_anchor_count_repair_rewrites_the_column_from_the_rows(
+    db_session: Session, skewed_anchoring
+):
+    """The repair direction matters: the ROWS are the fact and the column is the
+    copy, so the column is rewritten. A repair that deleted anchor rows to match
+    the column would converge too, and would destroy the anchor set."""
+    invariant = _anchor_count_invariant()
+
+    repaired = invariant.repair(db_session, invariant.detect(db_session))
+
+    assert repaired == 1
+    assert (
+        db_session.execute(
+            sql_text("SELECT anchor_count FROM document_anchorings WHERE id = :id"),
+            {"id": skewed_anchoring},
+        ).scalar_one()
+        == 1
+    )
+    assert (
+        db_session.execute(
+            sql_text("SELECT COUNT(*) FROM document_anchors WHERE anchoring_id = :id"),
+            {"id": skewed_anchoring},
+        ).scalar_one()
+        == 1
+    )
+
+
+def test_the_anchor_count_repair_converges(db_session: Session, skewed_anchoring):
+    """One pass leaves nothing for the next."""
+    invariant = _anchor_count_invariant()
+    invariant.repair(db_session, invariant.detect(db_session))
+
+    assert invariant.detect(db_session) == []
+
+
+def test_the_anchor_count_repair_never_stamps_a_row_fresh(db_session: Session, skewed_anchoring):
+    """AC10's other half, asserted where the repair lives. The reconciler's job
+    is the COUNT; a repair that also "tidied" the state to fresh would be the
+    bulk re-anchor AC9 forbids, arriving as a maintenance pass."""
+    invariant = _anchor_count_invariant()
+    invariant.repair(db_session, invariant.detect(db_session))
+
+    assert (
+        db_session.execute(
+            sql_text("SELECT state FROM document_anchorings WHERE id = :id"),
+            {"id": skewed_anchoring},
+        ).scalar_one()
+        == "drifted"
+    )

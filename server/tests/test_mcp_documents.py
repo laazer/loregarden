@@ -191,7 +191,13 @@ def test_read_returns_the_body_and_flags_a_superseded_version(db_session):
     new = _write(db_session, tree["feature"], "Spec", "new body")
 
     stale = _call(db_session, McpTool.READ_ARTIFACT, {"artifact_id": old["artifact_id"]})
-    assert stale["content"]["body"] == "old body"
+    # The BODY is withheld from an agent while the document is not FRESH, and
+    # neither version has been anchored (lg-code-knowledge-1189 AC7). What the
+    # criterion pins here is the version answer, which is served either way: a
+    # reader handed an old id must be told, whatever the anchor state.
+    assert stale["content"]["state"] == "unanchored"
+    assert "old body" not in json.dumps(stale)
+    assert stale["freshness"]["state"] == "unanchored"
     assert stale["is_latest"] is False
     assert stale["latest_artifact_id"] == new["artifact_id"]
 
@@ -303,5 +309,13 @@ def test_get_ticket_indexes_ancestor_documents_but_not_run_output(db_session):
             "title": "Architecture",
             "summary": "model",
             "delivery": {"critical": False, "frequency": "first_turn_only", "mode": "pointer"},
+            # Every document in the index carries how it stands against the
+            # sources it derives from (lg-code-knowledge-1189 AC7). The LISTING
+            # refuses nothing: a row missing from it is an absence nobody can
+            # diagnose. Nothing anchors it here, so it is `unanchored` — the
+            # day-one state of the whole corpus.
+            "freshness": "unanchored",
+            "anchored_at": None,
+            "anchor_count": 0,
         }
     ]
