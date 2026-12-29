@@ -63,6 +63,7 @@ from loregarden.services.doctor_gate_commands import (
     unresolved_gate_commands,
 )
 from loregarden.services.doctor_landings import check_landed_files_reach_base
+from loregarden.services.doctor_live_prompts import check_live_prompts_current
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
 from loregarden.services.doctor_primary_checkout_migrations import (
     check_primary_checkout_migrations,
@@ -936,6 +937,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.PRIMARY_CHECKOUT_MIGRATIONS: check_primary_checkout_migrations,
     DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
     DoctorCheck.UNRUN_GATES: check_unrun_gates,
+    DoctorCheck.LIVE_PROMPTS_CURRENT: check_live_prompts_current,
     DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
 }
 

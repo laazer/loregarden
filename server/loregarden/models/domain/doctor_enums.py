@@ -137,3 +137,7 @@ class DoctorCheck(str, Enum):
     #: retrying by itself, or out of retries and waiting for a person
     #: (`services.doctor_unrun_gates`).
     UNRUN_GATES = "unrun_gates"
+    #: A built-in agent or skill whose live row no longer says what its file
+    #: says, because the file was edited without a migration to copy it in. The
+    #: agent runs on the old text (`services.doctor_live_prompts`).
+    LIVE_PROMPTS_CURRENT = "live_prompts_current"
