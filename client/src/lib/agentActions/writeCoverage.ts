@@ -41,6 +41,10 @@ const DRAFT = "computes or drafts; nothing is saved";
 export const API_WRITE_COVERAGE = {
   // Tickets
   createTicket: { kind: "mcp_tool", tool: "loregarden_create_ticket" },
+  // One document per call, and the anchor set is derived from its own citations
+  // rather than supplied — so the MCP tool and this route take the same three
+  // arguments and neither can reach a second document (lg-code-knowledge-1189).
+  reanchorDocument: { kind: "mcp_tool", tool: "loregarden_reanchor_document" },
   // Reference library: an agent links or unlinks with loregarden_survey_queue
   // (action link_initiative / unlink_initiative), the same service write.
   linkSourceInitiative: { kind: "mcp_tool", tool: "loregarden_survey_queue" },

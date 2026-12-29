@@ -1,0 +1,64 @@
+/*
+ * The re-anchor panel's own rules (lg-code-knowledge-1189).
+ *
+ * Every colour and size comes from a theme token: the drift list is read beside
+ * the document it is about, so it has to sit in the same palette as the reader
+ * it opens over.
+ */
+
+.anchor-drift-list {
+  margin: 10px 20px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-small);
+}
+
+/* What happened to one anchored file, in its own word, beside its path. */
+.anchor-drift-word {
+  font-family: var(--ui);
+  color: var(--fg-muted);
+}
+
+.anchor-drift-empty {
+  margin: 10px 20px;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.anchor-attest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 20px;
+  font-size: var(--fs-small);
+}
+
+.anchor-foreign-list {
+  margin: 0;
+  padding-left: 26px;
+  color: var(--fg-muted);
+}
+
+.anchor-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 20px;
+  font-size: var(--fs-small);
+}
+
+/* The attestation command, for a person to copy into a terminal. The panel
+   cannot make the attestation itself (DocumentReanchorModal.tsx), so the one
+   thing it owes the operator is a command they can run without retyping it. */
+.anchor-attest-command {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  word-break: break-all;
+}

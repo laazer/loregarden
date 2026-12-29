@@ -117,6 +117,7 @@ import type {
   RunMessage,
   TicketLedger,
   TicketArtifactItem,
+  DocumentFreshness,
   TicketArtifactsFeed,
   HandoffFeed,
   McpServerInput,
@@ -317,6 +318,25 @@ export const api = {
   /** One artifact with the whole of its content — the feed's rows are bounded. */
   ticketArtifact: (ticketId: string, artifactId: string) =>
     request<TicketArtifactItem>(`/api/tickets/${ticketId}/artifacts/${artifactId}`),
+  /**
+   * Re-derive and store ONE document's anchor set (lg-code-knowledge-1189).
+   *
+   * One artifact in the path and no selector anywhere: a call that could reach
+   * more than one document is the mass stamp-with-no-witness AC9 forbids. The
+   * anchor list is derived server-side from the document's own citations, so
+   * there is nothing here for a caller to hand-list.
+   */
+  /**
+   * Re-derive ONE document's anchor set. There is no `foreign_attested` here:
+   * the route withdraws it, because no loopback HTTP request can show that a
+   * person rather than an agent sent it (`api/tickets.py::DocumentReanchorRequest`).
+   * Attesting is a CLI call a person makes; `DocumentReanchorModal` prints it.
+   */
+  reanchorDocument: (ticketId: string, artifactId: string, body: { reason: string }) =>
+    request<{ artifact_id: string; freshness: DocumentFreshness }>(
+      `/api/tickets/${ticketId}/artifacts/${artifactId}/reanchor`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   /** Newest first: one ticket's handoffs, one workspace's, or (neither given) every workspace's; `q` narrows by agent or ticket. */
   handoffs: (scope: { ticketId?: string | null; workspace?: string; q?: string }) => {
     const q = new URLSearchParams();

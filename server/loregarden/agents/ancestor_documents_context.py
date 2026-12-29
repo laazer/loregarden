@@ -53,6 +53,7 @@ from typing import Any
 from loregarden.agents.prompt_blocks import ProducedValue
 from loregarden.config import settings
 from loregarden.models.domain import Ticket
+from loregarden.models.domain.document_anchor_enums import DocumentFreshness
 from loregarden.services.tickets.document_delivery import (
     DeliveryFrequency,
     DeliveryMode,
@@ -225,8 +226,31 @@ def _render(document: _Document, *, body: str = "", note: str = "") -> str:
     return "\n".join([*lines, *([note] if note else []), content])
 
 
+def _not_fresh(document: _Document) -> str:
+    """ "" when this document's body may be served to an agent, else why it may not.
+
+    The freshness state rode in on the listing row (`document_index`), so this
+    costs no read of its own. A document that is not FRESH renders as a POINTER
+    carrying its state: it may no longer describe the sources it was derived
+    from, and a stage prompt is the one place a stale brief does the most damage
+    (lg-code-knowledge-1189 AC7).
+    """
+    state = str(document.item.get("freshness") or "")
+    if not state or state == DocumentFreshness.FRESH.value:
+        return ""
+    return (
+        f"Body withheld: this document's anchor state is `{state}`, so it may no longer "
+        "describe the sources it derives from. Its summary and id are below; an operator "
+        "re-anchors it per document before an agent is served its text."
+    )
+
+
 def _candidates(session: Session, document: _Document) -> Iterator[str]:
     """The renderings of *document* to try, most complete first."""
+    withheld = _not_fresh(document)
+    if withheld:
+        yield _render(document, note=withheld)
+        return
     if document.delivery.mode == DeliveryMode.INLINE:
         body = document_body(session, document.artifact_id)
         if body.strip():

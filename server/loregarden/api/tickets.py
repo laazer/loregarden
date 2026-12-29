@@ -11,6 +11,7 @@ from loregarden.db.session import get_session
 from loregarden.models.domain import (
     AdvanceStageRequest,
     AgentRun,
+    Artifact,
     BlockedOn,
     FinalizeHierarchyRequest,
     FinalizeHierarchyResponse,
@@ -45,7 +46,7 @@ from loregarden.services.dependency_hold import (
 from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.hierarchy_service import build_tree
 from loregarden.services.initiative_coverage import covered_ticket_ids, members_among
-from loregarden.services.operations import OperationId
+from loregarden.services.operations import OperationId, Transport
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.path_browser import (
@@ -544,6 +545,83 @@ def get_ticket_artifact_detail(
         session,
         OperationId.ARTIFACT_DETAIL,
         {"ticket_id": ticket_id, "artifact_id": artifact_id},
+    )
+
+
+class DocumentReanchorRequest(
+    OperationBody,
+    operation=OperationId.DOCUMENT_REANCHOR,
+    supplied={"artifact_id", "actor"},
+    hidden={"foreign_attested"},
+    extra="forbid",
+):
+    """What the operator witnessed ONE document's re-anchor with. `artifact_id`
+    is supplied from the path.
+
+    **`foreign_attested` is not offered here**, the way `WorkspaceCreateBody`
+    does not offer `create_github`: an argument only a person may supply cannot
+    be offered on a route that cannot tell who is calling.
+    `Caller(transport=Transport.REST)` is `orchestrated=False` for everyone
+    (`api.operation_routes._REST`), and nothing in a loopback HTTP request
+    distinguishes a browser operator from an orchestrated agent's own POST to
+    the dev server it runs inside — a header would be asserted by the same
+    caller it is meant to screen. So the MCP transport's
+    `ORCHESTRATED_DENIED_MCP_ARGUMENTS` entry cannot be mirrored here; the
+    field is withdrawn instead. `foreign_attested` is AC6's per-document human
+    attestation.
+
+    **`actor` is SUPPLIED, not hidden**, and that distinction is the whole of
+    it. Hiding it left `DocumentReanchorArgs.actor` on its shared default, so a
+    POST with no actor field at all still wrote `anchored_by = "operator"` —
+    the route naming a person it cannot establish, which is the same defect as
+    letting the caller name one, reached by doing nothing. The route therefore
+    records the only thing it can establish: that the call arrived over this
+    transport. `Transport.REST.value` and not a literal, so the recorded word
+    cannot drift from the transport it names. The shared `"operator"` default
+    stays for MCP and the CLI, where `LOREGARDEN_MCP_ORCHESTRATED`'s absence
+    does establish that a person is calling.
+
+    Attesting is therefore `loregarden-cli.sh mcp call
+    loregarden_reanchor_document artifact_id=<id> foreign_attested=true`, run
+    by a person at a terminal, which is not orchestrated and is the command the
+    MCP refusal already names. `DocumentReanchorModal` prints it.
+
+    `extra="forbid"` and not the default ignore: a request carrying
+    `foreign_attested` would otherwise get a 200 with the field dropped, and an
+    operator who believed they had attested would be told the re-anchor
+    succeeded while the document stayed UNANCHORED — the silent failure this
+    repository refuses, on the one field where it would be read as the opposite
+    of what happened."""
+
+
+@router.post("/{ticket_id}/artifacts/{artifact_id}/reanchor", response_model=dict)
+def reanchor_ticket_document(
+    ticket_id: str,
+    artifact_id: str,
+    body: DocumentReanchorRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """Re-derive and store ONE document's anchor set, and return its new state.
+
+    One artifact in the path, and no bulk form anywhere (AC9): a route that took
+    a selector would be the mass stamp-with-no-witness this ticket exists to
+    forbid, and a later multi-select would reach for it first.
+
+    A refusal is a 400 carrying the service's own sentence, which names the
+    vanished file and the remedy, or asks for the witness. The operator reads
+    that sentence in the modal, so a generic message would send them to look for
+    the moved file themselves.
+    """
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None or artifact.ticket_id != ticket_id:
+        raise HTTPException(404, f"Artifact not found on this ticket: {artifact_id}")
+    return run_rest_operation(
+        session,
+        OperationId.DOCUMENT_REANCHOR,
+        # `actor` beside `artifact_id`: both are things the ROUTE knows and the
+        # body may not carry. See `DocumentReanchorRequest` for why this
+        # transport may not name a person.
+        {"artifact_id": artifact_id, "actor": Transport.REST.value, **body.model_dump()},
     )
 
 

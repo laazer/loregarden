@@ -264,6 +264,11 @@ class OperationId(StrEnum):
     TICKET_PLAN_DRAFT_UPDATE = "ticket_plan_draft_update"
     TICKET_PLAN_COMMIT = "ticket_plan_commit"
 
+    #: Re-deriving and storing one document's anchor set
+    #: (`document_reanchor_operations.py`), run by the MCP tool and the
+    #: artifact's REST route alike.
+    DOCUMENT_REANCHOR = "document_reanchor"
+
 
 @dataclass(frozen=True)
 class TicketNamedRefusal:

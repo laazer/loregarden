@@ -7,6 +7,7 @@ import { placeOutputs } from "../../lib/ticketTimeline";
 import { formatLocalTimestamp, parseTimestamp } from "../../lib/timestamps";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { DocumentFreshnessChip } from "../ui/DocumentFreshnessChip";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { Select } from "../ui/Select";
@@ -253,6 +254,16 @@ export function TicketOutputs({ ticketId, isActive }: { ticketId: string; isActi
                   >
                     <span className="out-title-text">{outputTitle(item)}</span>
                     <VerdictPill item={item} />
+                    {/* In the Title cell, beside the title it qualifies, and not
+                        a sixth sortable column: the feed is p90 115 rows and max
+                        525 while documents are p90 1 per ticket, so a column
+                        would be blank on about 99% of rows — and it would push
+                        the chip away from the title, which is the one thing
+                        lg-code-knowledge-1189 AC12 forbids. Rendered only for a
+                        row the server gave a freshness for, which is documents:
+                        a run log has no anchor set and nothing to be stale
+                        about. */}
+                    {item.freshness ? <DocumentFreshnessChip freshness={item.freshness} /> : null}
                   </Button>
                 </td>
                 <td className="out-col-stage">{stage || "—"}</td>

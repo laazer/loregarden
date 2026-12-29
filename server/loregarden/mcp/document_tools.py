@@ -6,7 +6,15 @@ Three tools, registered in `tool_registry.EXTENDED_TOOLS` rather than in the
 - `loregarden_write_document` stores a markdown document on any ticket —
   initiative and milestone included — without an orchestration run.
 - `loregarden_list_artifacts` lists what a ticket and its ancestors carry.
-- `loregarden_read_artifact` returns one artifact in full.
+- `loregarden_read_artifact` returns one artifact in full — withholding a
+  document's BODY while its anchor state is not FRESH, and naming the state
+  instead (lg-code-knowledge-1189). This is the agent read path; the reader
+  serves a person the body either way, because only an operator can re-anchor.
+
+A fourth tool is declared here too — `loregarden_reanchor_document` — but runs
+through `DOCUMENT_REANCHOR`
+(`services.operations.document_reanchor_operations`), the same operation the
+artifact's REST route runs, rather than through `HANDLERS` below.
 
 The logic lives in `services.tickets.ticket_documents`; this module is schema and JSON.
 Argument normalizers live beside the other table residents in `tool_args`.
@@ -21,6 +29,9 @@ from sqlmodel import Session
 
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import boolean_prop, enum_string_prop, string_prop, tool_schema
+from loregarden.models.domain import Artifact
+from loregarden.models.domain.document_anchor_enums import DocumentFreshness
+from loregarden.services.document_anchors import freshness
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.tickets.document_delivery import (
     DeliveryFrequency,
@@ -105,6 +116,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             required=["artifact_id"],
         ),
     },
+    {
+        "name": McpTool.REANCHOR_DOCUMENT,
+        "description": (
+            "Re-derive and store ONE document's anchor set: the content hash of every "
+            "source file its own prose cites. One artifact per call — there is no bulk "
+            "form and no selector, because a command that marks every document fresh at "
+            "once is a stamp with no witness at scale. The anchor list is derived from "
+            "the body's citations and cannot be supplied. Refused while the body has not "
+            "changed and no reason is recorded, and refused outright while any already-"
+            "anchored source file has been deleted, which is resolved only by editing "
+            "the document so it no longer derives from that file."
+        ),
+        # Runs through DOCUMENT_REANCHOR (services.operations.document_reanchor_operations):
+        # its input schema is generated from that operation's args model, below.
+    },
 ]
 
 
@@ -146,7 +172,46 @@ def write_document_tool(session: Session, arguments: dict[str, Any]) -> str:
 
 
 def read_artifact_tool(session: Session, arguments: dict[str, Any]) -> str:
-    return json.dumps(read_artifact(session, arguments["artifact_id"]), indent=2)
+    """One artifact in full — unless it is a document that is not FRESH.
+
+    THIS is the agent read path (lg-code-knowledge-1189 AC7), and the refusal
+    belongs here rather than in `ticket_documents.read_artifact` or
+    `document_body`: a person reads a document's body through those too, and the
+    operator is the only party who can re-anchor one. Refusing them would make
+    the whole retrofitted corpus unreadable and therefore unfixable.
+
+    The refusal is a VALUE and never an exception. This runs inside stage-prompt
+    assembly for every stage of every ticket, so an exception here is a total
+    outage rather than a failed check — and it never returns an empty body,
+    which would be indistinguishable from a document that has none.
+    """
+    payload = read_artifact(session, arguments["artifact_id"])
+    artifact = session.get(Artifact, arguments["artifact_id"])
+    # Documents only. A log, a diff or a test result derives from no source
+    # file, so it has no anchor set to be stale against and withholding one
+    # would empty every evidence read in the product.
+    if artifact is None or not freshness.is_document(artifact):
+        return json.dumps(payload, indent=2)
+    status = freshness.state_for(session, artifact, freshness.repo_root_for_read())
+    # `as_wire` and not a fourth hand-built spelling: a copy here dropped
+    # `drifts` and `foreign_citations`, so the agent reading a withheld
+    # document could not see WHICH source had moved or which citation wanted
+    # attesting — the two things that say what to do about it.
+    payload["freshness"] = freshness.as_wire(status)
+    if status.state is not DocumentFreshness.FRESH:
+        payload["content"] = {
+            "withheld": (
+                f"This document's body is not served to an agent while its anchor state is "
+                f"{status.state.value}: it may no longer describe the sources it was "
+                f"derived from. {status.reason}"
+            ),
+            "state": status.state.value,
+            "remedy": (
+                "An operator re-anchors it per document with loregarden_reanchor_document, "
+                "or reads it in the Loregarden reader, where the body is still served."
+            ),
+        }
+    return json.dumps(payload, indent=2)
 
 
 HANDLERS = {

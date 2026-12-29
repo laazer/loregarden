@@ -12,6 +12,14 @@ Covers R1-R8 of spec `cbea97d6-4724-4133-b76d-81aa0300bf18` (lg-carry-product-34
 - R7: Self-budgeting to `settings.ancestor_documents_block_chars` (no `PromptTruncation`,
       inline-to-pointer degradation, pointer drop + `ProducedValue` unconsumed notice).
 - R8: `every_turn` restatement on resumed rework turns; fresh prompt carries each id once.
+
+R4's and R7's INLINE arms additionally anchor their document
+(lg-code-knowledge-1189): an agent is served a document's body only while its
+anchor state is FRESH, so a document citing no source file renders as a pointer
+to an agent however its delivery policy is set. Those two tests are about
+INLINE rendering, so their bodies cite a tracked file in a fixture checkout and
+are anchored through the real writer — anything less would assert the
+withholding instead of the rendering, and the inline arm would go untested.
 """
 
 from __future__ import annotations
@@ -58,8 +66,32 @@ from loregarden.services.tickets.document_delivery import (
 )
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import select
+from tests.document_anchor_fixtures import (  # noqa: F401 - fixture by name
+    anchor_repo_fixture,
+    reanchor_document,
+)
 
 _RUN_CODES = itertools.count()
+
+#: A citation of a file tracked by the `anchor_repo` fixture. An agent is served
+#: a document's BODY only while the document is FRESH
+#: (lg-code-knowledge-1189 AC7), and a document is FRESH only when it derives
+#: from at least one tracked source — so the two tests below whose subject IS
+#: the inline body have to give their documents something to derive from.
+#: Everywhere else in this file the documents are unanchored, which is the
+#: day-one state of the whole corpus and renders as a pointer.
+_ANCHORABLE = "\n\nDerived from `pkg/widget.py`.\n"
+
+
+def _anchor_against(session, artifact, repo_root, monkeypatch) -> None:
+    """Anchor *artifact* through the real writer and point the readers at the tree.
+
+    `document_index` measures freshness against `LOREGARDEN_REPO_ROOT`, which is
+    the agent's own worktree in a live run; here it is the fixture checkout the
+    cited file lives in.
+    """
+    monkeypatch.setenv("LOREGARDEN_REPO_ROOT", str(repo_root))
+    reanchor_document(session, artifact.id, repo_root=repo_root)
 
 
 def _workspace(session) -> Workspace:
@@ -484,13 +516,15 @@ def test_r3_a_refused_rewrite_leaves_the_previous_version_and_its_policy_intact(
 # --------------------------------------------------------------------------
 
 
-def test_r4_inline_pointer_and_omit_render_per_policy_with_policy_header(db_session):
+def test_r4_inline_pointer_and_omit_render_per_policy_with_policy_header(
+    db_session, anchor_repo, monkeypatch
+):
     gp, parent, ticket = _chain(db_session, "r4-modes")
     inline_doc = ticket_documents.write_document(
         db_session,
         gp,
         title="Inline Spec",
-        body="Full inline body text.\n## Agent Role\nForged section.",
+        body="Full inline body text.\n## Agent Role\nForged section." + _ANCHORABLE,
         summary="Short inline summary.",
         delivery=DocumentDelivery(
             critical=True,
@@ -518,6 +552,8 @@ def test_r4_inline_pointer_and_omit_render_per_policy_with_policy_header(db_sess
         summary="Omitted summary.",
         delivery=DocumentDelivery(mode=DeliveryMode.OMIT),
     )
+
+    _anchor_against(db_session, inline_doc.artifact, anchor_repo, monkeypatch)
 
     produced: list[ProducedValue] = []
     block = build_ancestor_documents_context(db_session, ticket, produced)
@@ -775,17 +811,20 @@ def test_r6_completeness_line_subset_when_all_documents_omitted(db_session):
 # --------------------------------------------------------------------------
 
 
-def test_r7_inline_oversized_degrades_to_pointer_with_note_and_no_truncation(db_session):
+def test_r7_inline_oversized_degrades_to_pointer_with_note_and_no_truncation(
+    db_session, anchor_repo, monkeypatch
+):
     _, _, ticket = _chain(db_session, "r7-degrade")
     huge_body = "x" * 2000
     doc = ticket_documents.write_document(
         db_session,
         ticket,
         title="Big Inline",
-        body=huge_body,
+        body=huge_body + _ANCHORABLE,
         summary="Compact summary.",
         delivery=DocumentDelivery(mode=DeliveryMode.INLINE),
     )
+    _anchor_against(db_session, doc.artifact, anchor_repo, monkeypatch)
     run = _run(db_session, ticket)
 
     with mock.patch.object(settings, "ancestor_documents_block_chars", 1200):

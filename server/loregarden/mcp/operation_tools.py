@@ -110,6 +110,8 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.RECORD_OCCURRENCE.value: OperationId.FINDING_OCCURRENCE_RECORD,
     # A ticket tree for the operator to review in the chat's card.
     McpTool.PROPOSE_TICKET_PLAN.value: OperationId.TICKET_PLAN_PROPOSE,
+    # Re-deriving and storing one document's anchor set (lg-code-knowledge-1189).
+    McpTool.REANCHOR_DOCUMENT.value: OperationId.DOCUMENT_REANCHOR,
 }
 
 

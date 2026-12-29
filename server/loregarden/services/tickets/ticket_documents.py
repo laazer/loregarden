@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import Artifact, EventType, Ticket
 from loregarden.services.artifact_kind_owners import refuse_if_writer_owned
+from loregarden.services.document_anchors import freshness
 from loregarden.services.tickets.document_delivery import (
     DeliveryPatch,
     DocumentDelivery,
@@ -297,7 +299,11 @@ def list_artifacts(
 
 
 def document_index(
-    session: Session, ticket: Ticket, *, limit: int | None = 20
+    session: Session,
+    ticket: Ticket,
+    *,
+    limit: int | None = 20,
+    repo_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The documents on ``ticket`` and its ancestors, as `get_ticket` reports them.
 
@@ -307,6 +313,12 @@ def document_index(
     ``limit=None`` returns every document the scan reached: the stage prompt
     applies its own limit after reading each document's policy, because a
     critical or every_turn document is exempt from it wherever it sits.
+
+    ``repo_root`` is the checkout each document's freshness is measured against.
+    It defaults to the one a read path should use, which is the agent's own
+    worktree; the transition gate passes the tree the stage just wrote in, since
+    measuring a ticket's documents against the primary checkout would answer
+    about a tree nobody is standing in.
     """
     listed = list_artifacts(session, ticket, limit=_MAX_INDEX_SCAN)
     documents = [
@@ -322,7 +334,41 @@ def document_index(
         for item in listed["items"]
         if item["is_document"]
     ]
+    _add_freshness(session, documents, repo_root)
     return documents if limit is None else documents[:limit]
+
+
+def _add_freshness(
+    session: Session, documents: list[dict[str, Any]], repo_root: Path | None
+) -> None:
+    """Put each document's freshness state on its row, in place.
+
+    The LISTING refuses nothing (lg-code-knowledge-1189 AC7): a document missing
+    from it is an absence nobody can diagnose, while a row carrying `drifted` is
+    a state somebody can act on. The refusal belongs to the agent-facing readers
+    of the BODY, not here.
+
+    One `Detector` for the whole listing, so the tracked set is read once rather
+    than once per document — the worst live chain carries 103 of them.
+    """
+    if not documents:
+        return
+    rows = [
+        artifact
+        for artifact in (session.get(Artifact, str(item["artifact_id"])) for item in documents)
+        if artifact is not None
+    ]
+    states = freshness.states_for(
+        session, rows, repo_root if repo_root is not None else freshness.repo_root_for_read()
+    )
+    for item in documents:
+        status = states.get(str(item["artifact_id"]))
+        if status is not None:
+            item["freshness"] = status.state.value
+            item["anchored_at"] = (
+                status.anchored_at.isoformat() if status.anchored_at is not None else None
+            )
+            item["anchor_count"] = status.anchor_count
 
 
 class _DocumentBody(BaseModel):

@@ -55,6 +55,9 @@ from loregarden.services.closed_ticket_orchestrations import (
     ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
 )
 from loregarden.services.dependency_release import mark_parked_waits
+from loregarden.services.document_anchors.anchor_counts import (
+    ANCHOR_COUNTS_MATCH_THEIR_ANCHOR_ROWS,
+)
 from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
@@ -927,6 +930,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # model. Not at startup: the catalogue probe answers on a later pass anyway
     # (lg-free-model-2915).
     _invariant(NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL),
+    # The denormalised anchor count, rewritten from the rows it counts. It
+    # touches the COUNT and never the state: a sweep that tidied a row to
+    # `fresh` would be the bulk re-anchor lg-code-knowledge-1189 forbids,
+    # arriving with a reconciler's innocence.
+    _invariant(ANCHOR_COUNTS_MATCH_THEIR_ANCHOR_ROWS),
 )
 
 

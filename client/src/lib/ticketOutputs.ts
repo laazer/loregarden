@@ -113,6 +113,10 @@ export function openOutput(
     formatLocalTimestamp(item.created_at),
     item.commit_sha ? `commit ${item.commit_sha.slice(0, 8)}` : "",
     formatBytes(item.content_bytes),
+    // D2: the anchor AGE is placed beside the document's other dates, not only
+    // inside the chip — "anchored in March" against a body edited yesterday is
+    // the thing a reader needs to see without hovering anything.
+    item.freshness?.anchored_at ? `anchored ${formatLocalTimestamp(item.freshness.anchored_at)}` : "",
   ].filter(Boolean);
   openReader({
     id: item.id,
@@ -122,5 +126,9 @@ export function openOutput(
     content: item.content,
     ticketId: options.ticketId,
     partial: partialOf(item, options.ticketId),
+    // The listing row and the reader header read from ONE place, which is this
+    // assignment: `ReaderDocument.freshness` has no other producer, and
+    // `ReaderHost` gates the chip, the `Re-anchor…` button and the modal on it.
+    freshness: item.freshness,
   });
 }

@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ from loregarden.services.artifact_content_bound import (
 from loregarden.services.artifact_records import is_system_record
 from loregarden.services.block_settlement import settle_block
 from loregarden.services.capacity.host_pressure import load_per_cpu
+from loregarden.services.document_anchors import freshness
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
@@ -1301,7 +1303,32 @@ def list_ticket_artifacts(
         _artifact_item(art, run_code, run_stage_key, bound=True)
         for art, run_code, run_stage_key in rows
     ]
+    _attach_freshness(session, items, [art for art, _, _ in rows])
     return {"items": items, "total": len(items)}
+
+
+def _attach_freshness(
+    session: Session, items: list[dict[str, Any]], rows: Sequence[Artifact]
+) -> None:
+    """Put each DOCUMENT row's anchor freshness on it, in place.
+
+    Documents only (lg-code-knowledge-1189 D3): a run log has no anchor set and
+    nothing to be stale about, so marking 115 artifact rows per ticket `Not
+    anchored` would be a mark that means nothing — which is the failure mode of
+    the defect this came from, wearing the fix's hat. The absent key is what the
+    client reads as "no chip on this row".
+
+    One `Detector` for the whole feed, so the tracked set is read once rather
+    than once per row.
+    """
+    documents = [art for art in rows if freshness.is_document(art)]
+    if not documents:
+        return
+    states = freshness.states_for(session, documents, freshness.repo_root_for_read())
+    for item in items:
+        status = states.get(str(item["id"]))
+        if status is not None:
+            item["freshness"] = freshness.as_wire(status)
 
 
 def get_ticket_artifact(
