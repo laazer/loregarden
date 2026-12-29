@@ -50,14 +50,16 @@ from loregarden.models.domain.symbol_map_enums import (
     RefreshFailure,
 )
 from loregarden.models.domain.symbol_map_tables import SymbolMapPartition
+from loregarden.services import derived_index_generation
 from loregarden.services.symbol_map import sources, store
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.freshness import partition_for
+from loregarden.services.symbol_map.liveness import INTERRUPTED_REFRESH_AFTER, stamp_age
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +83,20 @@ _SEED_CANDIDATE_LIMIT = 5
 #: ancestor's contents, which is the whole saving — a seeded worktree used to
 #: carry its own copy of every symbol row. File ids are minted fresh: reusing
 #: the ancestor's would put two partitions' files under one primary key.
+#:
+#: The column list is written TWICE in one string, and the two halves must
+#: stay in the same ORDER as well as hold the same names: a column appended to
+#: one half and inserted mid-list in the other copies a value into the wrong
+#: column with no error anywhere. `semantic_content_id` is CARRIED, not minted
+#: — a seeded row keeps the watermark the expensive pass paid for, beside the
+#: `content_id` it was paired with. Dropping it would strip that work;
+#: stamping `content_id` into it would mark every seeded row semantically
+#: fresh for work nobody did in this checkout.
 _SEED_FILES_SQL = (
     "INSERT INTO symbol_map_checkout_files "
-    "(id, partition_id, path, content_id, indexed_sha, index_built_at) "
-    "SELECT lower(hex(randomblob(16))), ?, path, content_id, indexed_sha, index_built_at "
+    "(id, partition_id, path, content_id, semantic_content_id, indexed_sha, index_built_at) "
+    "SELECT lower(hex(randomblob(16))), ?, path, content_id, semantic_content_id, "
+    "indexed_sha, index_built_at "
     "FROM symbol_map_checkout_files WHERE partition_id = ?"
 )
 
@@ -156,17 +168,44 @@ def _ancestor_partition(
     workspace another's map — two maps of the same files, so nothing about the
     result looks wrong until a workspace that was never built answers a query.
 
-    A candidate that is mid-refresh is skipped. Its rows are a generation in
-    progress, and the whole point of the stamp is that nothing serves one as
-    complete.
+    A candidate a LIVE refresh is writing is skipped: its rows are a
+    generation in progress, and the whole point of the stamp is that nothing
+    serves one as complete. A stamp past `INTERRUPTED_REFRESH_AFTER` is not
+    that — its writer is gone and nothing else clears it, and the blanket
+    `refresh_started_at IS NULL` filter this replaces made such a partition
+    unseedable forever. `idle_partitions` keeps each workspace's NEWEST
+    partition whatever its age, so a pinned newest partition used to be kept
+    for good AND never seeded from, and every new worktree in that workspace
+    paid a cold build. A seed reads only COMMITTED rows, so copying from one
+    is exactly as consistent as copying from any unpinned ancestor.
+
+    A candidate at another `index_generation` is skipped too. Copying it would
+    propagate a generation this build does not know into a brand-new partition
+    that then needs a full build anyway — and a seed that copied those rows
+    while stamping the CURRENT generation on the new partition would launder
+    them outright.
     """
     identity = identify(repo_root)
+    # Every predicate in SQL, so `_SEED_CANDIDATE_LIMIT` bounds the git probes
+    # over SEEDABLE candidates rather than over the newest rows of any kind.
+    # Filtering in Python after the limit costs the thing the limit exists to
+    # buy: five partitions mid-refresh at the top of `built_at DESC` would
+    # crowd out every seedable ancestor and the checkout would pay the 12.7 s
+    # cold build. Naive UTC because SQLAlchemy's SQLite `DateTime` drops the
+    # tzinfo on write, so the stored column reads back naive and an aware
+    # bound parameter would not compare against it.
+    live_since = (utcnow() - INTERRUPTED_REFRESH_AFTER).replace(tzinfo=None)
     candidates = session.exec(
         select(SymbolMapPartition)
         .where(
             SymbolMapPartition.workspace_id == workspace_id,
             SymbolMapPartition.checkout_identity != identity,
-            SymbolMapPartition.refresh_started_at == None,  # noqa: E711 - SQL NULL test
+            SymbolMapPartition.index_generation
+            == derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION,
+            or_(
+                col(SymbolMapPartition.refresh_started_at).is_(None),
+                col(SymbolMapPartition.refresh_started_at) < live_since,
+            ),
         )
         .order_by(SymbolMapPartition.built_at.desc())
         .limit(_SEED_CANDIDATE_LIMIT)
@@ -221,6 +260,14 @@ def seed_from_ancestor(
         checkout_root=os.path.realpath(repo_root),
         head_sha=ancestor.head_sha,
         built_at=utcnow(),
+        # Stamped here as well as in `apply_extractions`, because this site
+        # mints a partition row in Python and nothing has applied an
+        # extraction to it yet: an unstamped seed would read NO_PARTITION and
+        # the cold start this function exists to avoid would happen anyway.
+        # Safe because `_ancestor_partition` only ever returns a candidate
+        # already at this generation, so the rows copied below were written
+        # under the rules the stamp claims.
+        index_generation=derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION,
     )
     session.add(seeded)
     session.flush()
@@ -285,6 +332,37 @@ def _reload(session: Session, partition_id: str) -> SymbolMapPartition:
     return partition
 
 
+def _classify_an_interrupted_refresh(partition: SymbolMapPartition) -> None:
+    """Say what the stamp this pass is about to overwrite actually was.
+
+    The next writer classifies the orphan; it is never a clean start. Today's
+    behaviour is to overwrite the stamp in silence, so a generation that may
+    have landed is recorded nowhere, the map ends up correct, and every
+    existing refresh test stays green — which is why this is the defect rather
+    than a nicety.
+
+    `warning` and not `info`: `debug` and `info` sit below the default handler
+    level, so a failure reported there is reported nowhere. A stamp INSIDE the
+    window is an ordinary concurrent refresh and is not reported at all —
+    warning on every parallel dispatch would be a run log nobody reads, which
+    is a silent failure wearing the opposite costume.
+
+    Reads only. Starting a refresh, clearing a row or dropping a content here
+    would make the liveness window's length something that costs data when it
+    is wrong, instead of recovery latency.
+    """
+    age = stamp_age(partition)
+    if age is None or age < INTERRUPTED_REFRESH_AFTER:
+        return
+    logger.warning(
+        "symbol map partition %s was left building %.0f s ago by a refresh that never "
+        "finished: an interrupted generation holding %s, re-stamped by this pass",
+        partition.id,
+        age.total_seconds(),
+        f"the sha {partition.head_sha}" if partition.head_sha else "no sha",
+    )
+
+
 def _stamp_building(session: Session, partition: SymbolMapPartition) -> tuple[str, str]:
     """Mark the partition as being written, and hand back what the pass needs.
 
@@ -324,6 +402,25 @@ def refresh_symbol_map(
         seeded = partition is not None
         if partition is None:
             return _full_build(session, workspace_id, repo_root, started=started, cold=True)
+
+    # Before EITHER arm below, because both of them are the next writer and
+    # both clear the stamp. The foreign-generation arm re-stamps through
+    # `apply_extractions` exactly as the incremental one does, so classifying
+    # only on the way to the incremental arm would lose the interruption in
+    # precisely the ordinary case: the migration does not backfill, so every
+    # partition on the live database reads `index_generation == ""` until its
+    # next rebuild, and a generation bump returns every partition to that
+    # state. A seeded partition carries no stamp, so this reads as a no-op
+    # there. Reads only, which is why it is safe this early.
+    _classify_an_interrupted_refresh(partition)
+
+    if partition.index_generation != derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION:
+        # A FULL build, never the incremental arm — the same shape
+        # `ChangedPathsOutcome.BASE_UNUSABLE` already takes. An incremental
+        # pass rewrites only git's changed set, so with nothing changed it
+        # would re-mint zero rows and re-stamp the current generation over
+        # rows nobody re-read, laundering the old generation as current.
+        return _full_build(session, workspace_id, repo_root, started=started, cold=cold)
 
     partition_id, base_sha = _stamp_building(session, partition)
     try:
