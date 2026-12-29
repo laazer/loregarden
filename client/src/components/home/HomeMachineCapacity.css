@@ -15,11 +15,22 @@
   white-space: nowrap;
 }
 
-.home-capacity-verdict {
-  margin: 10px 0 12px;
-  font-size: var(--fs-title);
-  font-weight: 500;
-  color: var(--tx);
+.home-capacity-head {
+  margin-bottom: 12px;
+}
+
+.home-capacity-head .home-section-link {
+  flex-shrink: 0;
+}
+
+/* The sentence shares the heading's row. When narrow this text wraps, and the
+   link beside it stays put. */
+.home-capacity-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
 }
 
 .home-leases {
