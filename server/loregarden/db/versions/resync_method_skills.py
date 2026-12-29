@@ -23,6 +23,7 @@ a new skill version, as an edit through the UI would be.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -75,8 +76,15 @@ def skill_editors(conn: Connection, skill_id: str) -> list[str]:
     return sorted(row[0] for row in rows if row[0] not in allowed)
 
 
-def resync_skill(conn: Connection, slug: str, note: str) -> None:
-    """Make one skill's live row equal its file; later skill edits reuse this."""
+def resync_skill(
+    conn: Connection, slug: str, note: str, *, superseded_bodies: frozenset[str] = frozenset()
+) -> None:
+    """Make one skill's live row equal its file; later skill edits reuse this.
+
+    `superseded_bodies` is the sha256 set of person-edited bodies whose edits the
+    migration's author checked the file already carries, as in `RoleRefresh`. Any
+    other body a person edited is left alone.
+    """
     path = skill_seed_root() / slug / "SKILL.md"
     try:
         parsed = parse_skill_markdown(slug, path.read_text(encoding="utf-8"))
@@ -95,18 +103,19 @@ def resync_skill(conn: Connection, slug: str, note: str) -> None:
     )
     if row is None:
         return  # Not seeded yet: the seed inserts it from the same file.
-    if not row["built_in"]:
-        logger.warning("skill %r is operator-owned (built_in = 0); left as written", slug)
-        return
-    owners = skill_editors(conn, row["id"])
-    if owners:
-        logger.warning("skill %r carries edits by %s; left as written", slug, ", ".join(owners))
-        return
     if (row["body"], row["name"], row["description"]) == (
         parsed.body,
         parsed.name,
         parsed.description,
     ):
+        return
+    if not row["built_in"]:
+        logger.warning("skill %r is operator-owned (built_in = 0); left as written", slug)
+        return
+    owners = skill_editors(conn, row["id"])
+    body_hash = hashlib.sha256(row["body"].encode("utf-8")).hexdigest()
+    if owners and body_hash not in superseded_bodies:
+        logger.warning("skill %r carries edits by %s; left as written", slug, ", ".join(owners))
         return
     version = row["version"] + 1
     now = datetime.now(timezone.utc)

@@ -92,7 +92,7 @@ criterion covers, do not reroute: file it with `loregarden_create_ticket`, recor
 stage report, and advance. A defect *family* will yield a new instance every round forever, so
 it cannot be allowed to gate one ticket.
 
-Every reject is recorded in the rework ledger (`kind='context'`, title `Rework feedback — <stage>`)
+Every reject is recorded in the rework ledger (`kind='rework_feedback'`, title `Rework feedback — <stage>`)
 and capped at `MAX_REWORK_REROUTES = 3`. When the cap blocks a ticket, that is the safeguard
 working. `loregarden_requeue_ticket` clears it, and the reason must name the unmet criterion
 justifying another round — if you cannot, the ticket is done and the rest is new scope. Decide
