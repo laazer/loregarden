@@ -35,7 +35,7 @@ from loregarden.agents.shared_stash_guard import denial, stash_commands
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import CliAdapter
 from loregarden.services.git.git_subprocess import scrubbed_git_env
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 SHA = "ddd1db5c299c442c5b1ebd4684c4e18b1a5f3c20"
 
@@ -96,7 +96,7 @@ def test_the_incidents_own_command_is_refused_and_told_what_to_do_instead():
     reason = denial(INCIDENT, agent_run=True)
     assert "checkpoint log" in reason
     assert "git show HEAD:<path>" in reason
-    # The agent rule forbids a stage committing; the refusal must not prescribe one.
+    # A temporary commit is no baseline either; the refusal must not prescribe one.
     assert "git commit" not in reason
 
 
@@ -265,7 +265,7 @@ def _bash(command: str, cwd: Path) -> str:
     return json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)})
 
 
-_GUARD = REPO_ROOT / ".claude" / "hooks" / "shared_stash_guard.py"
+_GUARD = OWN_CHECKOUT_ROOT / ".claude" / "hooks" / "shared_stash_guard.py"
 
 
 def _system_pythons() -> list[str]:
@@ -451,9 +451,9 @@ def test_an_adapter_no_hook_reaches_is_named_when_it_runs(build, adapter, tmp_pa
 
 
 def test_this_repository_and_the_plugin_run_it():
-    project = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text())
+    project = json.loads((OWN_CHECKOUT_ROOT / ".claude" / "settings.json").read_text())
     assert _installed_guards(json.dumps(project))
-    plugin = json.loads((REPO_ROOT / "claude-plugin" / "hooks" / "hooks.json").read_text())
+    plugin = json.loads((OWN_CHECKOUT_ROOT / "claude-plugin" / "hooks" / "hooks.json").read_text())
     (command,) = _installed_guards(json.dumps(plugin))
     assert re.search(r"plugin_dispatch\.py\" shared_stash_guard$", command)
     assert _GUARD.resolve() == Path(shared_stash_guard.__file__).resolve()
@@ -461,7 +461,7 @@ def test_this_repository_and_the_plugin_run_it():
 
 def test_the_plugin_runs_it_in_a_repository_without_its_own_copy(repo, tmp_path):
     _git(repo, "worktree", "add", "-q", str(tmp_path / "second"))
-    dispatch = REPO_ROOT / ".claude" / "hooks" / "plugin_dispatch.py"
+    dispatch = OWN_CHECKOUT_ROOT / ".claude" / "hooks" / "plugin_dispatch.py"
     done = _run_hook(
         [shutil.which("python3") or sys.executable, str(dispatch), "shared_stash_guard"],
         _bash("git stash pop", repo),

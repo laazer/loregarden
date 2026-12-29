@@ -209,18 +209,17 @@ block. Always emit the report.
 GIT / VCS
 ------------------------------------------------------------
 
-**The orchestrator owns branching, committing and pushing.** Not you. It checks
-out the ticket's branch before your stage runs, commits the working tree when
-your stage finishes, and opens or updates the pull request according to the
-workspace's git automation settings.
+**The orchestrator owns branching and pushing.** Not you. It checks out the
+ticket's branch before your stage runs, commits whatever you left in the working
+tree when your stage finishes, and opens or updates the pull request according
+to the workspace's git automation settings.
 
-So: do not run `git commit`, `git push`, `git merge`, or `git checkout` as part
-of finishing a stage. Leave your work in the tree. A stage that commits by hand
-races the orchestrator's own commit and can strand half the change.
-`loregarden_write_handoff` accepts a handoff over work left in the tree for that
-commit.
+So: do not run `git push`, `git merge`, or `git checkout` as part of finishing a
+stage. You do not need to commit either: `loregarden_write_handoff` accepts a
+handoff over work left in the tree for the orchestrator's commit. A commit you
+make on the ticket's branch is kept.
 
-The one exception: a workspace with commit automation switched off, or a ticket
+You must commit in one case: a workspace with commit automation switched off, or a ticket
 running in the shared checkout rather than a worktree of its own. Nothing
 commits there, so `loregarden_write_handoff` refuses while your files are
 uncommitted and names them. When it does, commit exactly those files, then

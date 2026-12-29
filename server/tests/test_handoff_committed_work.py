@@ -249,9 +249,9 @@ def _implement_handoff(session):
 
 
 def test_work_left_for_the_orchestrators_commit_does_not_refuse_the_handoff(session, tmp_path):
-    """The 2026-12-09 loregarden canary: the agent kept the rule and could not finish.
+    """The 2026-12-09 loregarden canary: the agent left its work in the tree and could not finish.
 
-    `workflow_enforcement_v1.md` tells a stage agent not to commit, because the
+    `workflow_enforcement_v1.md` tells a stage agent it may, because the
     orchestrator commits when the stage passes. With commit automation on and a
     worktree of the ticket's own, that commit happens, so the handoff stores.
     """

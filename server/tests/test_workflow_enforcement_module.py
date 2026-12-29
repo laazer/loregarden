@@ -20,9 +20,9 @@ from __future__ import annotations
 import pytest
 from loregarden.agents.mcp_context import load_stage_report_contract_doc
 from loregarden.models.domain import ContractAudience
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-MODULE = REPO_ROOT / ("agent_context/agents/common_assets/workflow_enforcement_v1.md")
+MODULE = OWN_CHECKOUT_ROOT / ("agent_context/agents/common_assets/workflow_enforcement_v1.md")
 
 
 @pytest.fixture(scope="module")
@@ -44,3 +44,15 @@ def test_the_stage_report_contract_is_still_extractable(text):
     # The extractor keys on this exact title; renaming the section silently
     # empties every agent's stage report contract.
     assert "STAGE REPORT CONTRACT" in text
+
+
+def test_a_stage_may_commit_and_still_may_not_push(text):
+    """No rule against committing: 503 stage runs did in the month to 2026-12-29 and
+    none lost work, so the rule only taught agents the module is optional
+    (lg-workflow-integrity-3568). Pushing and moving branches stay the orchestrator's."""
+    git_section = " ".join(
+        text.split("GIT / VCS\n", 1)[1].split("TESTING DISCIPLINE\n", 1)[0].split()
+    )
+    refused = git_section.split("do not run ", 1)[1].split(" as part of finishing", 1)[0]
+    assert refused == "`git push`, `git merge`, or `git checkout`"
+    assert "A commit you make on the ticket's branch is kept." in git_section

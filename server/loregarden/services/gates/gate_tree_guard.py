@@ -158,9 +158,8 @@ def rewrite_message(paths: list[str]) -> str:
     return (
         f"the gate exited 0 but rewrote {len(paths)} file(s) it was judging: {_named(paths)}. "
         "It passed a tree that is not the one the stage will commit. Review the rewrite "
-        "and leave it in the tree, where the stage's own commit takes it (do not commit "
-        "it by hand), and make the gate fail when it fixes, e.g. "
-        "ruff --exit-non-zero-on-fix."
+        "and leave it in the tree, where the stage's own commit takes it, and make the gate "
+        "fail when it fixes, e.g. ruff --exit-non-zero-on-fix."
     )
 
 

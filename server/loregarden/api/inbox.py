@@ -179,8 +179,8 @@ def run_human_action(
     """
     approval, action, ticket, workspace = _runnable_human_action(session, approval_id)
 
-    # The ticket's own tree: the agent that prepared the script ran there, and a
-    # stage agent does not commit, so the primary checkout never has it.
+    # The ticket's own tree: the agent that prepared the script ran there, and its
+    # work stays on the ticket's branch, so the primary checkout never has it.
     ticket_root = resolve_ticket_root(session, ticket, workspace)
     result = run_prepared_action(repo_path=str(ticket_root), action=action)
     callbacks = OrchestrationCallbackService(session)

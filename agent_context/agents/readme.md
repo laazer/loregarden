@@ -16,7 +16,7 @@ Some roles below have no registered agent and no role file: the Infra Implemente
 - No agent may make silent assumptions about requirements.
 - Agents may only modify files within their assigned ownership.
 - Failing tests are the primary feedback mechanism for implementation.
-- **Git / VCS:** The orchestrator owns branching, committing and pushing, per the Workflow Enforcement Module § GIT / VCS. Agents do not run `git commit`, `git push`, `git merge` or `git checkout` to finish a stage; they leave their work in the tree.
+- **Git / VCS:** The orchestrator owns branching and pushing, and commits what a stage leaves in the tree, per the Workflow Enforcement Module § GIT / VCS. Agents do not run `git push`, `git merge` or `git checkout` to finish a stage.
 
 ### Git checkpoints
 - **Branch (per ticket):** Every ticket runs on its own branch, which the orchestrator checks out before a stage runs. A top-level ticket lands on the workspace's `base_branch`; a ticket inside an orchestrated tree lands on an integration branch named after the tree's root (`server/loregarden/services/target_branch.py`).

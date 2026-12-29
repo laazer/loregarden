@@ -8,11 +8,10 @@ blocked, but only after the stage had been declared complete, and with no repair
 path. Detection belongs where the agent can still act on it (429).
 
 Since `lg-milestone-that-491` (#662) the orchestrator commits a passed stage's
-work before marking it done, and agents are told not to commit by hand
+work before marking it done, and agents are told they can leave it in the tree
 (`workflow_enforcement_v1.md` § GIT / VCS). Where that commit will happen, this
-check reports the dirt but does not refuse: refusing there asked the agent to
-break the rule it was given, and an agent that kept the rule could never finish
-its stage (the 2026-12-09 loregarden canary). Where it will not (commit
+check reports the dirt but does not refuse: an agent that left its work in
+the tree, as it was told it could, could never finish its stage (the 2026-12-09 loregarden canary). Where it will not (commit
 automation off, or a shared checkout) nothing else commits, so it still refuses.
 
 The hard part is not the git call. It is knowing *whose* uncommitted work it is,

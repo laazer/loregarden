@@ -189,8 +189,8 @@ def _commit_before_pass(
     and the handoff no longer refuses work left in the tree for it
     (`run_worktree_commit.orchestrator_commits_stage_end`). A stage finished
     through this tool (a terminal agent, an outside harness) has no run end to
-    commit at, so it commits here; without this, a stage that kept the rule
-    would hand the next stage a tree with its work uncommitted. A parallel
+    commit at, so it commits here; without this, a stage that left its
+    work in the tree would hand the next stage uncommitted files. A parallel
     stage commits once, in its reconcile, after every member is back.
 
     Raised before anything is written, so a commit git refuses reaches the agent

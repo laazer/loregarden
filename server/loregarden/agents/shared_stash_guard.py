@@ -64,9 +64,7 @@ _AGENT_REASON = (
     "To learn whether a failure predates your work, read the prior agent's checkpoint log; its "
     "recorded failures are the baseline. To see a file without your change, use `git show "
     "HEAD:<path>`, and `git diff` for what you changed; there is no need to set the work aside. "
-    "Do not reach for a temporary commit instead: a stage agent does not commit (the "
-    "orchestrator commits when the stage passes). `git stash list`, `show`, `create`, `store` "
-    "and `apply <commit SHA>` stay allowed."
+    "`git stash list`, `show`, `create`, `store` and `apply <commit SHA>` stay allowed."
 )
 _SESSION_REASON = (
     "Blocked: `git stash{form}` takes whichever entry is on top, and this repository's stash "
