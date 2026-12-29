@@ -558,15 +558,14 @@ def test_no_code_path_in_the_package_writes_the_semantic_watermark(package_sourc
         "this census is vacuous until the column exists: assert it first, so the test "
         "cannot pass by the column simply being absent"
     )
-    producers = {
-        path: sorted(sites)
-        for path, source in package_sources.items()
-        if SEMANTIC_COLUMN in source
-        for sites in [
-            _writing_sites(source).get(SEMANTIC_COLUMN, set()) - CARRY_SITES.get(path, frozenset())
-        ]
-        if sites
-    }
+    producers: dict[str, list[str]] = {}
+    for path, source in package_sources.items():
+        if SEMANTIC_COLUMN not in source:
+            continue
+        written = _writing_sites(source).get(SEMANTIC_COLUMN, set())
+        unnamed = written - CARRY_SITES.get(path, frozenset())
+        if unnamed:
+            producers[path] = sorted(unnamed)
 
     assert producers == {}, (
         f"nothing in server/loregarden may MINT a {SEMANTIC_COLUMN}: the producer is "
