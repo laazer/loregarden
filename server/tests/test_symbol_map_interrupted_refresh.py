@@ -75,6 +75,13 @@ from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
 
 SERVER_PACKAGE = OWN_CHECKOUT_ROOT / "server" / "loregarden"
 REFRESH_MODULE = SERVER_PACKAGE / "services" / "symbol_map" / "refresh.py"
+#: Where the liveness window is DEFINED. A leaf beside the writer rather than
+#: inside it: `refresh` imports `freshness`, so a window living in `refresh`
+#: forced `freshness` and `partitions` into function-local imports to dodge
+#: the cycle, and a lazy import is how a cycle hides rather than how it is
+#: resolved. `refresh` still imports the name, which is why `_window()` below
+#: can keep reading it from there.
+WINDOW_MODULE = SERVER_PACKAGE / "services" / "symbol_map" / "liveness.py"
 
 #: The constant R6 settles, by name. The spec fixed the value (10 minutes), its
 #: module and its comment's contents; the spelling is test-design's.
@@ -368,6 +375,47 @@ def test_a_refresh_over_a_live_stamp_classifies_nothing(
     ], "a live peer's stamp is not an interruption"
 
 
+def test_an_interruption_at_another_generation_is_still_classified(
+    session: Session, workspace, refresh_repo: Path, caplog
+):
+    """R5.1 over the state the live database is in the moment R4's migration lands.
+
+    `db/versions/symbol_map_watermarks.py` deliberately does not backfill, so
+    every partition that already exists reads `index_generation == ""` until it
+    is rebuilt — and a generation BUMP (R4's own mechanism) puts every
+    partition there again. A pinned stamp and a foreign generation therefore
+    co-occur in the ordinary case, not a contrived one.
+
+    MUTANT THIS KILLS: `refresh_symbol_map`'s generation arm returns
+    `_full_build(...)` before `_classify_an_interrupted_refresh` is reached, so
+    the interruption is overwritten in silence by `apply_extractions`'
+    `refresh_started_at = None`. The map ends up correct and every other test
+    in this module stays green — which is exactly the defect R5 names: the next
+    writer treated it as a clean start.
+    """
+    build_symbol_map(session, workspace.id, refresh_repo)
+    partition_id = _partition_id(session, workspace.id, refresh_repo)
+    session.execute(
+        text("UPDATE symbol_map_partitions SET index_generation = '' WHERE id = :pid"),
+        {"pid": partition_id},
+    )
+    session.commit()
+    _stamp_age(session, partition_id, _window() + timedelta(minutes=5))
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.symbol_map.refresh"):
+        report = refresh_symbol_map(session, workspace.id, refresh_repo)
+
+    assert report.ok is True, "the classification repairs rather than refusing"
+    said = " ".join(
+        record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING
+    )
+    assert re.search(r"interrupt", said, re.IGNORECASE), (
+        "an interruption the next writer found is classified whichever arm that writer "
+        "takes; a full build for a foreign generation is still the next writer"
+    )
+    assert partition_id in said, "name the partition a person has to look at"
+
+
 def test_the_classification_starts_no_refresh_and_drops_no_row(
     session: Session, workspace, refresh_repo: Path
 ):
@@ -460,6 +508,58 @@ def test_a_partition_stamped_inside_the_window_is_still_not_offered_as_a_seed(
     assert seed_from_ancestor(session, workspace.id, cold, head_sha(cold)) is None
 
 
+def test_live_peers_do_not_crowd_the_seed_candidate_limit(
+    session: Session, workspace, ancestor_checkouts
+):
+    """The liveness filter belongs in SQL, ahead of `_SEED_CANDIDATE_LIMIT`.
+
+    The limit exists to bound the git `merge-base` probes a cold start pays,
+    and it is applied to `built_at DESC`. A liveness predicate evaluated in
+    PYTHON afterwards spends the whole budget on rows it then discards: with
+    `_SEED_CANDIDATE_LIMIT` live-stamped partitions newer than the only
+    seedable ancestor, the ancestor is never in the window at all and the
+    checkout pays a full cold build (12.7 s measured) while every other seed
+    test in this module stays green.
+
+    MUTANT THIS KILLS: exactly that — the predicate moved back out of the
+    query into the loop (review round 2, item A2). The decoys here are current
+    generation and genuinely live, so the only thing that saves the seed is
+    the database refusing to return them.
+    """
+    from loregarden.services.derived_index_generation import SYMBOL_MAP_PARTITION_GENERATION
+    from loregarden.services.symbol_map.refresh import _SEED_CANDIDATE_LIMIT, seed_from_ancestor
+    from loregarden.services.symbol_map.sources import head_sha
+
+    primary, cold, _moved = ancestor_checkouts
+    build_symbol_map(session, workspace.id, primary)
+    ancestor = _partition(session, workspace.id, primary)
+
+    for index in range(_SEED_CANDIDATE_LIMIT):
+        session.add(
+            SymbolMapPartition(
+                workspace_id=workspace.id,
+                checkout_identity=f"decoy{index:016x}",
+                checkout_root=f"/tmp/decoy-{index}",
+                head_sha="",
+                # Newer than the real ancestor, so `built_at DESC` reaches
+                # these first, and stamped NOW, so each is a genuine live peer.
+                built_at=ancestor.built_at + timedelta(minutes=index + 1),
+                refresh_started_at=utcnow().replace(tzinfo=None),
+                index_generation=SYMBOL_MAP_PARTITION_GENERATION,
+            )
+        )
+    session.commit()
+    session.expire_all()
+
+    seeded = seed_from_ancestor(session, workspace.id, cold, head_sha(cold))
+
+    assert seeded is not None, (
+        f"{_SEED_CANDIDATE_LIMIT} live peers newer than the ancestor must not consume "
+        "the candidate budget: the liveness predicate belongs in the query"
+    )
+    assert _file_row_count(session, seeded.id) > 0
+
+
 # ---------------------------------------------------------------------------
 # R5.5 — grounding names the interruption, not the sha sentence
 # ---------------------------------------------------------------------------
@@ -523,6 +623,13 @@ def test_the_window_constant_is_defined_in_exactly_one_file():
 
     Two spellings of one window is two answers to "is this peer alive", and the
     pair disagrees exactly when it matters: at the boundary.
+
+    The file it must be defined in moved from `refresh.py` to the `liveness.py`
+    leaf (review round 2, item A3): three modules need this fact — the writer
+    that sets the stamp, the reader that interprets it and the invariant that
+    repairs it — and with it in `refresh` the other two had to import it inside
+    a function to dodge the `refresh -> freshness` cycle. The guarantee this
+    test makes is unchanged; only where it looks for the one definition is.
     """
     definers = {
         path.relative_to(SERVER_PACKAGE).as_posix()
@@ -531,8 +638,9 @@ def test_the_window_constant_is_defined_in_exactly_one_file():
         and WINDOW_CONSTANT in _module_level_names(path.read_text(encoding="utf-8"))
     }
 
-    assert definers == {"services/symbol_map/refresh.py"}, (
-        f"{WINDOW_CONSTANT} is defined once, beside COLD_BUILD_BUDGET_MS; found {sorted(definers)}"
+    assert definers == {"services/symbol_map/liveness.py"}, (
+        f"{WINDOW_CONSTANT} is defined once, in the leaf every reader of the stamp and "
+        f"the writer that sets it can import at module scope; found {sorted(definers)}"
     )
 
 
@@ -551,7 +659,7 @@ def test_the_window_is_ten_minutes_and_its_comment_carries_the_measurement():
     """
     assert _window() == timedelta(minutes=10)
 
-    comment = _comment_above(REFRESH_MODULE.read_text(encoding="utf-8"), WINDOW_CONSTANT).lower()
+    comment = _comment_above(WINDOW_MODULE.read_text(encoding="utf-8"), WINDOW_CONSTANT).lower()
 
     assert comment, f"{WINDOW_CONSTANT} carries a comment stating its measurement"
     assert "12,679" in comment or "12679" in comment, "the cold full build it is a multiple of"

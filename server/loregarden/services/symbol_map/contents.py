@@ -210,13 +210,18 @@ def carry_semantic_watermarks(
     on reads semantically stale anyway (its `content_id` moved), which is the
     point: AST-fresh and semantically stale at once.
 
-    Written as a driver-level UPDATE rather than through
-    `update(...).values(semantic_content_id=…)` for the same reason
-    `_SEED_FILES_SQL` names the column in SQL: this CARRIES a value from a row
-    to its replacement and mints nothing, and the census in
-    `test_symbol_map_watermarks.py` tells those apart by whether the package
-    assigns the column a value of its own. Expressing a carry as an
-    assignment would make this module read as the producer it is not.
+    One driver-level `executemany` rather than a statement per path: this runs
+    inside the write transaction that publishes a generation, and on a full
+    build the set is the whole repository, so a round trip per row would put
+    the repository's width inside the one short transaction SQLite serialises
+    every other writer behind.
+
+    It is NOT written this way to stay out of the census — the earlier version
+    of this docstring claimed that and was wrong (review round 2, item A4).
+    `_columns_written_at` reads `.values(semantic_content_id=…)` as a write
+    just as it reads this UPDATE, and either way `_writing_sites` attributes it
+    to this function, which `CARRY_SITES` exempts by name. The census tells a
+    carry from a mint by the NAME doing it, not by the shape it is written in.
 
     Called inside the caller's write transaction, after the new rows flush.
     """

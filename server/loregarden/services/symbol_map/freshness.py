@@ -57,7 +57,7 @@ from loregarden.models.domain.symbol_map_tables import (
 )
 from loregarden.services import derived_index_generation
 from loregarden.services.rates import rate
-from loregarden.services.symbol_map import sources
+from loregarden.services.symbol_map import liveness, sources
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.values import UNMEASURED_COVERAGE, ParseCoverage
 from sqlalchemy import func
@@ -161,17 +161,14 @@ def _build_state(session: Session, partition: SymbolMapPartition) -> Freshness |
     stamped partition either holds a committed generation (work that may have
     landed) or holds nothing (a generation that published nothing).
 
-    `INTERRUPTED_REFRESH_AFTER` is imported here rather than at module scope
-    because `refresh` imports this module; reading it through `sys.modules` on
-    each call also means a test that moves the window moves it for this reader
-    too.
+    The window lives in `liveness`, a leaf both this reader and the writer
+    that sets the stamp import at module scope — the fact is one fact, and two
+    spellings of it would disagree exactly at the boundary.
     """
-    if partition.refresh_started_at is None:
+    age = liveness.stamp_age(partition)
+    if age is None:
         return None
-    from loregarden.services.symbol_map import refresh as refresh_module
-
-    age = utcnow() - _as_utc(partition.refresh_started_at)
-    if age < refresh_module.INTERRUPTED_REFRESH_AFTER:
+    if age < liveness.INTERRUPTED_REFRESH_AFTER:
         return Freshness.BUILDING
     if _indexed_files(session, partition.id) == 0:
         return Freshness.INTERRUPTED

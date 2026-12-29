@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import timedelta, timezone
 from pathlib import Path
 from time import perf_counter
 
@@ -55,11 +54,12 @@ from loregarden.services import derived_index_generation
 from loregarden.services.symbol_map import sources, store
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.freshness import partition_for
+from loregarden.services.symbol_map.liveness import INTERRUPTED_REFRESH_AFTER, stamp_age
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -67,22 +67,6 @@ logger = logging.getLogger(__name__)
 #: changes only what the run-log line (lg-code-knowledge-2731) prints: this
 #: budget never blocks, delays or fails a dispatch.
 COLD_BUILD_BUDGET_MS = 10_000
-
-#: How long a `refresh_started_at` stamp may stand before its writer is taken
-#: to be gone. A MEASURED run, 2026-12-29, this checkout, scratch SQLite under
-#: a 1-cpu lease — not production telemetry: `RefreshReport.elapsed_ms` is
-#: persisted nowhere, so the live database holds no observed durations, and a
-#: later reader deciding whether to move this number needs that distinction.
-#: Cold full build 12,679 ms over 5,513 files; warm no-change 82-87 ms;
-#: 1,520 paths behind 3,467 ms. Ten minutes is 47x the cold build, which
-#: covers the contention this machine has (~90 live worktrees, parallel stage
-#: dispatch, SQLite serialising writers so the write window waits behind
-#: unrelated work). Being wrong is cheap in BOTH directions, which is what
-#: makes the number affordable: too long and a dead stamp reads `building` for
-#: ten minutes longer than it must, against forever today; too short and a
-#: live peer is called interrupted, which starts no refresh, deletes no row
-#: and drops no content — the classification authorises nothing.
-INTERRUPTED_REFRESH_AFTER = timedelta(minutes=10)
 
 #: How many mapped checkouts a cold start asks git about before giving up and
 #: building. Each probe is a `merge-base` process, and this workspace has ~102
@@ -202,6 +186,15 @@ def _ancestor_partition(
     them outright.
     """
     identity = identify(repo_root)
+    # Every predicate in SQL, so `_SEED_CANDIDATE_LIMIT` bounds the git probes
+    # over SEEDABLE candidates rather than over the newest rows of any kind.
+    # Filtering in Python after the limit costs the thing the limit exists to
+    # buy: five partitions mid-refresh at the top of `built_at DESC` would
+    # crowd out every seedable ancestor and the checkout would pay the 12.7 s
+    # cold build. Naive UTC because SQLAlchemy's SQLite `DateTime` drops the
+    # tzinfo on write, so the stored column reads back naive and an aware
+    # bound parameter would not compare against it.
+    live_since = (utcnow() - INTERRUPTED_REFRESH_AFTER).replace(tzinfo=None)
     candidates = session.exec(
         select(SymbolMapPartition)
         .where(
@@ -209,36 +202,18 @@ def _ancestor_partition(
             SymbolMapPartition.checkout_identity != identity,
             SymbolMapPartition.index_generation
             == derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION,
+            or_(
+                col(SymbolMapPartition.refresh_started_at).is_(None),
+                col(SymbolMapPartition.refresh_started_at) < live_since,
+            ),
         )
         .order_by(SymbolMapPartition.built_at.desc())
         .limit(_SEED_CANDIDATE_LIMIT)
     ).all()
     for candidate in candidates:
-        if _is_being_written(candidate):
-            continue
         if candidate.head_sha and sources.is_ancestor(repo_root, candidate.head_sha, head):
             return candidate
     return None
-
-
-def stamp_age(partition: SymbolMapPartition) -> timedelta | None:
-    """How long this partition's BUILDING stamp has stood, or None if unstamped.
-
-    The stored value reads back naive because SQLAlchemy's SQLite `DateTime`
-    drops tzinfo on write; it is UTC either way.
-    """
-    stamped_at = partition.refresh_started_at
-    if stamped_at is None:
-        return None
-    if stamped_at.tzinfo is None:
-        stamped_at = stamped_at.replace(tzinfo=timezone.utc)
-    return utcnow() - stamped_at
-
-
-def _is_being_written(partition: SymbolMapPartition) -> bool:
-    """Whether a LIVE writer holds this partition, as far as the stamp can say."""
-    age = stamp_age(partition)
-    return age is not None and age < INTERRUPTED_REFRESH_AFTER
 
 
 def head_of(repo_root: Path, tree: TreeSnapshot | None) -> str:
@@ -427,7 +402,19 @@ def refresh_symbol_map(
         seeded = partition is not None
         if partition is None:
             return _full_build(session, workspace_id, repo_root, started=started, cold=True)
-    elif partition.index_generation != derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION:
+
+    # Before EITHER arm below, because both of them are the next writer and
+    # both clear the stamp. The foreign-generation arm re-stamps through
+    # `apply_extractions` exactly as the incremental one does, so classifying
+    # only on the way to the incremental arm would lose the interruption in
+    # precisely the ordinary case: the migration does not backfill, so every
+    # partition on the live database reads `index_generation == ""` until its
+    # next rebuild, and a generation bump returns every partition to that
+    # state. A seeded partition carries no stamp, so this reads as a no-op
+    # there. Reads only, which is why it is safe this early.
+    _classify_an_interrupted_refresh(partition)
+
+    if partition.index_generation != derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION:
         # A FULL build, never the incremental arm — the same shape
         # `ChangedPathsOutcome.BASE_UNUSABLE` already takes. An incremental
         # pass rewrites only git's changed set, so with nothing changed it
@@ -435,7 +422,6 @@ def refresh_symbol_map(
         # rows nobody re-read, laundering the old generation as current.
         return _full_build(session, workspace_id, repo_root, started=started, cold=cold)
 
-    _classify_an_interrupted_refresh(partition)
     partition_id, base_sha = _stamp_building(session, partition)
     try:
         return _refresh_from(

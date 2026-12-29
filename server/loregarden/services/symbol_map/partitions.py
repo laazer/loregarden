@@ -29,6 +29,7 @@ from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapP
 from loregarden.services.directory_release import DirectoryState, directory_state
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.symbol_map import contents
+from loregarden.services.symbol_map.liveness import INTERRUPTED_REFRESH_AFTER, stamp_age
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -183,11 +184,6 @@ def pinned_building_partitions(session: Session) -> list[Violation]:
     entered the state — so backlog and re-entry are judged against the fact
     rather than against an unrelated `updated_at`.
     """
-    # Imported here rather than at module scope: `refresh` imports this
-    # module's package siblings, and the window belongs beside the writer that
-    # sets the stamp, not beside the detector that reads it.
-    from loregarden.services.symbol_map.refresh import INTERRUPTED_REFRESH_AFTER, stamp_age
-
     rows = session.exec(select(SymbolMapPartition).order_by(SymbolMapPartition.id)).all()
     if not rows:
         return []
@@ -249,8 +245,6 @@ def release_pinned_building_partitions(session: Session, violations: Sequence[Vi
     which is the failure `refresh_started_at` exists to prevent, reintroduced
     by its own repair.
     """
-    from loregarden.services.symbol_map.refresh import INTERRUPTED_REFRESH_AFTER, stamp_age
-
     released = 0
     for violation in violations:
         if violation.subject_id == REFUSAL_SUBJECT:
