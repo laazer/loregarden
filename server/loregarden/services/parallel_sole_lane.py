@@ -1,11 +1,19 @@
-"""A parallel stage with one lane blocks when that lane says it is blocked.
+"""A parallel stage blocks when a lane says it is blocked and none rejects the work.
 
-Among several reviewers a `blocked` report is one opinion, and the stage reads
-it as a rejection: the ticket goes back to be reworked. A stage with one lane
-has nobody else to ask. blobert's playtester reporting that the game would not
-start sent the ticket to the implementer, who had nothing to fix. Here the
-lane's word settles the stage as a single agent's does: a decision becomes a
-question in the inbox, a harness failure gets its repair turn, the rest wait.
+A lane that reports `blocked` stopped; it did not judge the work. Read as a
+rejection, it sends the ticket back to be reworked over something no lane said
+was wrong, and spends a round of `MAX_REWORK_REROUTES` doing it. blobert's
+playtester reporting that the game would not start sent the ticket to the
+implementer, who had nothing to fix; lmkr-proof-three-160's visual_qa lens
+reported `blocked` five rounds running on exhausted host and Docker capacity
+while its other three lenses passed, and the cap then paused the ticket "for a
+human" with nothing for a person to decide.
+
+So the question is not how many lanes the stage has — it is whether any lane
+rejected on the merits. When none did, the blocked lane's word settles the
+stage as a single agent's does: a decision becomes a question in the inbox, a
+harness failure gets its repair turn, the rest wait. A fail or needs_rework
+from any lane still outranks it and is rerouted with its feedback.
 """
 
 from __future__ import annotations
@@ -21,11 +29,38 @@ from loregarden.models.domain import (
 from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.stages.stage_report import StageReport
-from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
 
+#: A lane's verdict *about the work*. Only these may send it back for rework;
+#: `blocked` is the lane saying it could not reach a verdict at all.
+_MERITS_REJECTION_STATUSES = frozenset(
+    {StageReportStatus.FAIL.value, StageReportStatus.NEEDS_REWORK.value}
+)
 
-def block_on_sole_lane(
+
+def _blocking_report(reports: list[StageReport | None]) -> StageReport | None:
+    """The first lane that reported `blocked`, or None when a lane rejected the work.
+
+    A `tickets` wait is not this module's business: `dependency_hold` has
+    already linked them, and the stage holds rather than blocks.
+    """
+    if any(
+        report is not None and report.status in _MERITS_REJECTION_STATUSES for report in reports
+    ):
+        return None
+    return next(
+        (
+            report
+            for report in reports
+            if report is not None
+            and report.status == StageReportStatus.BLOCKED
+            and report.blocked_kind is not BlockKind.TICKETS
+        ),
+        None,
+    )
+
+
+def block_on_blocked_lane(
     session: Session,
     ticket: Ticket,
     orch_run: OrchestrationRun,
@@ -33,22 +68,14 @@ def block_on_sole_lane(
     reports: list[StageReport | None],
     message: str,
 ) -> tuple[bool, str] | None:
-    """Block the stage on its only lane's `blocked` report, or None when it is not that.
+    """Block the stage on a lane's `blocked` report, or None when it is not that.
 
     Returns what `reconcile_parallel_stage` does: whether the caller need not
     block, which is so once a repair turn is armed. A wait on other tickets is
     not handled here; `dependency_hold` has already linked them.
     """
-    _, stages = resolve_ticket_stages(session, ticket)
-    lanes = next((stage.parallel_agents for stage in stages if stage.key == stage_key), [])
-    if len(lanes) != 1 or len(reports) != 1:
-        return None
-    report = reports[0]
-    if (
-        report is None
-        or report.status != StageReportStatus.BLOCKED
-        or report.blocked_kind is BlockKind.TICKETS
-    ):
+    report = _blocking_report(reports)
+    if report is None:
         return None
     OrchestrationCallbackService(session).block_ticket(
         orch_run,
@@ -64,4 +91,4 @@ def block_on_sole_lane(
     return ticket.workflow_stage_status is not StageStatus.BLOCKED, message
 
 
-__all__ = ["block_on_sole_lane"]
+__all__ = ["block_on_blocked_lane"]

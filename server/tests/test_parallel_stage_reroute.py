@@ -185,3 +185,44 @@ def test_every_rejecting_lens_reaches_the_rework_with_its_criteria(
     brief = latest_rework_context(db_session, ticket, "implement")
     assert "Width is read twice" in brief and "Errors drop the arm name" in brief
     assert "Width is read once" in brief and "Errors name the arm" in brief
+
+
+def test_a_lens_that_reports_blocked_does_not_spend_a_rework_round(
+    db_session: Session, monkeypatch
+):
+    """A `blocked` lane stopped; it did not judge the work.
+
+    visual_qa reported `blocked` on exhausted host capacity five rounds running
+    while every other lens passed, and each round was rerouted to `implement`
+    and counted toward `MAX_REWORK_REROUTES` until the cap paused
+    lmkr-proof-three-160 for a human with nothing to decide.
+    """
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from loregarden.services.rework_feedback import rework_reroute_count
+
+    ticket, orch_run, script_review_def = _setup_script_review_ticket(db_session)
+
+    def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
+        run.status = RunStatus.SUCCEEDED
+        if run.agent_id == "static_qa":
+            run.stdout = _stage_report(
+                "blocked",
+                0.9,
+                reroute_context="Host CPU capacity is exhausted; the instance never started",
+            )
+        else:
+            run.stdout = _stage_report("pass", 0.95)
+        run.stderr = ""
+        self.session.add(run)
+        self.session.commit()
+        return run
+
+    monkeypatch.setattr(CliAgentExecutor, "execute", fake_execute)
+
+    BuiltinOrchestrator(db_session)._execute_parallel_stage(
+        ticket, orch_run, script_review_def, "script_review"
+    )
+
+    db_session.refresh(ticket)
+    assert rework_reroute_count(db_session, ticket, "implement") == 0
+    assert ticket.workflow_stage_key != "implement"
