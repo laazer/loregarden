@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { MergeQueueEntry } from "../../api/mergeQueueApi";
 import { usePicked } from "../../hooks/usePicked";
 import { formatRelativeAge } from "../../lib/timestamps";
@@ -14,6 +16,7 @@ import type { QueueAction } from "./useMergeQueueActions";
  * Entries are never listed in full: this is the only way to show a queue.
  */
 export function MergeQueueScene({
+  sign,
   line,
   fallen,
   landed,
@@ -23,6 +26,8 @@ export function MergeQueueScene({
   onOpenTicket,
   liveChecks,
 }: {
+  /** Whose queue this is, where a page shows several. */
+  sign?: ReactNode;
   line: readonly MergeQueueEntry[];
   /** Stopped entries; a withdrawal among them is never the one read out first. */
   fallen: readonly MergeQueueEntry[];
@@ -38,6 +43,7 @@ export function MergeQueueScene({
   const { picked, pick } = usePicked([...line, ...fallen], (entry) => entry.id, failed ?? line[0]);
   return (
     <div className="mq-scene">
+      {sign}
       <LandingTree line={line} fallen={fallen} landed={landed} pickedId={picked?.id} onPick={pick} />
       {picked ? (
         <MergeQueueCard

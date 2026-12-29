@@ -82,12 +82,31 @@ describe("HomeLanding", () => {
     expect(onOpenTicket).toHaveBeenCalledWith(tree.ticket_id);
   });
 
+  it("keeps each workspace's queue on its own tree", async () => {
+    const loregarden = prodShape.queues[0];
+    const head = entries.find((entry) => entry.is_head);
+    if (!head) throw new Error("the fixture has no head");
+    const other = { ...loregarden, workspace_slug: "lore-eden", entries: [{ ...head, id: "other", pr_number: 88 }] };
+    const quiet = { ...loregarden, workspace_slug: "blobert", entries: [] };
+    mockQueue.overview.mockResolvedValue({ queues: [quiet, loregarden, other] });
+    render();
+
+    const theirs = await screen.findByRole("group", { name: /^lore-eden/ });
+    const lineOf = (group: HTMLElement) => within(within(group).getByRole("list", { name: /In line/ })).getAllByRole("button");
+    expect(lineOf(theirs).map((button) => button.getAttribute("aria-label"))).toEqual([expect.stringMatching(/^PR #88,/)]);
+    expect(lineOf(screen.getByRole("group", { name: /^loregarden/ }))[0]).toHaveAccessibleName(
+      new RegExp(`^PR #${head.pr_number},`),
+    );
+    const grove = screen.getByRole("list", { name: "Workspaces with nothing in line" });
+    expect(within(grove).getAllByRole("link").map((link) => link.textContent)).toEqual(["blobert"]);
+  });
+
   it("says what landed when nothing is in line", async () => {
     const landedOnly = { queues: [{ ...prodShape.queues[0], entries: entries.filter((entry) => entry.state === "merged") }] };
     mockQueue.overview.mockResolvedValue(landedOnly);
     render();
 
-    await screen.findByText("Nothing in line");
+    await screen.findByRole("list", { name: "Workspaces with nothing in line" });
     expect(screen.getByText(/landed in 24h/).textContent).toBe(`${landedOnly.queues[0].entries.length} landed in 24h`);
   });
 
@@ -96,6 +115,6 @@ describe("HomeLanding", () => {
     render();
 
     expect(await screen.findByText(/Couldn't read the merge queue: .*database is locked/)).toBeTruthy();
-    expect(screen.queryByText("Nothing in line")).toBeNull();
+    expect(screen.queryByRole("list")).toBeNull();
   });
 });

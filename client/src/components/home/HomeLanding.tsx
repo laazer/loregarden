@@ -3,9 +3,9 @@ import { Link } from "react-router-dom";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { machinePath } from "../../lib/appNavigation";
 import { describeError } from "../../state/toastStore";
-import { MergeQueueScene } from "../mergeQueue/MergeQueueScene";
-import { DAY_MS, landedSince, liveEntries, stoppedEntries, useMergeQueueOverview } from "../mergeQueue/useMergeQueueOverview";
+import { liveEntries, stoppedEntries, useMergeQueueOverview } from "../mergeQueue/useMergeQueueOverview";
 import { useMergeQueueActions } from "../mergeQueue/useMergeQueueActions";
+import { QuietQueues, WorkspaceQueue } from "../mergeQueue/WorkspaceQueue";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 
 /** "2 in line · 3 failed": the failures are what "is anything stuck?" asks about. */
@@ -16,9 +16,8 @@ function standing(inLine: number, stopped: number): string {
 /**
  * Home's landing question: "what is about to reach main, and is anything stuck?"
  *
- * Every workspace's queue as one tree (`MergeQueueScene`): what is in line hangs
- * from its branch, what failed or timed out lies on the ground, and the bright
- * leaves are what landed today.
+ * A tree for each workspace with something in line or stopped, because each has
+ * a queue of its own; the rest stand small beneath, with what they landed today.
  */
 export function HomeLanding({ now, onOpenTicket }: { now: Date; onOpenTicket: (ticketId: string) => void }) {
   const overview = useMergeQueueOverview();
@@ -26,9 +25,9 @@ export function HomeLanding({ now, onOpenTicket }: { now: Date; onOpenTicket: (t
   const line = liveEntries(queues);
   const fallen = stoppedEntries(queues);
   const rows = [...line, ...fallen];
-  const landed = landedSince(queues, new Date(now.getTime() - DAY_MS)).length;
+  const busy = queues.filter((queue) => liveEntries([queue]).length + stoppedEntries([queue]).length > 0);
   const actions = useMergeQueueActions(rows, "Home");
-  const failure = usePolledReadFailure(overview, "merge-queue-overview", rows.length > 0);
+  const failure = usePolledReadFailure(overview, "merge-queue-overview", queues.length > 0);
 
   let body;
   if (failure.blocking) {
@@ -41,16 +40,20 @@ export function HomeLanding({ now, onOpenTicket }: { now: Date; onOpenTicket: (t
     body = <PaneSkeleton variant="list" rows={1} label="Loading the merge queue…" />;
   } else {
     body = (
-      <MergeQueueScene
-        line={line}
-        fallen={fallen}
-        landed={landed}
-        now={now}
-        busy={actions.busy}
-        onAct={actions.run}
-        onOpenTicket={onOpenTicket}
-        liveChecks={false}
-      />
+      <div className="home-orchard">
+        {busy.map((queue) => (
+          <WorkspaceQueue
+            key={queue.workspace_slug}
+            queue={queue}
+            fallen={stoppedEntries([queue])}
+            now={now}
+            actions={actions}
+            onOpenTicket={onOpenTicket}
+          />
+        ))}
+        <QuietQueues queues={queues.filter((queue) => !busy.includes(queue))} now={now} />
+        {queues.length === 0 ? <p className="home-empty">Nothing has been through the merge queue yet.</p> : null}
+      </div>
     );
   }
 

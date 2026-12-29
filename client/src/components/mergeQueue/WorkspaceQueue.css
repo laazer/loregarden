@@ -1,0 +1,101 @@
+/* Whose queue it is, in the sky over its branch. */
+.mq-sign {
+  position: absolute;
+  z-index: 1;
+  top: 11px;
+  right: 16px;
+  left: 222px;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.mq-sign a,
+.mq-grove-words a {
+  color: var(--tx);
+  text-decoration: none;
+}
+
+.mq-sign a:hover,
+.mq-sign a:focus-visible,
+.mq-grove-words a:hover,
+.mq-grove-words a:focus-visible {
+  color: var(--ac2);
+  text-decoration: underline;
+}
+
+/* With nothing in line the branch rides up, so the name sits under it. */
+.mq-scene:has(.landing-tree[data-bare]) .mq-sign {
+  top: 24px;
+}
+
+.mq-sign + .landing-tree[data-bare] .landing-tree-bare {
+  padding-top: 54px;
+}
+
+@container (max-width: 440px) {
+  .mq-sign,
+  .mq-scene:has(.landing-tree[data-bare]) .mq-sign {
+    position: static;
+    padding: 10px 16px 8px 22px;
+  }
+
+  .mq-sign + .landing-tree[data-bare] .landing-tree-bare {
+    padding-top: 0;
+  }
+}
+
+/* --- queues with nothing in line ------------------------------------------- */
+
+.mq-grove {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
+  margin: 12px 0 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 28px 5px 28px 5px;
+  list-style: none;
+}
+
+.mq-grove > li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding-top: 10px;
+}
+
+.mq-grove-tree {
+  width: 84px;
+  height: 82px;
+  overflow: visible;
+}
+
+.mq-grove-trunk {
+  fill: var(--bark);
+}
+
+.mq-grove-words {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  padding: 8px 6px 10px;
+  text-align: center;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+  background: linear-gradient(color-mix(in srgb, var(--grn) 24%, var(--soil)), var(--soil) 14px);
+}
+
+.mq-grove-words a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  font-weight: 600;
+}

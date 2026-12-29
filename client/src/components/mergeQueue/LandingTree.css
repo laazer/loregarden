@@ -11,7 +11,7 @@
 .landing-tree-air {
   position: relative;
   min-width: 0;
-  padding-right: 200px;
+  padding-left: 200px;
   background:
     radial-gradient(60% 46% at 24% 104%, color-mix(in srgb, var(--ac) 13%, var(--bg1)) 0 98%, transparent 100%),
     radial-gradient(52% 62% at 70% 108%, color-mix(in srgb, var(--ac) 9%, var(--bg1)) 0 98%, transparent 100%);
@@ -20,7 +20,7 @@
 .landing-tree-branch {
   position: absolute;
   top: 44.5px;
-  left: 16px;
+  right: 16px;
   width: calc(100% - 225px);
   height: 12px;
 }
@@ -47,14 +47,13 @@
   padding-top: 30px;
 }
 
-/* Next to land hangs nearest the trunk, so the line runs right to left. */
+/* Next to land hangs nearest the trunk, so the line reads left to right. */
 .landing-tree-line {
   position: relative;
   display: flex;
-  flex-direction: row-reverse;
   height: 100%;
   margin: 0;
-  padding: 50px 0 0 10px;
+  padding: 50px 10px 0 0;
   overflow-x: auto;
   list-style: none;
 }
@@ -68,8 +67,7 @@
 
 .landing-tree-bare {
   margin: 0;
-  padding: 68px 24px 0 0;
-  text-align: right;
+  padding: 68px 0 0 24px;
   font-size: var(--fs-small);
   color: var(--txm);
 }
@@ -77,7 +75,7 @@
 .landing-tree-ground {
   position: relative;
   min-height: 44px;
-  padding: 8px 150px 8px 8px;
+  padding: 8px 8px 8px 150px;
   background: linear-gradient(color-mix(in srgb, var(--grn) 24%, var(--soil)), var(--soil) 16px);
 }
 
@@ -111,7 +109,7 @@
 .landing-tree-landed {
   position: absolute;
   top: 184px;
-  right: 14px;
+  left: 14px;
   width: 124px;
   text-align: center;
   font-size: var(--fs-small);
@@ -125,7 +123,7 @@
 .landing-tree-trunkside {
   position: absolute;
   top: 0;
-  right: 0;
+  left: 0;
   pointer-events: none;
 }
 
@@ -361,14 +359,15 @@
   }
 
   .landing-tree-trunkside {
-    right: auto;
-    left: -78px;
+    left: -32px;
   }
 
   .landing-tree .landing-tree-landed,
   .landing-tree[data-bare] .landing-tree-landed {
-    top: 56px;
+    z-index: 1;
+    top: 98px;
     right: 16px;
+    left: auto;
     width: auto;
   }
 
@@ -405,11 +404,10 @@
 
   .landing-tree-bare {
     padding: 0 16px 6px 52px;
-    text-align: left;
   }
 
   .landing-tree-ground {
-    padding-right: 8px;
+    padding-left: 8px;
     min-height: 26px;
   }
 }

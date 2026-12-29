@@ -752,14 +752,19 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/home/HomeLeaseRow.tsx:47",
   },
   {
+    selector: ".home-orchard",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Link> components/mergeQueue/WorkspaceQueue.tsx:42",
+  },
+  {
     selector: ".landing-tree-line",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:95",
+    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:97",
   },
   {
     selector: ".landing-tree-fallen",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:95",
+    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:97",
   },
   {
     selector: ".bench",

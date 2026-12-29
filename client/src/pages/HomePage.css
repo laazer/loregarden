@@ -304,6 +304,12 @@
   color: var(--tx);
 }
 
+/* A framed tree per workspace. Two fit; more scroll here, not down the page. */
+.home-orchard {
+  max-height: 800px;
+  overflow-y: auto;
+}
+
 .home-empty {
   margin: 12px 0;
   font-size: var(--fs-body);

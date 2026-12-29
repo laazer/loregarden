@@ -4,6 +4,7 @@
 
 /* The tree and the entry being read are one card. */
 .mq-scene {
+  position: relative;
   container-type: inline-size;
   margin-top: 12px;
   overflow: hidden;
@@ -350,21 +351,4 @@ a.mq-id:focus-visible {
 
 .mq-workspace {
   min-width: 0;
-}
-
-.mq-workspace-name {
-  margin: 0 0 4px;
-  font-size: var(--fs-body);
-  font-weight: 600;
-}
-
-.mq-workspace-name a {
-  color: var(--tx);
-  text-decoration: none;
-}
-
-.mq-workspace-name a:hover,
-.mq-workspace-name a:focus-visible {
-  color: var(--ac2);
-  text-decoration: underline;
 }
