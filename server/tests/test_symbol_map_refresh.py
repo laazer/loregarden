@@ -313,14 +313,22 @@ def test_changed_paths_is_a_frozen_value_carrying_a_closed_outcome():
 
 
 def test_building_is_part_of_the_freshness_vocabulary():
-    """AC11. Four-valued now: "a peer is writing this index right now" is a
-    different fact from "it describes another commit"."""
+    """AC11. "A peer is writing this index right now" is a different fact from
+    "it describes another commit".
+
+    Six members, not the four 284 shipped: lg-code-knowledge-1149 adds two on
+    the same BUILD-STATE axis `building` occupies, for the stamp whose writer
+    never came back. Their own behaviour is pinned in
+    `test_symbol_map_interrupted_refresh.py`; this list is the vocabulary.
+    """
     assert Freshness.BUILDING in set(Freshness)
     assert {member.value for member in Freshness} == {
         "matches",
         "sha_mismatch",
         "no_partition",
         "building",
+        "interrupted",
+        "interrupted_after_publishing",
     }
 
 

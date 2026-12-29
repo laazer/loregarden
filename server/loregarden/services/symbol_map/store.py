@@ -51,6 +51,7 @@ from loregarden.models.domain.symbol_map_tables import (
     SymbolMapPartition,
     SymbolMapSymbol,
 )
+from loregarden.services import derived_index_generation
 from loregarden.services.symbol_map import contents
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.extract import extract
@@ -326,6 +327,16 @@ def apply_extractions(
     which is the only thing that distinguishes a refresh from a rebuild
     wearing the right return value.
     """
+    # Read before the deletes below, and put back after the inserts: a row
+    # this pass re-mints keeps the watermark the EXPENSIVE pass left on it,
+    # because dropping a path's row to write its new AST reading is not a
+    # reason to forget what the semantic pass last read. Nothing writes that
+    # column yet, so this is one SELECT returning nothing until 285 lands.
+    carried = contents.semantic_watermarks(
+        session,
+        partition.id,
+        None if replace_everything else {path for path, _ in extractions},
+    )
     if replace_everything:
         released = contents.release_files(session, SymbolMapFile.partition_id == partition.id)
     else:
@@ -335,6 +346,13 @@ def apply_extractions(
 
     partition.head_sha = sha
     partition.built_at = stamped_at
+    # The generation these rows are being written under, stamped in the same
+    # transaction that writes them. This is the package's single row-minting
+    # site, so stamping here covers the full build and the incremental pass
+    # at once; a partition at another generation never reaches the
+    # incremental arm (`refresh.refresh_symbol_map` sends it to a full build),
+    # so this can never re-stamp rows nobody re-read.
+    partition.index_generation = derived_index_generation.SYMBOL_MAP_PARTITION_GENERATION
     # Cleared in the same transaction that writes the rows, so BUILDING ends
     # exactly when the index it describes becomes readable.
     partition.refresh_started_at = None
@@ -378,6 +396,7 @@ def apply_extractions(
     )
     # Last, so a content this pass released and named again is kept.
     session.flush()
+    contents.carry_semantic_watermarks(session, partition.id, carried)
     contents.drop_unreferenced(session, released)
     session.commit()
 

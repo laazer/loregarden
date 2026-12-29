@@ -196,6 +196,7 @@ from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARL
 from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
 from loregarden.services.symbol_map.partitions import (
+    NO_SYMBOL_MAP_PARTITION_IS_PINNED_BUILDING,
     ORPHANED_SYMBOL_MAP_PARTITION,
 )
 from loregarden.services.ticket_wait_invariant import PARKED_TICKETS_HAVE_AN_OPEN_WAIT
@@ -372,6 +373,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET,
     NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
     ORPHANED_SYMBOL_MAP_PARTITION,
+    NO_SYMBOL_MAP_PARTITION_IS_PINNED_BUILDING,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,

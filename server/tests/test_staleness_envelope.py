@@ -39,6 +39,7 @@ from loregarden.models.domain.symbol_map_enums import Freshness
 from loregarden.models.domain.symbol_map_tables import SymbolMapFile
 from loregarden.services.symbol_map import build_symbol_map
 from loregarden.services.symbol_map.freshness import partition_for
+from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
 from tests.repo_paths import OWN_CHECKOUT_ROOT
@@ -222,16 +223,27 @@ def test_the_warning_is_an_explicit_null_in_every_state_but_divergence(session, 
     assert reply["index_stale_warning"] is None
 
 
-def test_the_four_states_report_four_distinct_index_states(session, run, repo):
+def test_every_freshness_state_reports_a_distinct_index_state(session, run, repo):
     """AC1's vocabulary, measured rather than asserted in prose.
 
-    MUTANT THIS KILLS: collapsing the four-valued verdict to a bool on the way
-    into the envelope (`"matches" if fresh else "sha_mismatch"`), which every
+    MUTANT THIS KILLS: collapsing the verdict to a bool on the way into the
+    envelope (`"matches" if fresh else "sha_mismatch"`), which every
     single-state test above still passes.
+
+    Asserted over the WHOLE enum rather than over a list of four, so a member
+    added later has to be arrangeable here too. `index_envelope` takes the
+    verdict as a raw string, so each new member reaches an MCP reply with no
+    edit to this module's subject (lg-code-knowledge-1149, correction C4) —
+    this is what proves that rather than assuming it.
     """
     root, _sha = repo
     seen = set()
-    for state in (Freshness.MATCHES, Freshness.NO_PARTITION, Freshness.BUILDING):
+    for state in (
+        Freshness.MATCHES,
+        Freshness.NO_PARTITION,
+        Freshness.BUILDING,
+        *_INTERRUPTED_STATES,
+    ):
         _put_in_state(session, run, root, state)
         seen.add(query(session, run)["index_state"])
     _put_in_state(session, run, root, Freshness.MATCHES)
@@ -658,6 +670,13 @@ def test_the_freshness_docstring_no_longer_promises_working_tree_dirty():
         "sha_mismatch",
         "no_partition",
         "building",
+        # Two more on the BUILD-STATE axis, not a fifth comparison
+        # (lg-code-knowledge-1149). The argument this test guards is about the
+        # comparison axis: a sha against live HEAD cannot see an uncommitted
+        # edit, so `WORKING_TREE_DIRTY` is still not a member and this list
+        # still refuses one.
+        "interrupted",
+        "interrupted_after_publishing",
     ]
 
 
@@ -964,12 +983,35 @@ def _drop_partition(session: Session, run, root: Path) -> None:
     session.commit()
 
 
+#: The build-state verdicts a stamp older than the liveness window produces
+#: (lg-code-knowledge-1149). They ride into `index_state` through the same
+#: raw-string seam the other four do, with no edit to `index_envelope`.
+_INTERRUPTED_STATES = (Freshness.INTERRUPTED, Freshness.INTERRUPTED_AFTER_PUBLISHING)
+
+
 def _put_in_state(session: Session, run, root: Path, state: Freshness) -> None:
     """Leave this checkout's index in *state*, whatever it is in now."""
+    from loregarden.services.symbol_map.refresh import INTERRUPTED_REFRESH_AFTER
+
     if state is Freshness.NO_PARTITION:
         _drop_partition(session, run, root)
         return
     partition = _rebuild(session, run, root)
-    partition.refresh_started_at = utcnow() if state is Freshness.BUILDING else None
+    if state is Freshness.BUILDING:
+        partition.refresh_started_at = utcnow()
+    elif state in _INTERRUPTED_STATES:
+        # Past the window, so the writer that stamped it is taken to be gone.
+        # Which of the two it is comes from the rows: a partition holding a
+        # committed generation published something, one holding none did not.
+        partition.refresh_started_at = (
+            utcnow() - INTERRUPTED_REFRESH_AFTER - timedelta(seconds=1)
+        ).replace(tzinfo=None)
+        if state is Freshness.INTERRUPTED:
+            session.execute(
+                text("DELETE FROM symbol_map_checkout_files WHERE partition_id = :pid"),
+                {"pid": partition.id},
+            )
+    else:
+        partition.refresh_started_at = None
     session.add(partition)
     session.commit()
