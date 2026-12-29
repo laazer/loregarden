@@ -12,6 +12,7 @@ from loregarden.agents.registry import list_agents as list_builtin_agents
 from loregarden.config import settings
 from loregarden.core.json_payload import as_list
 from loregarden.core.workflow_loader import write_template_version
+from loregarden.db.prompt_file_step import record_agents_matching_files
 from loregarden.mcp.tool_ids import (
     MEMORY_DEFAULT_MCP_TOOLS,
     mcp_tool_values,
@@ -135,7 +136,7 @@ _AGENT_SNAPSHOT_FIELDS = (
 # row a restore writes back to; `version` / `created_at` / `updated_at` are the
 # history's own metadata, and restoring them would rewrite the history instead
 # of appending to it.
-_SNAPSHOT_EXCLUDED_FIELDS = ("id", "version", "created_at", "updated_at")
+_SNAPSHOT_EXCLUDED_FIELDS = ("id", "version", "created_at", "updated_at", "file_body_sha256")
 
 
 def _agent_snapshot(agent: StudioAgent) -> dict:
@@ -168,6 +169,14 @@ _AGENT_JSON_COLUMNS = frozenset(
 )
 
 _AGENT_STRIPPED_COLUMNS = frozenset({"name", "description"})
+
+
+class VersionHasNoPrompt(ValueError):
+    """A restore named a version that was saved without the agent's instructions.
+
+    Its own type for `AgentSlugImmutable`'s reason: the route answers 409, because
+    the version exists and "not found" would be false.
+    """
 
 
 class AgentSlugImmutable(ValueError):
@@ -675,7 +684,13 @@ class StudioService:
             )
         if body.default_skill is not None:
             validate_default_skill(body.default_skill)
-        agent.sqlmodel_update(_agent_update_values(body))
+        values = _agent_update_values(body)
+        if values.get("role_body") == ensure_studio_role_preamble(agent.role_body):
+            # The editor sends back the text it was shown, which is trimmed and may
+            # have the preamble added. Storing that would turn a timeout change into
+            # an edit of the prompt.
+            del values["role_body"]
+        agent.sqlmodel_update(values)
         agent.updated_at = datetime.now(timezone.utc)
         agent.version += 1
         self.session.add(agent)
@@ -683,6 +698,7 @@ class StudioService:
         _write_agent_version(
             self.session, agent, created_by="studio-ui", change_note=body.change_note or ""
         )
+        record_agents_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(agent)
         return self._agent_view_with_warnings(agent)
@@ -789,6 +805,11 @@ class StudioService:
         if not row:
             raise ValueError(f"Version {version} not found for agent {slug}")
         snap = json.loads(row.snapshot_json or "{}")
+        if "role_body" not in snap:
+            raise VersionHasNoPrompt(
+                f"v{version} was saved without its prompt, so restoring it would erase "
+                f"{slug}'s instructions. Restore a version next to it instead."
+            )
         # A snapshot older than a column simply lacks its key. Carrying the
         # current value forward would leave a "restored" agent silently holding
         # settings that version never had — for tool grants that means a policy
@@ -832,6 +853,7 @@ class StudioService:
             # quiet change that gets discovered weeks later.
             note += f" (v{version} predates {', '.join(reset_fields)}; reset to defaults)"
         _write_agent_version(self.session, agent, created_by="studio-ui", change_note=note)
+        record_agents_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(agent)
         return self._agent_view_with_warnings(agent)

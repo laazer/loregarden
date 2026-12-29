@@ -3,6 +3,7 @@ from typing import TypedDict
 
 from loregarden.core.event_bus import event_bus
 from loregarden.core.workflow_loader import sync_workflow_templates
+from loregarden.db.prompt_file_step import record_agents_matching_files
 from loregarden.models.domain import (
     ArtifactKind,
     EventType,
@@ -286,7 +287,10 @@ def _reconcile_task_workflows(session: Session, ws: Workspace) -> None:
 
 
 def seed_database(session: Session) -> None:
-    from loregarden.services.skill_service import seed_builtin_skills
+    from loregarden.services.skill_service import (
+        record_skills_matching_files,
+        seed_builtin_skills,
+    )
     from loregarden.services.studio_service import (
         reconcile_builtin_mcp_tools,
         seed_builtin_agents,
@@ -297,6 +301,9 @@ def seed_database(session: Session) -> None:
     # since, to built-in agents nobody has narrowed. See its docstring.
     reconcile_builtin_mcp_tools(session)
     seed_builtin_skills(session)
+    record_agents_matching_files(session.connection())
+    record_skills_matching_files(session.connection())
+    session.commit()
     templates = sync_workflow_templates(session)
     loregarden_tpl = session.exec(
         select(WorkflowTemplate).where(WorkflowTemplate.slug == "loregarden-tdd")
