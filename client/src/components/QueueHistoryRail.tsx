@@ -17,6 +17,7 @@ import {
 } from "../lib/queueHistoryApi";
 import { describeError, toastActionFailed } from "../state/toastStore";
 import { Button } from "./ui/Button";
+import { WhyDialog } from "./ui/WhyDialog";
 import { peekTicket } from "../state/ticketPeekStore";
 
 const OUTCOME_FILTERS: { key: string; label: string }[] = [
@@ -141,28 +142,35 @@ export function QueueHistoryRail() {
 
       <div className="queue-history-list">
         {entries.map((entry) => (
-          <Button
-            variant="plain"
-            key={entry.entry_id}
-            className="queue-history-card"
-            onClick={() => peekTicket(entry.ticket_id)}
-          >
-            <span className="queue-history-title">{entry.ticket_title}</span>
-            <span className={`queue-history-badge is-${entry.outcome}`}>
-              {OUTCOME_LABEL[entry.outcome] ?? entry.outcome}
-            </span>
-            <span className="queue-history-meta">
-              {entry.workspace_slug || entry.workspace_name} · {entry.ticket_external_id}
-              {entry.slot_number > 0 ? ` · slot ${entry.slot_number}` : ""}
-              {entry.last_stage_key ? ` · ${entry.last_stage_key}` : ""} ·{" "}
-              {formatDuration(entry.duration_seconds)}
-              {entry.retry_count ? ` · ${entry.retry_count} retries` : ""}
-            </span>
+          <div key={entry.entry_id} className="queue-history-item">
+            <Button
+              variant="plain"
+              className="queue-history-card"
+              onClick={() => peekTicket(entry.ticket_id)}
+            >
+              <span className="queue-history-title">{entry.ticket_title}</span>
+              <span className={`queue-history-badge is-${entry.outcome}`}>
+                {OUTCOME_LABEL[entry.outcome] ?? entry.outcome}
+              </span>
+              <span className="queue-history-meta">
+                {entry.workspace_slug || entry.workspace_name} · {entry.ticket_external_id}
+                {entry.slot_number > 0 ? ` · slot ${entry.slot_number}` : ""}
+                {entry.last_stage_key ? ` · ${entry.last_stage_key}` : ""} ·{" "}
+                {formatDuration(entry.duration_seconds)}
+                {entry.retry_count ? ` · ${entry.retry_count} retries` : ""}
+              </span>
+              <span className="queue-history-when">{formatWhen(entry)}</span>
+            </Button>
             {entry.failure_reason ? (
-              <span className="queue-history-reason">{entry.failure_reason}</span>
+              <WhyDialog
+                label={`Why ${entry.ticket_external_id || entry.ticket_title} ended`}
+                title={OUTCOME_LABEL[entry.outcome] ?? entry.outcome}
+                subtitle={entry.ticket_title}
+              >
+                <p className="why-recorded">{entry.failure_reason}</p>
+              </WhyDialog>
             ) : null}
-            <span className="queue-history-when">{formatWhen(entry)}</span>
-          </Button>
+          </div>
         ))}
       </div>
     </>

@@ -30,6 +30,24 @@ export type MergeQueueWait =
   | "base_moved"
   | "conflict_artifact_open";
 
+/** Mirrors `MergeQueueStopReason`; "" when the entry is not stopped. */
+export type MergeQueueStopReason =
+  | ""
+  | "conflict"
+  | "merge_undetermined"
+  | "base_fetch_failed"
+  | "attempts_exhausted"
+  | "checks_timed_out"
+  | "no_checks_to_verify"
+  | "checks_failed"
+  | "flaky_check_failed"
+  | "tree_mismatch"
+  | "merge_refused"
+  | "merge_unanswered"
+  | "merge_unconfirmed"
+  | "landed_different_tree"
+  | "closed_outside_queue";
+
 /** Mirrors `services/merge_queue_requests.EntryView`. */
 export interface MergeQueueEntry {
   id: string;
@@ -53,6 +71,10 @@ export interface MergeQueueEntry {
   merge_commit: string;
   landed_tree: string;
   attempts: number;
+  stop_reason: MergeQueueStopReason;
+  /** What a person does about the stop; "" when there is nothing to do. */
+  next_step: string;
+  /** The loop's own account, in full: shown on request, never as a headline. */
   detail: string;
   /** The failing check's log tail, on a failed entry. */
   log_tail: string;

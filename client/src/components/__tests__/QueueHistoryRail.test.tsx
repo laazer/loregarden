@@ -57,16 +57,18 @@ describe('QueueHistoryRail', () => {
     expect(screen.queryByText(/started/i)).not.toBeInTheDocument();
   });
 
-  it('shows the workspace, stage, duration, retries and failure reason', async () => {
+  it('shows the workspace, stage, duration and retries, and the failure reason on request', async () => {
     render(<QueueHistoryRail />);
 
     expect(await screen.findByText('Generate CHECKPOINTS.md')).toBeInTheDocument();
     expect(
       screen.getByText(/blobert · 57-generate-checkpoints · slot 2 · test_design · 5m · 1 retries/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Child ticket blocked: jailed creature persistence'),
-    ).toBeInTheDocument();
+    const reason = 'Child ticket blocked: jailed creature persistence';
+    expect(screen.queryByText(reason)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Why 57-generate-checkpoints ended' }));
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(useTicketPeekStore.getState().peek).toBeNull();
   });
 
   it('opens the details of the ticket a card names', async () => {

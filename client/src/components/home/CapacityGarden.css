@@ -1,0 +1,238 @@
+/* The machine as one garden from above: raised beds for jobs, tilled ground
+   where there is room, flagstones where there is not, a water channel for
+   memory, and the potting bench along the edge (WaitingBench.css). */
+
+.capacity-scene {
+  container-type: inline-size;
+  overflow: hidden;
+  border-radius: 28px 5px 28px 5px;
+  background: color-mix(in srgb, var(--grn) 20%, var(--bg1));
+}
+
+.plots {
+  position: relative;
+  display: grid;
+  grid-auto-rows: 92px;
+  gap: 7px;
+  padding: 12px 12px 9px;
+}
+
+.plots::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--grn) 48%, var(--bg1));
+  mask: var(--grass-tufts) 0 0 / 150px 112px;
+}
+
+.plots > * {
+  position: relative;
+  min-width: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* Tilled ground, its furrows catching the light along one side. */
+.plot-bed,
+.plot-open {
+  background: repeating-linear-gradient(
+    var(--soil) 0 6px,
+    color-mix(in srgb, var(--soil-lit) 22%, var(--soil)) 8px,
+    var(--soil) 11px
+  );
+}
+
+.plot-open {
+  box-shadow: inset 0 2px 6px color-mix(in srgb, var(--bg0) 70%, transparent);
+}
+
+/* A raised bed: a clay edge standing over the grass and shading its own soil. */
+.plot-bed {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  border: 3px solid;
+  border-color: var(--clay-rim) var(--clay) var(--clay) var(--clay-rim);
+  box-shadow: 1px 3px 5px color-mix(in srgb, var(--bg0) 60%, transparent);
+  text-align: left;
+  cursor: pointer;
+}
+
+span.plot-bed {
+  cursor: default;
+}
+
+.plot-bed:hover {
+  border-color: var(--clay-rim);
+}
+
+.plot-bed[aria-pressed="true"],
+.plot-bed[data-picked] {
+  border-color: var(--ac2);
+}
+
+.plot-bed:focus-visible {
+  outline: 2px solid var(--ac2);
+  outline-offset: 1px;
+}
+
+/* The crop fills the bed down to its words. */
+.plot-field {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.plot-field > .garden-crop {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+}
+
+.plot-words {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 6px 5px;
+}
+
+.plot-bed[data-large] .plot-words {
+  flex: none;
+  padding: 5px 8px 6px;
+  background: var(--soil);
+}
+
+.plot-bed:not([data-large]) .plot-words {
+  flex: 1;
+}
+
+.plot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plot-bed:not([data-large]) .plot-top {
+  flex: 1;
+  align-items: flex-start;
+}
+
+.plot-bed:not([data-large]) .plot-top > b {
+  font-size: var(--fs-small);
+}
+
+.plot-top > b,
+.plot-sign > b {
+  flex: none;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.plot-top > .garden-crop {
+  flex: none;
+  width: 19px;
+  height: 19px;
+}
+
+.plot-activity,
+.plot-subject {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-micro);
+  line-height: 1.25;
+}
+
+.plot-subject {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.plot-activity {
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.plot-subject {
+  color: var(--txm);
+}
+
+/* On its side the squares are wide and shallow: one line each. */
+.plots[data-down] {
+  grid-auto-rows: 62px;
+}
+
+.plots[data-down] .plot-bed:not([data-large]) .plot-activity {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.plot-paved,
+.plot-open-sign {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Flagstones, cut out of one slab so their joints show the grass. */
+.plot-paved::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--txl) 52%, var(--bg3)), var(--bd2));
+  mask: var(--flagstones) 0 0 / 88px 66px round;
+}
+
+/* A board standing on the ground, so no texture runs through its letters. */
+.plot-sign {
+  position: relative;
+  max-width: 100%;
+  padding: 3px 7px 4px;
+  border-radius: 4px;
+  background: var(--bg1);
+  box-shadow: 1px 3px 5px color-mix(in srgb, var(--bg0) 60%, transparent);
+  font-size: var(--fs-micro);
+  text-align: center;
+  color: var(--txm);
+}
+
+.plot-sign > b {
+  display: block;
+}
+
+.plots-memory {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 0 12px 11px;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plots-memory-bar {
+  flex: 1 1 60px;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--soil);
+  box-shadow: inset 0 2px 3px color-mix(in srgb, var(--bg0) 80%, transparent);
+}
+
+.plots-memory-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+  background: linear-gradient(var(--bll), color-mix(in srgb, var(--bll) 62%, var(--bg1)));
+}

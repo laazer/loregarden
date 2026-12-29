@@ -27,6 +27,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconCloseButton } from './IconCloseButton';
 import { Button } from './ui/Button';
 import { StatusChip } from './ui/StatusChip';
+import { WhyDialog } from './ui/WhyDialog';
 import { AddToTabItems } from './AddToTabMenu';
 import { OverflowMenu, OverflowMenuItem } from './OverflowMenu';
 import { QueueSlotTicketPicker } from './QueueSlotTicketPicker';
@@ -466,12 +467,16 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
-                        {entry.failure_reason ? (
-                          <div className="queue-lane-attention-reason" title={entry.failure_reason}>
-                            {entry.failure_reason}
-                          </div>
-                        ) : null}
                       </div>
+                      {entry.failure_reason ? (
+                        <WhyDialog
+                          label={`Why ${entry.ticket_external_id || entry.ticket_title} stopped`}
+                          title={ATTENTION_LABEL[entry.outcome] ?? entry.outcome}
+                          subtitle={entry.ticket_title || entry.ticket_id}
+                        >
+                          <p className="why-recorded">{entry.failure_reason}</p>
+                        </WhyDialog>
+                      ) : null}
                       <OverflowMenu label={`${entry.ticket_external_id || entry.ticket_title} actions`}>
                         <OverflowMenuItem onSelect={() => navigateToTicket(entry.ticket_id)}>
                           Go to ticket

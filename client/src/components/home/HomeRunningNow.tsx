@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Link } from "react-router-dom";
 
 import type { TicketSummary } from "../../api/types";
@@ -6,18 +7,20 @@ import type { ActiveRun } from "../../lib/queueSocket";
 import { runQuiet } from "../../lib/runningTickets";
 import { willRerunStageKeys } from "../../lib/stageDisplay";
 import { Button } from "../ui/Button";
-import { StatusChip } from "../ui/StatusChip";
+import { VineRow } from "../vine/VineRow";
+import "./HomeRunningNow.css";
 
 /**
  * Home's second question: what is moving right now, how far along is it, and
- * is it still moving? Each card carries the run's latest line and, once it has
- * gone a minute without writing, how long it has been quiet; past ten minutes
- * that turns amber, so a hung run stands out from a busy one.
+ * is it still moving?
  *
- * One card per ticket holding a lane (a handful at most: the lane count caps
- * it), with its stages as a strip, so "5 of 12" is visible at a glance. The card
+ * A card per ticket holding a lane (the lane count caps them), with its stages
+ * as a vine across it: leaves done, a bud on the one running with its name
+ * under it, bare cane to go, so "6 of 13" is a distance. Each card carries the
+ * run's latest line and how long it has been quiet; past ten minutes that turns
+ * amber and the vine fades, so a hung run stands out from a busy one. The card
  * opens the ticket. The stages come from the ticket list Home already reads, so
- * a run whose ticket is not in it (another workspace's) shows without a strip.
+ * another workspace's run shows its count without a vine.
  */
 export function HomeRunningNow({
   runs,
@@ -53,64 +56,65 @@ export function HomeRunningNow({
           Nothing running; {lanes.max - lanes.busy} lanes free. Start a ticket from the Queue.
         </p>
       ) : (
-        <ul className="home-run-cards">
-          {runs.map((run) => {
-            const ticket = ticketsById.get(run.ticket_id);
-            const stages = ticket?.stages ?? [];
-            const current = stages.find((stage) => stage.status === "running");
-            const done = stages.filter((stage) => stage.status === "done").length;
-            const rerun = willRerunStageKeys(stages);
-            const name = run.ticket_title || ticket?.title || run.ticket_code || "A ticket";
-            const quiet = runQuiet(run);
-            return (
-              <li key={run.ticket_id}>
-                <Button
-                  variant="plain"
-                  className="home-run-card"
-                  onClick={() => onOpenTicket(run.ticket_id)}
-                >
-                  <span className="home-run-card-top">
-                    <span className="home-run-card-id">
-                      {ticket?.external_id || run.ticket_code}
-                    </span>
-                    <StatusChip tone="run" label={current?.name || run.status} />
-                  </span>
-                  <span className="home-run-card-title">{name}</span>
-                  {run.activity_text ? (
-                    <span className="home-run-card-activity" title={run.activity_text}>
-                      {run.activity_text}
-                    </span>
-                  ) : null}
-                  {stages.length ? (
-                    <span className="home-run-stages" aria-hidden="true">
-                      {stages.map((stage) => (
-                        <i
-                          key={stage.key}
-                          data-status={stage.status}
-                          data-rerun={rerun.has(stage.key) || undefined}
-                        />
-                      ))}
-                    </span>
-                  ) : null}
-                  <span className="home-run-card-meta">
-                    {stages.length ? `${done} of ${stages.length} stages · ` : ""}
-                    {rerun.size ? `${rerun.size} to rerun · ` : ""}
-                    {duration(run.elapsed_seconds)}
-                    {quiet ? (
-                      <span
-                        className="home-run-card-quiet"
-                        data-flagged={quiet.flagged || undefined}
-                      >
-                        {` · ${quiet.label}`}
-                      </span>
-                    ) : null}
-                  </span>
-                </Button>
-              </li>
-            );
-          })}
+        <ul className="home-runs">
+          {runs.map((run) => (
+            <RunCard key={run.ticket_id} run={run} ticket={ticketsById.get(run.ticket_id)} onOpenTicket={onOpenTicket} />
+          ))}
         </ul>
       )}
     </section>
+  );
+}
+
+function RunCard({
+  run,
+  ticket,
+  onOpenTicket,
+}: {
+  run: ActiveRun;
+  ticket: TicketSummary | undefined;
+  onOpenTicket: (ticketId: string) => void;
+}) {
+  const stages = ticket?.stages ?? [];
+  const at = stages.findIndex((stage) => stage.status === "running");
+  const done = stages.length ? stages.filter((stage) => stage.status === "done").length : run.stages_done;
+  const total = stages.length || run.stages_total;
+  const rerun = willRerunStageKeys(stages);
+  const quiet = runQuiet(run);
+  const name = run.ticket_title || ticket?.title || run.ticket_code || "A ticket";
+  const along = { "--along": at < 0 ? 0 : (at + 1) / stages.length } as CSSProperties;
+  return (
+    <li>
+      <Button variant="plain" className="home-run" onClick={() => onOpenTicket(run.ticket_id)}>
+        <span className="home-run-line">
+          <span className="home-run-title" title={name}>
+            {name}
+          </span>
+          <span className="home-run-time">{duration(run.elapsed_seconds)}</span>
+        </span>
+        <span className="home-run-line">
+          <span className="home-run-activity" title={run.activity_text || undefined}>
+            {run.activity_text || "Has not written anything yet"}
+          </span>
+          {quiet ? (
+            <span className="home-run-quiet" data-flagged={quiet.flagged || undefined}>
+              {quiet.label}
+            </span>
+          ) : null}
+        </span>
+        {stages.length ? <VineRow stages={stages} rerun={rerun} quiet={quiet?.flagged ?? false} /> : null}
+        <span className="home-run-stage" data-flagged={quiet?.flagged || undefined} style={along}>
+          <span>{stages[at]?.name || (run.status === "running" ? "Running" : run.status)}</span>
+        </span>
+        <span className="home-run-line home-run-meta">
+          <span>{ticket?.external_id || run.ticket_code}</span>
+          {total ? (
+            <span>
+              {done ?? 0} of {total} stages done{rerun.size ? `, ${rerun.size} to rerun` : ""}
+            </span>
+          ) : null}
+        </span>
+      </Button>
+    </li>
   );
 }

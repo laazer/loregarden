@@ -1,67 +1,162 @@
-/* Merge queue entries, wherever they are shown: the workspace dashboard, the
-   Lanes page, Home and a ticket's own page. A stopped entry's reason and log
-   tail sit under its row, full width. */
+/* The merge queue, wherever it is shown: the workspace dashboard, the Lanes
+   page, Home and a ticket's own page. The tree is LandingTree.css; this is the
+   one entry being read under it. */
 
-.mq-rows {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+/* The tree and the entry being read are one card. */
+.mq-scene {
+  container-type: inline-size;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 28px 5px 28px 5px;
+  background: var(--bg1);
 }
 
-.mq-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
+.mq-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: 6px 14px;
-  padding: 8px 0;
-  border-top: 1px solid var(--bd);
+  padding: 12px 16px 14px;
+}
+
+.mq-card-copy {
   min-width: 0;
 }
 
-.mq-row:first-child {
-  border-top: 0;
-}
-
-.mq-row-link {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+.mq-name {
+  display: block;
   min-width: 0;
-  color: var(--tx);
-  text-decoration: none;
-}
-
-.mq-row-title {
-  font-size: var(--fs-body);
-  line-height: 1.4;
-  color: var(--tx);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  max-width: 100%;
+  padding: 0;
   overflow: hidden;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--tx);
+  cursor: pointer;
 }
 
-a.mq-row-link:hover .mq-row-title,
-a.mq-row-link:focus-visible .mq-row-title,
-.mq-row-title--button:hover,
-.mq-row-title--button:focus-visible {
+.mq-name:hover,
+.mq-name:focus-visible {
   color: var(--ac2);
 }
 
-.mq-row-aside {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 4px 8px;
-  max-width: 50%;
+.mq-standing {
+  margin: 1px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-small);
+  color: var(--txl);
+}
+
+.mq-headline {
+  margin-right: 4px;
+  color: var(--bll);
+}
+
+.mq-headline[data-state="failed"] {
+  color: var(--rdl);
+}
+
+.mq-headline[data-state="timed_out"] {
+  color: var(--aml);
+}
+
+.mq-headline[data-state="queued"],
+.mq-headline[data-state="withdrawn"] {
   color: var(--txm);
+}
+
+.mq-headline[data-state="merged"] {
+  color: var(--grl);
+}
+
+.mq-card-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.mq-card-checks {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* A conflict stops an entry before any check does, so there is nothing to list. */
+.mq-card-checks:empty {
+  display: none;
+}
+
+.mq-checks {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mq-sprig {
+  flex: none;
+}
+
+.mq-sprig-stem {
+  fill: none;
+  stroke: var(--soil-lit);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.mq-sprig-leaf {
+  fill: color-mix(in srgb, var(--grn) 60%, var(--bg2));
+}
+
+.mq-sprig-leaf[data-outcome="skipped"] {
+  fill: var(--bd2);
+}
+
+.mq-sprig-leaf[data-outcome="failing"] {
+  fill: var(--red);
+}
+
+.mq-sprig-leaf[data-outcome="pending"] {
+  fill: var(--blue);
+}
+
+.mq-check-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txl);
+}
+
+/* A check's name on a leaf; it opens the run. */
+.mq-check {
+  padding: 1px 9px;
+  border-radius: 9px 2px 9px 2px;
+  background: var(--bg3);
+  color: var(--txm);
+}
+
+.mq-check[data-outcome="failing"] {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--rdl);
+}
+
+.mq-why-files {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  color: var(--tx);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
 }
 
 .mq-where {
@@ -69,7 +164,10 @@ a.mq-row-link:focus-visible .mq-row-title,
 }
 
 .mq-id {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--ac2);
@@ -89,19 +187,6 @@ a.mq-id:focus-visible {
   color: var(--txm);
 }
 
-.mq-reason {
-  flex-basis: 100%;
-}
-
-.mq-reason p {
-  margin: 0;
-  font-size: var(--fs-small);
-}
-
-.mq-muted {
-  color: var(--txm);
-}
-
 .mq-danger {
   color: var(--rdl);
 }
@@ -113,8 +198,35 @@ a.mq-id:focus-visible {
   cursor: pointer;
 }
 
+.mq-landed-list {
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.mq-landed-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 5.5em;
+  align-items: baseline;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: var(--fs-small);
+}
+
+.mq-landed-list .mq-name {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--txm);
+}
+
+.mq-landed-list .mq-where {
+  text-align: right;
+}
+
 .mq-log {
-  max-height: 16em;
+  max-height: 45dvh;
   margin: 4px 0 0;
   padding: 8px;
   overflow: auto;
@@ -124,50 +236,6 @@ a.mq-id:focus-visible {
   color: var(--txm);
   background: var(--bg3);
   border-radius: 6px;
-}
-
-.mq-tag {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: var(--fs-micro);
-  white-space: nowrap;
-  color: var(--txm);
-  background: var(--bg3);
-}
-
-.mq-tag--merged {
-  color: var(--grl);
-  background: color-mix(in srgb, var(--grn) 18%, transparent);
-}
-
-.mq-tag--staging,
-.mq-tag--testing,
-.mq-tag--merging {
-  color: var(--bll);
-  background: color-mix(in srgb, var(--blue) 18%, transparent);
-}
-
-.mq-tag--timed_out {
-  color: var(--aml);
-  background: color-mix(in srgb, var(--amb) 18%, transparent);
-}
-
-.mq-tag--failed {
-  color: var(--rdl);
-  background: color-mix(in srgb, var(--red) 18%, transparent);
-}
-
-@media (max-width: 640px) {
-  .mq-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .mq-row-aside {
-    justify-content: flex-start;
-    max-width: none;
-  }
 }
 
 /* A ticket's own line about its tree's entry, under the ticket header. */
@@ -273,11 +341,15 @@ a.mq-id:focus-visible {
   margin: 0;
 }
 
+/* A tree per workspace, side by side where there is room. */
+.mq-orchard {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  gap: 28px 32px;
+}
+
 .mq-workspace {
-  padding: 10px 14px;
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  background: var(--bg2);
+  min-width: 0;
 }
 
 .mq-workspace-name {
@@ -295,15 +367,4 @@ a.mq-id:focus-visible {
 .mq-workspace-name a:focus-visible {
   color: var(--ac2);
   text-decoration: underline;
-}
-
-/* A tree's title is a plain button (it opens the ticket); line it up with the link rows. */
-.mq-row .mq-row-title--button {
-  padding: 0;
-}
-
-.mq-reason summary {
-  font-size: var(--fs-small);
-  color: var(--txm);
-  cursor: pointer;
 }

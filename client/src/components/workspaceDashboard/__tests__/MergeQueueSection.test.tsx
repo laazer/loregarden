@@ -28,6 +28,11 @@ function render() {
   return renderWithRouter(<MergeQueueSection workspaceSlug="loregarden" now={NOW} />);
 }
 
+/** The queue opens on its first failure; these tests read the head. */
+async function pickHead() {
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^PR #${head().pr_number},`) }));
+}
+
 function head(): MergeQueueEntry {
   const found = prodShape.entries.find((entry) => entry.is_head);
   if (!found) throw new Error("the fixture has no head");
@@ -71,27 +76,35 @@ describe("MergeQueueSection", () => {
     expect(alert.textContent).toContain("Could not read the merge queue");
     expect(screen.queryByText(/Nothing is landing/)).toBeNull();
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText(/Waiting on/)).toBeTruthy();
+    expect(await screen.findByRole("group", { name: /^Pull request #/ })).toBeTruthy();
   });
 
   it("opens each entry's PR from its name, and says what the head waits on", async () => {
     mockQueue.queue.mockResolvedValue(prodShape);
     render();
 
-    const waiting = await screen.findByText(/Waiting on/);
-    expect(within(waiting).getByRole("link", { name: "Server (Python)" })).toBeTruthy();
-    expect(waiting.textContent).not.toContain("PR UX section");
+    await pickHead();
+    await screen.findByText("Waiting on");
+    expect(screen.getByRole("link", { name: "Server (Python) (pending)" })).toBeTruthy();
+    expect(screen.queryByText("PR UX section")).toBeNull();
     const links = screen.getAllByRole("link").filter((link) => link.getAttribute("href")?.includes("/pull/"));
     expect(links[0].getAttribute("href")).toBe(head().pr_url);
-    expect(screen.getByText("waiting for required checks to finish")).toBeTruthy();
+    const card = screen.getByRole("group", { name: `Pull request #${head().pr_number}` });
+    expect(within(card).getByText("Testing")).toBeTruthy();
   });
 
-  it("shows a failed entry's reason and log tail, and keeps merged history folded", async () => {
+  it("says a stopped entry's problem in words, keeps the queue's own text for the dialog, and folds history", async () => {
     mockQueue.queue.mockResolvedValue(prodShape);
     render();
 
-    await screen.findByText(/required check failed on the staged commit/);
-    expect(screen.getByText("Failing log tail")).toBeTruthy();
+    const failed = prodShape.entries.find((entry) => entry.stop_reason === "checks_failed");
+    if (!failed) throw new Error("the fixture has no entry its checks stopped");
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^PR #${failed.pr_number}, Checks failed:`) }));
+    const card = screen.getByRole("group", { name: `Pull request #${failed.pr_number}` });
+    expect(within(card).getByText("Checks failed")).toBeTruthy();
+    expect(screen.queryByText(failed.detail)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: `Why PR #${failed.pr_number} stopped` }));
+    expect(screen.getByText(failed.detail)).toBeTruthy();
     const landed = screen.getByText(/Landed recently \(8\)/).closest("details");
     expect(landed?.open).toBe(false);
   });
@@ -114,7 +127,8 @@ describe("MergeQueueSection", () => {
   it("offers retry and withdraw to an agent while the section is on screen", async () => {
     mockQueue.queue.mockResolvedValue(prodShape);
     const view = render();
-    await screen.findByText(/Waiting on/);
+    await pickHead();
+    await screen.findByText("Waiting on");
 
     expect(uiActionRegistry.available()).toEqual(expect.arrayContaining(["merge_queue.retry", "merge_queue.withdraw"]));
     view.unmount();
@@ -124,7 +138,8 @@ describe("MergeQueueSection", () => {
   it("renders the prod-shape queue without usability problems", async () => {
     mockQueue.queue.mockResolvedValue(prodShape);
     const { container } = render();
-    await screen.findByText(/Waiting on/);
+    await pickHead();
+    await screen.findByText("Waiting on");
 
     expect(findUsabilityProblems(container)).toEqual([]);
   });
@@ -196,14 +211,15 @@ describe("a failed re-read of the head entry's checks", () => {
     });
 
     const { client } = renderWithClient();
-    await screen.findByText(/Waiting on/);
+    await pickHead();
+    await screen.findByText("Waiting on");
 
     failNextChecksRead();
 
     await pollHeadChecks(client);
 
-    expect(screen.getByText(/Waiting on/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Server (Python)" })).toBeTruthy();
+    expect(screen.getByText("Waiting on")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^Server \(Python\)/ })).toBeTruthy();
     const notice = screen.getByTestId("head-checks-refresh-failed");
     expect(screen.getAllByTestId("head-checks-refresh-failed")).toHaveLength(1);
     expect(notice).toHaveAttribute("role", "status");
@@ -226,13 +242,14 @@ describe("a failed re-read of the head entry's checks", () => {
     });
 
     const { client } = renderWithClient();
-    await screen.findByText(/Waiting on/);
+    await pickHead();
+    await screen.findByText("Waiting on");
 
     failNextChecksRead();
 
     await pollHeadChecks(client);
 
-    expect(screen.getByRole("link", { name: "Server (Python)" })).toHaveAttribute("href", url);
+    expect(screen.getByRole("link", { name: /^Server \(Python\)/ })).toHaveAttribute("href", url);
   });
 
   it("R4-6 — leaves focus where it was across the failed re-read (UX3(d))", async () => {
@@ -244,7 +261,9 @@ describe("a failed re-read of the head entry's checks", () => {
     });
 
     const { client } = renderWithClient();
-    const link = (await screen.findAllByRole("link"))[0];
+    await pickHead();
+    await screen.findByText("Waiting on");
+    const link = screen.getAllByRole("link")[0];
     link.focus();
     const before = document.activeElement;
 
@@ -265,7 +284,8 @@ describe("a failed re-read of the head entry's checks", () => {
     });
 
     const { client } = renderWithClient();
-    const checks = await screen.findByText(/Waiting on/);
+    await pickHead();
+    const checks = await screen.findByText("Waiting on");
 
     failNextChecksRead();
 
@@ -284,6 +304,7 @@ describe("a head-checks read that had nothing to lose", () => {
     mockQueue.entry.mockResolvedValue({ ...head(), checks: [], checks_live: true });
 
     const { client } = renderWithClient();
+    await pickHead();
     await screen.findByText("Every required check passed; landing next cycle.");
 
     failNextChecksRead();
@@ -301,6 +322,7 @@ describe("a head-checks read that had nothing to lose", () => {
     mockQueue.entry.mockRejectedValue(new ApiError(502, CHECKS_REASON));
 
     renderWithClient();
+    await pickHead();
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not read its checks");
@@ -320,6 +342,7 @@ describe("a head-checks read that had nothing to lose", () => {
     });
 
     renderWithClient();
+    await pickHead();
 
     expect(
       await screen.findByText("Every required check passed; landing next cycle."),

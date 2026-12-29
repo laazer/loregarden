@@ -23,7 +23,7 @@ The check prints the fix. Do what it says; read its script for the detail.
 |---|---|---|---|
 | No report, summary, findings, spec or stage-completion `.md` | `md_report_check.py` | commit, stage | the tool that takes that content |
 | No swallowed failure: no silent catch, success-shaped return or discarded process result | `py_silent_except_check.py`, `ts_no_silent_failures_check.cjs` | commit, stage | the line, the visible form, the `silent-ok: <reason>` waiver |
-| Empty and error states, reachable controls, forms and imports in a `ModalShell` | `ts_ux_states_check.cjs` | commit, stage | the missing piece, the `ux-ok: <reason>` waiver |
+| Empty and error states, reachable controls, forms and imports in a `ModalShell`, no log or raw failure text on the page | `ts_ux_states_check.cjs` | commit, stage | the missing piece, the `ux-ok: <reason>` waiver |
 | Size, complexity and organization, on the whole file you touch | `py_organization_check.py`, `py-complexity.sh`, `ts_organization_check.cjs` | commit; organization at stages too | the limit and what to split |
 | `## User-facing surfaces` in a client PR, `## Fix coverage` in a `fix:` PR | `pr_ux_section_precheck.py`, `pr_fix_coverage_check.py` | opening the PR, CI | the answers missing |
 | Land a PR through the merge queue | `pr_merge_queue_precheck.py` | a direct merge command | the enqueue call and how to wait |

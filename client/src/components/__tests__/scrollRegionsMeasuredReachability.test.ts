@@ -1081,7 +1081,7 @@ describe("bounded scrolling regions, measured on both axes", () => {
     { frozen: "components/studio/AgentVersionHistory.tsx:95", key: "components/studio/AgentVersionHistory.tsx::<pre studio-version-body>" },
     { frozen: "components/studio/GateCommandList.tsx:254", key: "components/studio/GateCommandList.tsx::<pre gate-row-output>" },
     { frozen: "components/views/primitives/queueLanePrimitive.tsx:82", key: "components/views/primitives/queueLanePrimitive.tsx::<div queue-lane>" },
-    { frozen: "components/workspaceDashboard/MergeQueueSection.tsx:278", key: "components/mergeQueue/MergeQueueRow.tsx::<pre mq-log>" },
+    { frozen: "components/workspaceDashboard/MergeQueueSection.tsx:278", key: "components/mergeQueue/WhyStopped.tsx::<pre mq-log>" },
     { frozen: "components/workspaces/WorkspaceFixDialog.tsx:94", key: "components/workspaces/WorkspaceFixDialog.tsx::<div modal-body>" },
     { frozen: "components/workspaces/WorkspaceGatePresetsPanel.tsx:201", key: "components/workspaces/WorkspaceGatePresetsPanel.tsx::<pre gate-preset-output>" },
   ];

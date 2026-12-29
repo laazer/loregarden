@@ -9,6 +9,7 @@ import pytest
 from loregarden.models.domain import (
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     MergeQueueWait,
     PullRequestState,
     Ticket,
@@ -125,6 +126,36 @@ def test_the_waiting_head_says_what_it_waits_on(client, queue):
     assert by_id[head_id]["wait"] == MergeQueueWait.CHECKS_RUNNING.value
     assert by_id[head_id]["is_head"] and not by_id[behind_id]["is_head"]
     assert by_id[head_id]["can_withdraw"], "waiting on checks is cancellable"
+
+
+def test_a_stopped_entry_says_why_as_a_kind_and_what_to_do(client, isolated_db, queue):
+    head_id, _ = queue
+    with Session(isolated_db) as session:
+        place(
+            session,
+            session.get(MergeQueueEntry, head_id),
+            MergeQueueState.FAILED,
+            stop_reason=MergeQueueStopReason.CHECKS_FAILED,
+        )
+
+    entry = client.get(f"/api/merge-queue/entries/{head_id}?live=false").json()
+
+    assert entry["stop_reason"] == "checks_failed"
+    assert entry["next_step"].startswith("Read the failing log tail.")
+
+
+def test_a_reason_kept_from_an_automatic_retry_is_not_a_stop(client, isolated_db, queue):
+    """The loop leaves its last reason on an entry it sent back in line."""
+    head_id, _ = queue
+    with Session(isolated_db) as session:
+        entry = session.get(MergeQueueEntry, head_id)
+        entry.stop_reason = MergeQueueStopReason.CHECKS_TIMED_OUT
+        session.add(entry)
+        session.commit()
+
+    listed = client.get("/api/merge-queue/mq").json()["entries"]
+
+    assert {(entry["stop_reason"], entry["next_step"]) for entry in listed} == {("", "")}
 
 
 def test_each_entry_says_how_many_are_ahead_of_it(client, isolated_db, queue):

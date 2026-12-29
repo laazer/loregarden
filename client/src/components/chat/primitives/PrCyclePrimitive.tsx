@@ -212,6 +212,7 @@ export function PrCyclePrimitive({
           <li key={stage.key} data-mark={stage.mark}>
             <VineNode index={index} mark={stage.mark} last={index === plan.stages.length - 1} />
             <span className="lg-primitive-pr-cycle-label">{stage.label}</span>
+            {/* ux-ok: planPrCycle words every stage itself (`queueDetail`); the queue's raw detail never reaches it */}
             <span className="lg-primitive-pr-cycle-detail" title={stage.detail}>
               {stage.detail}
             </span>

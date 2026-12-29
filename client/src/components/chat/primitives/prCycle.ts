@@ -8,6 +8,7 @@
  */
 
 import type { MergeQueueEntry, PrCycleView } from "../../../api/mergeQueueApi";
+import { entryHeadline } from "../../mergeQueue/mergeQueueLabels";
 import type { PullRequestStatus } from "../../../api/ticketPullRequestApi";
 import type { VineMark } from "../../../lib/vine";
 import type { ChipStatus } from "../../../lib/statusTone";
@@ -87,7 +88,7 @@ function queueDetail(entry: MergeQueueEntry): string {
     case "withdrawn":
       return "Withdrawn";
     default:
-      return entry.detail || (entry.state === "timed_out" ? "Timed out" : "Failed");
+      return entryHeadline(entry);
   }
 }
 

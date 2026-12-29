@@ -64,6 +64,12 @@
   transition: transform var(--t-med) var(--ease-out);
 }
 
+.docker-slot-probe {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .docker-slot-error {
   margin-top: 4px;
   font-size: var(--fs-micro);

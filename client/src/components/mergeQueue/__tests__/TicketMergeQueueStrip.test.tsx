@@ -79,7 +79,10 @@ describe("TicketMergeQueueStrip", () => {
 
     const strip = await screen.findByRole("region", { name: "Merge queue" });
     expect(strip.textContent).toContain("Left the merge queue");
-    expect(strip.textContent).toContain(failed.detail.split("\n")[0]);
+    expect(within(strip).getByText("Conflicts with main")).toBeTruthy();
+    // The queue's own sentence is a commit id and a path: it waits in the dialog.
+    expect(strip.textContent).not.toContain(failed.detail);
+    expect(within(strip).getByRole("button", { name: `Why PR #${failed.pr_number} stopped` })).toBeTruthy();
     const retry = within(strip).getByRole("button", { name: `Retry PR #${failed.pr_number} in the merge queue` });
     fireEvent.click(retry);
     fireEvent.click(retry);

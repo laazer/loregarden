@@ -60,7 +60,7 @@ export function PullRequestsSection({ query, now }: PullRequestsSectionProps) {
           Showing {rows.length}; GitHub reported more open pull requests than it returned.
         </p>
       ) : null}
-      <div className="wsd-table-wrap">
+      <div className="wsd-table-wrap wsd-table-wrap--bounded">
         <table className="wsd-table">
           <caption className="visually-hidden">Open pull requests in suggested review order</caption>
           <thead>

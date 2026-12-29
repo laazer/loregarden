@@ -262,6 +262,25 @@ describe("HomePage", () => {
       expect(within(section).queryByText("Skills into the database")).not.toBeInTheDocument();
     });
 
+    it("lists only one kind when its sprig is picked, and every kind when it is picked again", async () => {
+      mockedApi.approvals.mockResolvedValue([approval({ id: "a1" }), approval({ id: "a2" })]);
+      mockedApi.tickets.mockResolvedValue([
+        ticketFixture({ id: "t6", title: "Prompt assembly drops content", state: "parked" }),
+      ]);
+      renderHome();
+
+      const section = await screen.findByRole("region", { name: "Needs you" });
+      const tickets = await within(section).findByRole("button", { name: "1 ticket" });
+      expect(within(section).queryByRole("button", { name: /failed/ })).not.toBeInTheDocument();
+      fireEvent.click(tickets);
+      expect(tickets).toHaveAttribute("aria-pressed", "true");
+      expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+      expect(within(section).getByRole("listitem")).toHaveTextContent("Prompt assembly drops content");
+
+      fireEvent.click(tickets);
+      expect(within(section).getAllByRole("listitem")).toHaveLength(2);
+    });
+
     it("says what would be here when nothing needs you", async () => {
       renderHome();
 
@@ -741,8 +760,9 @@ describe("HomePage", () => {
     renderHome();
 
     const panel = await screen.findByLabelText("Machine capacity");
-    expect(await within(panel).findByTestId("docker-waiting-w1")).toBeInTheDocument();
-    expect(within(panel).getByText("Waiting for capacity (1)")).toBeInTheDocument();
+    expect(await within(panel).findByTestId("bed-h1")).toBeInTheDocument();
+    expect(within(panel).getByTestId("waiting-w1")).toBeInTheDocument();
+    expect(within(panel).getByText("1 job · 1 waiting")).toBeInTheDocument();
     expect(within(panel).getByRole("link", { name: "Machine →" })).toHaveAttribute("href", "/machine");
   });
 

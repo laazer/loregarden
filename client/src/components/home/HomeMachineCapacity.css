@@ -1,0 +1,116 @@
+/* Home's capacity panel: the picture is CapacityGarden.css; this is what is
+   read out under it. */
+
+.home-capacity-meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 18px;
+  padding: 12px 0;
+}
+
+.home-capacity-meters .capacity-meter-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-capacity-verdict {
+  margin: 10px 0 12px;
+  font-size: var(--fs-title);
+  font-weight: 500;
+  color: var(--tx);
+}
+
+.home-leases {
+  max-height: 170px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.home-lease-children {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-lease {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 7px 4px 7px 0;
+  border-top: 1px solid var(--bd);
+}
+
+.home-lease--waiting {
+  grid-template-columns: 1.6em minmax(0, 1fr) auto;
+}
+
+.home-lease-position {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--txl);
+}
+
+.home-lease-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.home-lease-name,
+.home-lease-meta,
+.home-lease-warning {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-lease-name {
+  font-size: var(--fs-body);
+  color: var(--tx);
+}
+
+.home-lease-name a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.home-lease-name a:hover,
+.home-lease-name a:focus-visible {
+  color: var(--ac2);
+  text-decoration: underline;
+}
+
+.home-lease-where,
+.home-lease-meta {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.home-lease-warning {
+  font-size: var(--fs-micro);
+  color: var(--aml);
+  white-space: normal;
+}
+
+/* What draws on a holder's grant sits under it, not beside it as a peer. */
+.home-lease-children {
+  grid-column: 1 / -1;
+  margin-left: 14px;
+}
+
+.home-lease-children .home-lease {
+  padding: 4px 4px 4px 0;
+  border-top: 0;
+}
+
+.home-lease-children .home-lease-name {
+  font-size: var(--fs-small);
+  color: var(--txm);
+}

@@ -742,6 +742,41 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Link> pages/WorkspaceDashboardPage.tsx:138",
   },
   {
+    selector: ".home-rows, .home-feed",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/home/HomeNeedsYou.tsx:133",
+  },
+  {
+    selector: ".home-leases",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/home/HomeLeaseRow.tsx:47",
+  },
+  {
+    selector: ".landing-tree-line",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:95",
+  },
+  {
+    selector: ".landing-tree-fallen",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/mergeQueue/LandingTree.tsx:95",
+  },
+  {
+    selector: ".bench",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/home/WaitingBench.tsx:60",
+  },
+  {
+    selector: ".wsd-timeline, .wsd-rows, .wsd-cards, .wsd-table-wrap--bounded",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Link> components/TicketLink.tsx:34",
+  },
+  {
+    selector: ".mq-landed-list",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <a> components/mergeQueue/MergeQueueCard.tsx:30",
+  },
+  {
     selector: ".mq-log",
     reason: "tabbable",
   },
