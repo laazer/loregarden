@@ -27,8 +27,8 @@ PYTHON="${LOREGARDEN_PYTHON:-python3}"
 SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOREGARDEN_ROOT="$SCRIPT_ROOT"
 
-# The block bakes absolute paths into another repo's AGENTS.md, so they must point
-# at a checkout that outlives this run. A linked worktree does not: installing from
+# The install records loregarden's path in the workspace's git config, so it must
+# name a checkout that outlives this run. A linked worktree does not: installing from
 # one leaves every workspace referencing a directory that disappears when the branch
 # merges, while --check keeps reporting it current. Resolve to the primary checkout.
 resolve_primary_checkout() {
@@ -43,9 +43,9 @@ resolve_primary_checkout() {
   printf '%s' "$primary"
 }
 
-# The code runs from this checkout; only the rendered paths move.
+# The code runs from this checkout; only the recorded path moves.
 if primary="$(resolve_primary_checkout)" && [ "$primary" != "$SCRIPT_ROOT" ]; then
-  echo "note: rendering paths against the primary checkout $primary, not this worktree" >&2
+  echo "note: pointing the workspace at the primary checkout $primary, not this worktree" >&2
   LOREGARDEN_ROOT="$primary"
 fi
 

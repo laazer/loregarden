@@ -6,9 +6,11 @@
 # (agent_context/orchestration/*.yaml). This covers the other half: commits a
 # human makes by hand, which no gate ever sees.
 #
-# The installed entries *reference* loregarden's copy by absolute path rather
-# than copying the scripts in. A copy in each repo is a copy that drifts, and
-# these rules are meant to be one thing.
+# The installed entries *reference* loregarden's copy rather than copying the
+# scripts in. A copy in each repo is a copy that drifts, and these rules are
+# meant to be one thing. They reach it through a small launcher written into the
+# repo (scripts/workspace_launcher.py), because the entries are committed and
+# each person keeps loregarden somewhere else.
 #
 # Usage:
 #   scripts/install-workspace-hooks.sh /path/to/workspace [...]
@@ -18,7 +20,7 @@
 # Idempotent: the block is delimited by markers and rewritten in place. It names
 # one dispatcher (.lefthook/scripts/workspace-gates.sh), not the gates, so a gate
 # added there needs no reinstall; this only has to run again when the block
-# itself changes or loregarden's checkout moves.
+# itself changes, or here when this machine's loregarden moves.
 
 set -euo pipefail
 
@@ -31,15 +33,15 @@ PYTHON="${LOREGARDEN_PYTHON:-python3}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOREGARDEN_ROOT="$ROOT"
 
-# The block bakes an absolute path into another repo's lefthook.yml, so it must
+# The install records loregarden's path in the workspace's git config, so it must
 # name a checkout that outlives this run. A linked worktree does not: installing
 # from one strands every workspace when the branch merges, and --check from one
-# reports every correctly installed workspace as outdated. Render against the
-# primary checkout, as install-workspace-docs.sh does.
+# reports every correctly installed workspace as outdated. Record the primary
+# checkout, as install-workspace-docs.sh does.
 # shellcheck source=lib/primary-checkout.sh
 source "$ROOT/scripts/lib/primary-checkout.sh"
 if primary="$(resolve_primary_checkout)" && [ "$primary" != "$ROOT" ]; then
-  echo "note: rendering paths against the primary checkout $primary, not this worktree" >&2
+  echo "note: pointing the workspace at the primary checkout $primary, not this worktree" >&2
   LOREGARDEN_ROOT="$primary"
 fi
 

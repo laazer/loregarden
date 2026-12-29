@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPTS = REPO_ROOT / "scripts"
+_SCRIPTS = OWN_CHECKOUT_ROOT / "scripts"
 
 
 def _load(name: str):
@@ -36,8 +36,9 @@ def _load(name: str):
 wrap = _load("workspace_prepush_wrap")
 installer = _load("install_workspace_hooks")
 
-LG = Path("/opt/loregarden")
-WRAPPER = f"bash {LG}/.lefthook/scripts/capacity-run.sh"
+WRAPPER = "bash .lefthook/scripts/loregarden.sh capacity-run.sh"
+#: What installs wrote before the launcher: one machine's absolute path.
+OLD_WRAPPER = "bash /opt/loregarden/.lefthook/scripts/capacity-run.sh"
 
 CONFIG = """\
 pre-commit:
@@ -67,7 +68,7 @@ post-merge:
 
 
 def _wrap(text: str = CONFIG, slug: str = "blobert"):
-    return wrap.wrap_prepush(text.splitlines(), loregarden_root=LG, slug=slug)
+    return wrap.wrap_prepush(text.splitlines(), slug=slug)
 
 
 def _commands(lines: list[str]) -> dict:
@@ -137,18 +138,15 @@ def test_wrapping_twice_changes_nothing() -> None:
     assert twice.changed == []
 
 
-def test_a_moved_checkout_re_points_every_command_and_keeps_its_timeout() -> None:
-    once = "\n".join(_wrap().lines) + "\n"
-    moved = wrap.wrap_prepush(once.splitlines(), loregarden_root=Path("/srv/lg"), slug="blobert")
+def test_a_command_wrapped_by_absolute_path_is_moved_to_the_launcher_not_wrapped_again() -> None:
+    current = _wrap().lines
+    old = "\n".join(current).replace(WRAPPER, OLD_WRAPPER)
+    assert OLD_WRAPPER in old
 
-    commands = _commands(moved.lines)
+    moved = _wrap(old)
+
     assert moved.changed == ["godot-tests", "py-tests"]
-    assert commands["godot-tests"]["run"].startswith(
-        "bash /srv/lg/.lefthook/scripts/capacity-run.sh"
-    )
-    assert "--run-timeout 600 -- task hooks:godot" in commands["godot-tests"]["run"]
-    # One managed comment above each run:, not one per install.
-    assert sum(line.strip() == wrap.MANAGED_COMMENT for line in moved.lines) == 2
+    assert moved.lines == current
 
 
 def test_no_pre_push_commands_map_is_nothing_to_wrap() -> None:
@@ -168,7 +166,7 @@ def test_durations(value: str, seconds: int | None) -> None:
 
 
 def _install(config: Path, *, slug: str, check: bool = False) -> int:
-    argv = ["--config", str(config), "--loregarden-root", str(REPO_ROOT), "--slug", slug]
+    argv = ["--config", str(config), "--loregarden-root", str(OWN_CHECKOUT_ROOT), "--slug", slug]
     saved = sys.argv
     sys.argv = ["install_workspace_hooks.py", *argv, *(["--check"] if check else [])]
     try:
@@ -240,7 +238,7 @@ def test_the_shell_installer_finds_the_slug_of_a_throwaway_worktree(tmp_path: Pa
     (worktree / "lefthook.yml").write_text(SIMPLE)
     listing = tmp_path / "list.py"
     listing.write_text(f"print('blobert\\t{repo}')\n")
-    script = (REPO_ROOT / "scripts" / "install-workspace-hooks.sh").read_text()
+    script = (OWN_CHECKOUT_ROOT / "scripts" / "install-workspace-hooks.sh").read_text()
     slug_for = script[
         script.index("slug_for() {") : script.index("\n}\n", script.index("slug_for() {")) + 3
     ]

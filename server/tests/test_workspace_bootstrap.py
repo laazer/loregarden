@@ -40,7 +40,7 @@ from loregarden.models.domain import Workspace
 from loregarden.services import workspace_repository
 from loregarden.services.operations import Transport
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 CREATE_TOOL = "loregarden_create_workspace"
 BOOTSTRAP_TOOL = "loregarden_bootstrap_workspace"
@@ -231,7 +231,11 @@ def test_a_bootstrapped_repository_is_on_main_with_one_commit_and_both_blocks(
     assert _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
     assert _git(root, "rev-list", "--count", "HEAD").strip() == "1"
     assert _git(root, "status", "--porcelain") == ""
-    assert set(_git(root, "ls-files").split()) == {"AGENTS.md", "lefthook.yml"}
+    assert set(_git(root, "ls-files").split()) == {
+        ".lefthook/scripts/loregarden.sh",
+        "AGENTS.md",
+        "lefthook.yml",
+    }
     integration = client.get("/api/workspace-integration/tinker").json()
     assert {item["state"] for item in integration["installers"]} == {"current"}
 
@@ -247,7 +251,7 @@ def test_workspace_check_exits_zero_on_a_bootstrapped_repository(
 
     for script in ("install-workspace-hooks.sh", "install-workspace-docs.sh"):
         done = subprocess.run(
-            ["bash", str(REPO_ROOT / "scripts" / script), "--check", str(root)],
+            ["bash", str(OWN_CHECKOUT_ROOT / "scripts" / script), "--check", str(root)],
             capture_output=True,
             text=True,
             check=False,

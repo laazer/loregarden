@@ -19,7 +19,7 @@ from loregarden.services import workspace_integration
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_integration import primary_checkout
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 LEFTHOOK = "pre-commit:\n  commands:\n    lint:\n      run: echo lint\n"
 
@@ -64,7 +64,7 @@ def test_installing_docs_writes_the_section_with_the_workspace_slug(
     assert "workspace_slug=loregarden" in agents
 
 
-def test_installing_hooks_points_the_block_at_the_primary_checkout(
+def test_installing_hooks_points_the_clone_at_the_primary_checkout_and_the_file_at_nobodys(
     client: TestClient, repo: Path
 ) -> None:
     _commit_lefthook(repo)
@@ -72,8 +72,24 @@ def test_installing_hooks_points_the_block_at_the_primary_checkout(
     states = _states(client.post("/api/workspace-integration/loregarden/hooks"))
     assert states["hooks"][0] == "current"
     config = (repo / "lefthook.yml").read_text(encoding="utf-8")
-    assert str(primary_checkout()) in config
+    assert str(primary_checkout()) not in config
+    recorded = run_git(
+        ["config", "--local", "loregarden.root"], cwd=repo, capture_output=True, text=True
+    )
+    assert recorded.stdout.strip() == str(primary_checkout())
     assert "run: echo lint" in config
+
+
+def test_a_clone_that_would_not_find_this_loregarden_is_outdated_until_installed(
+    client: TestClient, repo: Path
+) -> None:
+    """Its committed block is current; only this machine's half is not."""
+    _commit_lefthook(repo)
+    client.post("/api/workspace-integration/loregarden/hooks")
+    run_git(["config", "loregarden.root", "/moved/away"], cwd=repo, check=True)
+
+    state, detail = _states(client.get("/api/workspace-integration/loregarden"))["hooks"]
+    assert state == "outdated" and "loregarden.root" in detail
 
 
 def test_installing_hooks_over_uncommitted_edits_is_refused_and_leaves_them(
@@ -148,7 +164,7 @@ def loregarden_repo_fixture(repo: Path):
 
     The scripts are linked in so a missing guard would install rather than fail for want of one.
     """
-    (repo / "scripts").symlink_to(REPO_ROOT / "scripts")
+    (repo / "scripts").symlink_to(OWN_CHECKOUT_ROOT / "scripts")
     with mock.patch.object(settings, "repo_root", repo):
         yield repo
 

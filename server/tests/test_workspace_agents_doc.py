@@ -15,9 +15,9 @@ from pathlib import Path
 
 from loregarden.cli.main import build_parser
 from loregarden.mcp.tool_ids import McpTool
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _INSTALLER = _ROOT / "scripts" / "install_workspace_agents_doc.py"
 
 
@@ -152,17 +152,17 @@ def test_an_explicit_slug_overrides_the_recorded_one(tmp_path: Path):
     assert "workspace_slug=blobert" not in text
 
 
-def test_paths_point_into_the_loregarden_checkout(tmp_path: Path):
-    """The workspace has no copy of these; a relative path would resolve to nothing."""
+def test_the_section_names_no_machine_and_everything_it_names_exists(tmp_path: Path):
+    """The file is committed: a path into this checkout is a dead one for anyone else."""
     target = tmp_path / "AGENTS.md"
     assert _install(target) == 0
     text = target.read_text()
-    for path in (
-        _ROOT / "scripts" / "loregarden-cli.sh",
-        _ROOT / "agent_context" / "agents" / "common_assets" / "loregarden_mcp_v1.md",
-    ):
-        assert path.exists(), path
-        assert str(path) in text
+    assert str(_ROOT) not in text
+    assert "/Users/" not in text and "/home/" not in text
+    assert (tmp_path / ".lefthook/scripts/loregarden.sh").is_file()
+    assert f"`{installer.REFERENCE}`" in text
+    for path in (installer.REFERENCE, "scripts/loregarden-cli.sh"):
+        assert (_ROOT / path).is_file(), path
 
 
 def test_every_tool_the_block_names_exists(tmp_path: Path):
@@ -207,7 +207,7 @@ def test_the_block_sends_merges_through_the_queue_with_the_workspaces_slug(tmp_p
     target = tmp_path / "AGENTS.md"
     assert _install(target, slug="blobert") == 0
     text = target.read_text()
-    cli = _ROOT / "scripts" / "loregarden-cli.sh"
+    cli = "bash .lefthook/scripts/loregarden.sh loregarden-cli.sh"
     assert f"{cli} mcp call loregarden_enqueue_merge pr_number=<n> workspace_slug=blobert" in text
     assert f"{cli} merge-queue wait <entry-id>" in text
     # The wait it names is a real subcommand, not prose that drifted from the CLI.
