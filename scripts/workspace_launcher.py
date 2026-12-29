@@ -17,6 +17,7 @@ Stdlib only, like the installers that import it.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,8 @@ LAUNCHER = ".lefthook/scripts/loregarden.sh"
 CONFIG_KEY = "loregarden.root"
 
 _TEMPLATE = Path(__file__).resolve().parent / "templates" / "workspace-loregarden.sh"
+
+_EXECUTABLE = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
 
 #: The line that makes a file at LAUNCHER ours to overwrite.
 _MANAGED_LINE = "# loregarden launcher (managed)"
@@ -94,6 +97,9 @@ def sync_launcher(repo: Path, loregarden_root: Path, *, check: bool) -> int:
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         write_lines(target, _TEMPLATE.read_text(encoding="utf-8").splitlines(), "\n")
+        # The hooks run it with bash, but a workspace may hold its hook scripts to
+        # being executable (lore-eden's suite does).
+        target.chmod(target.stat().st_mode | _EXECUTABLE)
         # stderr: the callers' stdout states what became of the block.
         print(f"note: wrote {target}", file=sys.stderr)
     if common.returncode == 0:
