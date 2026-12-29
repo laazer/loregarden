@@ -91,6 +91,38 @@ class Freshness(StrEnum):
     BUILDING = "building"
 
 
+class MapOutcome(StrEnum):
+    """What a localisation read ACHIEVED, as one name a consumer can branch on.
+
+    Beside `Freshness` because it is derived from it: `Freshness` says whether
+    the index describes the tree in front of the caller, and this says what
+    the read therefore managed to establish. Three members and not four — a
+    read either answered, answered out of an index describing another commit,
+    or established nothing at all.
+
+    **Not `RetrievalEmptiness`.** That vocabulary is about a TEXT search over a
+    corpus: its `NO_TERMS` and `NO_OVERLAP` have no meaning for a symbol
+    lookup, which tokenises nothing and has no corpus to overlap with. A
+    shared enum would have four members that can never occur on this path and
+    would invite a consumer to handle them.
+
+    The distinction that earns the enum is `ANSWERED` with no rows: a current
+    index that does not hold the name HAS answered, and that is the one case
+    `if rows:` gets wrong.
+    """
+
+    #: The index described this commit, so its answer — rows or no rows — is
+    #: an answer about this commit.
+    ANSWERED = "answered"
+    #: Rows came back, out of an index that is stale or still being built. A
+    #: real answer with a real caveat, not a failure.
+    DEGRADED = "degraded"
+    #: Nothing was established: no partition at all, or no rows under an index
+    #: that describes a commit the caller has moved past. An absent name under
+    #: a foreign commit has said nothing about this one.
+    COULD_NOT_ANSWER = "could_not_answer"
+
+
 class GroundingVerdict(StrEnum):
     """Whether an anchored claim still describes the code in front of a reader.
 
@@ -151,6 +183,7 @@ __all__ = [
     "ExtractorTier",
     "Freshness",
     "GroundingVerdict",
+    "MapOutcome",
     "ParseStatus",
     "RefreshFailure",
     "SourceLanguage",

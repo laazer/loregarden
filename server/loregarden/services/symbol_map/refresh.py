@@ -44,7 +44,11 @@ from pathlib import Path
 from time import perf_counter
 
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.symbol_map_enums import ChangedPathsOutcome, RefreshFailure
+from loregarden.models.domain.symbol_map_enums import (
+    ChangedPathsOutcome,
+    ParseStatus,
+    RefreshFailure,
+)
 from loregarden.models.domain.symbol_map_tables import SymbolMapPartition
 from loregarden.services.symbol_map import sources, store
 from loregarden.services.symbol_map.checkout_identity import identify
@@ -109,6 +113,15 @@ class RefreshReport(BaseModel):
     #: True when that cold start copied an ancestor partition's rows rather
     #: than parsing the whole tree.
     seeded: bool
+    #: How many paths THIS pass extracted and failed to parse. No default, on
+    #: purpose and like `MapStatus.coverage` and `.indexed_sha`: every arm that
+    #: mints a report has to state the count, because a default lets an arm
+    #: nobody decided inherit a claim it never measured. `0` and absent are
+    #: different claims — none failed, versus nobody counted — and before
+    #: lg-code-knowledge-1146 an incremental pass of 14 changed paths where 12
+    #: failed reported `ok=True, files_reanalyzed=14` and nothing else, while
+    #: `BuildReport` beside it had counted them since the first build.
+    parse_failures: int
 
 
 def _elapsed_ms(started: float) -> int:
@@ -237,6 +250,7 @@ def _full_build(
         checkout_root=os.path.realpath(repo_root),
         cold=cold,
         seeded=False,
+        parse_failures=report.parse_failures,
     )
 
 
@@ -258,6 +272,9 @@ def _declined(
         checkout_root=os.path.realpath(repo_root),
         cold=False,
         seeded=False,
+        # Nothing was extracted, so nothing failed to parse. Stated rather
+        # than defaulted: this is the arm a default would have decided for us.
+        parse_failures=0,
     )
 
 
@@ -361,10 +378,28 @@ def _refresh_from(
         return _full_build(session, workspace_id, repo_root, started=started, cold=cold)
 
     sha = head_of(repo_root, tree)
+    # The retry set, BESIDE git's changed set (lg-code-knowledge-1146,
+    # criterion 6). Withholding the watermark on a failed extraction is not by
+    # itself a retry: this pass selects from a git diff, and a path whose last
+    # read failed is not named by one unless git happens to see it move. A
+    # symlink whose target landed in a commit that did not touch the link is
+    # the case — it stays broken in the index forever at that sha otherwise.
+    # `- delta.deleted` because a path this pass is removing is not a path to
+    # go and re-read.
+    retried = store.parse_failed_paths(session, partition_id) - set(delta.deleted)
+    # And the read transaction that SELECT opened is closed again before the
+    # pass, for the same reason `_stamp_building` commits twice: SQLite
+    # serializes writers, and a transaction held across the analysis blocks
+    # every unrelated orchestration write for as long as parsing takes
+    # (pinned by `test_extraction_runs_with_no_open_transaction`).
+    session.commit()
     # Window two: every changed path is parsed with NO transaction open.
     # Reached through the module attribute rather than through a bound import,
     # so the seam stays observable and the extractor stays shared.
-    extractions = [(path, store.extraction_for(repo_root, path)) for path in sorted(delta.changed)]
+    extractions = [
+        (path, store.extraction_for(repo_root, path))
+        for path in sorted(set(delta.changed) | retried)
+    ]
 
     # Window three: one short transaction. Even when nothing changed, the sha
     # and `built_at` advance and the stamp clears — and no file row is touched,
@@ -392,6 +427,11 @@ def _refresh_from(
         checkout_root=os.path.realpath(repo_root),
         cold=cold,
         seeded=seeded,
+        parse_failures=sum(
+            1
+            for _, extraction in extractions
+            if extraction.parse_status is ParseStatus.PARSE_FAILED
+        ),
     )
 
 

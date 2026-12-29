@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import AgentRun, RetrievalStep, RunRetrieval
+from loregarden.models.domain.symbol_map_enums import MapOutcome
 from loregarden.services.code_map import MAP_FILENAME, lookup_entries, resolve_map_path
 from loregarden.services.retrieval_basis import index_envelope
 from loregarden.services.symbol_map import definitions_for, outline_for, suggest_names
@@ -154,7 +155,21 @@ def find_candidates(session: Session, checkout: RunCheckout, query: str) -> Cand
     ]
     close: list[str] = []
     if not found:
-        found = _named_in_the_map(root, query)
+        # Criterion 9 (lg-code-knowledge-1146). `if not found:` alone cannot
+        # tell a CURRENT index that genuinely does not hold the name from no
+        # index at all, and AGENTS.md's task table is a GUESS — guessing on
+        # top of an answer is exactly the collapse the named outcome exists to
+        # stop. So the guess is spent only where the read established nothing;
+        # `suggest_names` below stays on `not found`, because a fuzzy
+        # neighbour out of the index itself is most useful precisely when the
+        # index answered and the name was not in it.
+        #
+        # `verified_locations/brief.py`'s three `.rows` reads are deliberately
+        # NOT migrated onto this outcome: lg-code-knowledge-283 landed it with
+        # its own freshness handling and its render path carries the verdict
+        # separately. That exemption is stated here rather than left silent.
+        if read.outcome is not MapOutcome.ANSWERED:
+            found = _named_in_the_map(root, query)
         if _IDENTIFIER.fullmatch(as_path):
             close = suggest_names(session, run.workspace_id, root, as_path).rows
     session.add(
