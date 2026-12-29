@@ -139,8 +139,8 @@ def orchestrator_commits_stage_end(session: Session, ticket: Ticket) -> bool:
     True when commit automation is on and the ticket has a worktree of its own:
     then every path that finishes a stage commits before it is marked done
     (`run_completion._advance_clean_exit`, the parallel reconcile, and
-    `OrchestrationCallbackService.complete_stage`), and an agent is told not to
-    commit by hand (`workflow_enforcement_v1.md` § GIT / VCS). A check that runs
+    `OrchestrationCallbackService.complete_stage`), and an agent is told it
+    can leave its work in the tree (`workflow_enforcement_v1.md` § GIT / VCS). A check that runs
     inside the stage, such as the handoff's committed-work check, asks this
     rather than asking the agent to commit.
     """
