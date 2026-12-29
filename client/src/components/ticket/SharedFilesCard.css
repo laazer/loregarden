@@ -40,8 +40,12 @@
   border-radius: 3px;
 }
 
+/* A block, not the links card's flex row: an ellipsis needs its text directly inside. */
 .sfc-meta .tlk-id {
+  display: block;
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sfc-ordered {

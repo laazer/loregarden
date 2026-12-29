@@ -15,7 +15,8 @@
  *      bounds it (overflow hidden + text-overflow: ellipsis, a scroll, a line
  *      clamp, or a width cap on text that still wraps). Reported on the JSX
  *      line, and on a CSS line that makes a class rigid where TSX renders data
- *      in it.
+ *      in it. A box can be rigid only where it sits (`.row > :last-child`), so
+ *      each element is judged at every position its optional siblings allow.
  *   2. Dead ellipsis: `text-overflow: ellipsis` on a class with no
  *      `overflow: hidden|clip`, so the ellipsis never draws. (A missing
  *      `white-space: nowrap` is not reported: it inherits, so an ancestor may set it.)
@@ -34,6 +35,7 @@ const { requireClientModule, EX_UNAVAILABLE } = require("./gate_client_modules.c
 const { isTestFile, parseArgv, resolveGateScope, runGate } = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 const styles = require("./text_overflow_styles.cjs");
+const { childRule, positionsOf } = require("./text_overflow_positions.cjs");
 
 const ALLOW_MARKER = "overflow-ok:";
 const SOURCE = /\.(css|tsx)$/;
@@ -46,7 +48,7 @@ const NODE_NAME = /^(?:children|.*(?:icon|Icon|Element|Node|Content|Slot))$/;
 const BOUNDED_NAME = /(?:^n|count|Count|total|Total|size|Size|bytes|Bytes|pct|Pct|percent|Percent|rank|Rank|index|Index|idx|age|Age|length|Ms|ms|seconds|Seconds|num|Num|state|State|status|Status|kind|Kind|tone|Tone|variant|Variant|level|Level|severity|Severity)$/;
 // `STATE_LABELS[x]`: a lookup in a constant table is one of that table's fixed strings.
 const CONSTANT_TABLE = /^[A-Z][A-Z0-9_]*$/;
-const BOUNDED_CALL = /^(?:format|fmt|toLocale|toFixed|toPrecision|plural|humanize)/;
+const BOUNDED_CALL = /^(?:format|fmt|duration$|toLocale|toFixed|toPrecision|plural|humanize)/;
 
 const errors = [];
 
@@ -135,8 +137,8 @@ function elementClasses(ts, source, opening) {
 }
 
 /**
- * Elements with static classes that render data:
- * `{ file, line, endLine, classes, parentClasses }`. parentClasses is the
+ * Elements that render data and have static classes, or a parent that has:
+ * `{ file, line, endLine, tag, classes, parentClasses, positions }`. parentClasses is the
  * enclosing JSX element's classes, or null when it has none (or there is no
  * enclosing element in this file): its layout is then unknown.
  */
@@ -151,13 +153,15 @@ function dataElements(ts, file, content) {
       const dataChild = node.children.filter(
         (c) => ts.isJsxExpression(c) && rendersData(ts, c.expression),
       );
-      if (classes.length && dataChild.length) {
+      if ((classes.length || parentClasses) && dataChild.length) {
         found.push({
           file,
           line: lineOf(node.openingElement.getStart(source)),
           endLine: lineOf(dataChild[dataChild.length - 1].getEnd()),
+          tag: node.openingElement.tagName.getText(source),
           classes,
           parentClasses,
+          positions: parentClasses ? positionsOf(ts, node, (expr) => rendersData(ts, expr)) : [],
         });
       }
       here = classes.length ? classes : null;
@@ -168,12 +172,6 @@ function dataElements(ts, file, content) {
   };
   visit(source, null);
   return found;
-}
-
-/** Why this data element can run out of its row, or null. */
-function elementReason(el, classIndex) {
-  const parent = el.parentClasses ? styles.styleOfClasses(classIndex, el.parentClasses) : null;
-  return styles.rigidReason(styles.styleOfClasses(classIndex, el.classes), parent);
 }
 
 // --------------------------------------------------------------------------- //
@@ -187,13 +185,13 @@ function flagger(found, filePath, added, waivers) {
 
 function tsxErrors(ts, filePath, content, flag, classIndex) {
   for (const el of dataElements(ts, filePath, content)) {
-    const reason = elementReason(el, classIndex);
+    const reason = styles.elementReason(classIndex, el);
     if (!reason) continue;
     flag(
       el.line,
       el.endLine,
-      `renders data in '.${el.classes.join(".")}', which ${reason}; a long value runs out of its row. ` +
-        "Let it shrink with overflow: hidden + text-overflow: ellipsis + white-space: nowrap (and a title), let it wrap, or cap its width",
+      `renders data in ${el.classes.length ? `'.${el.classes.join(".")}'` : `<${el.tag}>`}, which ${reason}; a long value runs out of its row. ` +
+        "Let it shrink (flex: 0 1 auto, min-width: 0) with overflow: hidden + text-overflow: ellipsis + white-space: nowrap (and a title), let it wrap, or cap its width",
     );
   }
 }
@@ -202,11 +200,25 @@ function tsxErrors(ts, filePath, content, flag, classIndex) {
 function styleForRule(rule, classIndex) {
   const classes = rule.selectors.map(styles.classOf).filter(Boolean);
   if (classes.length) return { style: styles.styleOfClasses(classIndex, classes), classes };
-  const own = styles.newStyle();
-  rule.each((node) => {
-    if (node.type === "decl") styles.addDecl(own, node.prop, node.value);
-  });
-  return { style: own, classes: [] };
+  return { style: styles.declsOf(rule), classes: [] };
+}
+
+/** The first element a rule leaves rigid, as `{ name, reason, use }`, or null. */
+function rigidUse(rule, classes, classIndex, usages) {
+  const asked = [
+    ...classes.map((cls) => ({ name: `.${cls}`, key: cls, via: null })),
+    ...rule.selectors.flatMap((selector) => {
+      const via = childRule(selector);
+      return via ? [{ name: selector, key: `${via.parent} >`, via }] : [];
+    }),
+  ];
+  for (const { name, key, via } of asked) {
+    for (const use of usages().get(key) ?? []) {
+      const reason = styles.elementReason(classIndex, use, via);
+      if (reason) return { name, reason, use };
+    }
+  }
+  return null;
 }
 
 const RIGID_DECL = /^(?:flex|flex-shrink|white-space|text-wrap|text-wrap-mode)$/;
@@ -239,17 +251,14 @@ function cssErrors(filePath, content, flag, classIndex, usages) {
         return;
       }
 
-      if (RIGID_DECL.test(prop) && classes.length) {
-        const use = classes
-          .flatMap((c) => usages().get(c) ?? [])
-          .find((el) => elementReason(el, classIndex));
-        if (use) {
-          const reason = elementReason(use, classIndex);
+      if (RIGID_DECL.test(prop)) {
+        const rigid = rigidUse(rule, classes, classIndex, usages);
+        if (rigid) {
           flag(
             start,
             end,
-            `'.${classes[0]}' ${reason}, and ${use.file}:${use.line} renders data in it; ` +
-              "a long value runs out of its row. Add overflow: hidden + text-overflow: ellipsis, let it wrap, or cap its width",
+            `'${rigid.name}' ${rigid.reason}, and ${rigid.use.file}:${rigid.use.line} renders data in it; ` +
+              "a long value runs out of its row. Let it shrink with overflow: hidden + text-overflow: ellipsis, let it wrap, or cap its width",
           );
         }
       }
@@ -284,7 +293,7 @@ async function run() {
     return ts;
   }
 
-  /** class → elements rendering data in it, across the whole tree; built on first need. */
+  /** class (or `parent >`) → elements rendering data in it (or in its children), across the whole tree; built on first need. */
   let usageIndex = null;
   function usages() {
     if (usageIndex) return usageIndex;
@@ -293,7 +302,7 @@ async function run() {
       if (isTestFile(file)) continue;
       const rel = path.relative(repoRoot, file);
       for (const el of dataElements(typescript(), rel, fs.readFileSync(file, "utf8"))) {
-        for (const cls of el.classes) {
+        for (const cls of [...el.classes, ...(el.parentClasses ?? []).map((p) => `${p} >`)]) {
           if (!usageIndex.has(cls)) usageIndex.set(cls, []);
           usageIndex.get(cls).push(el);
         }

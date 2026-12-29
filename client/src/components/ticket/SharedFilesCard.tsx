@@ -161,7 +161,9 @@ function SiblingRow({ ticketId, sibling }: { ticketId: string; sibling: SiblingC
         <StatusChip tone={chip.tone} label={chip.label} />
       </div>
       <div className="sfc-meta">
-        <span className="tlk-id">{sibling.external_id}</span>
+        <span className="tlk-id" title={sibling.external_id}>
+          {sibling.external_id}
+        </span>
         {sibling.ordered ? (
           <span className="sfc-ordered">Ordered</span>
         ) : (

@@ -10,20 +10,21 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template
 from tests.stylesheet_gate_helpers import build_client_repo, clean_env, git
 from tests.toolchain import NPM_CI, require_commands, require_path
 
-_GATE = REPO_ROOT / ".lefthook" / "scripts" / "ts_text_overflow_check.cjs"
-_NODE_MODULES = REPO_ROOT / "client" / "node_modules"
+_GATE = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "ts_text_overflow_check.cjs"
+_NODE_MODULES = OWN_CHECKOUT_ROOT / "client" / "node_modules"
 
 # A row flex parent, and the shapes a child can take inside it.
 _STYLES = """.row { display: flex; gap: 8px; }
 .stack { display: flex; flex-direction: column; }
 .rigid { flex: none; }
-.rigid-clipped { flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rigid-clipped { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shrinks { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rigid-ellipsis { flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .capped { flex: none; max-width: 12em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -84,6 +85,7 @@ def _run(repo: Path, scope: str = "worktree") -> subprocess.CompletedProcess:
         '<span className="rigid">{item.id}</span>',
         '<span className="rigid">{`${item.id} · ${item.title}`}</span>',
         '<span className="nowrap">{item.title}</span>',
+        '<span className="rigid-ellipsis">{item.title}</span>',
         "<span className={`rigid rigid--${item.id}`}>{item.title}</span>",
     ],
 )
@@ -104,6 +106,7 @@ def test_data_in_a_box_that_cannot_shrink_or_wrap_is_reported(repo: Path, child:
         '<span className="rigid">Fixed words</span>',
         '<span className="rigid">{item.count}</span>',
         '<span className="rigid">{formatRelativeAge(item.id)}</span>',
+        '<span className="rigid">{duration(item.count)}</span>',
         '<span className="rigid">{STATE_LABELS[item.id]}</span>',
         '<span className="rigid">{children}</span>',
     ],
@@ -153,6 +156,67 @@ def test_a_stylesheet_that_makes_a_rendered_class_rigid_is_reported(repo: Path):
     assert result.returncode == 1
     assert "row.css:1: '.title' cannot shrink" in result.stderr
     assert "client/src/Row.tsx:4 renders data in it" in result.stderr
+
+
+def test_an_ellipsis_is_live_when_another_rule_lets_the_box_shrink(repo: Path):
+    _write(repo, "a.css", ".meta { flex: none; }\n.name { flex: 0 1 auto; min-width: 0; }\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "meta")
+    _write(repo, "b.css", ".name { overflow: hidden; text-overflow: ellipsis; }\n")
+    _write(repo, "Row.tsx", _component('<span className="meta name">{item.title}</span>'))
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+
+
+# --------------------------------------------------------------------------- #
+# 1b. rigid only at a position
+# --------------------------------------------------------------------------- #
+
+# Home's Running now card: the line's words shrink, and what sits on the right does not.
+_LINE_CSS = """.line { display: flex; }
+.line > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line > :last-child { flex: none; }
+"""
+_WORDS = '<span className="words">{item.title}</span>'
+_COUNT = '<span className="n">{item.count}</span>'
+
+
+def test_an_only_child_that_the_last_child_rule_makes_rigid_is_reported(repo: Path):
+    _write(repo, "line.css", _LINE_CSS)
+    _write(repo, "Row.tsx", _component(f"{_WORDS}\n      {{item.count ? {_COUNT} : null}}", "line"))
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "Row.tsx:4: renders data in '.words', which as the only child of '.line'" in result.stderr
+    )
+    assert "line.css:3: '.line > :last-child' as the only child of '.line'" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("last_rule", "children"),
+    [
+        # The sibling always renders, so the words are never last.
+        (".line > :last-child { flex: none; }", f"{_WORDS}\n      {_COUNT}"),
+        (
+            ".line > :last-child:not(:first-child) { flex: none; }",
+            f"{_WORDS}\n      {{item.count ? {_COUNT} : null}}",
+        ),
+        ("", f"{_WORDS}\n      {{item.count > 1 && {_COUNT}}}"),
+    ],
+)
+def test_words_that_shrink_wherever_they_sit_pass(repo: Path, last_rule: str, children: str):
+    _write(repo, "line.css", "\n".join([*_LINE_CSS.splitlines()[:2], last_rule, ""]))
+    _write(repo, "Row.tsx", _component(children, "line"))
+    result = _run(repo)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_child_with_no_class_is_judged_by_the_rule_that_reaches_its_tag(repo: Path):
+    _write(repo, "line.css", ".line { display: flex; }\n.line > span { flex: none; }\n")
+    _write(repo, "Row.tsx", _component("<span>{item.title}</span>", "line"))
+    result = _run(repo)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Row.tsx:4: renders data in <span>, which" in result.stderr
 
 
 # --------------------------------------------------------------------------- #

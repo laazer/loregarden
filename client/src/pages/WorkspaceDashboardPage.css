@@ -610,6 +610,13 @@ a.wsd-id:focus-visible {
   background: var(--bg3);
 }
 
+/* It can name a base branch. */
+.wsd-row-aside > .wsd-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .wsd-tag--ready_to_merge,
 .wsd-tag--instance-ready {
   color: var(--grl);
