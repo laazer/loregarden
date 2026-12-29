@@ -1,7 +1,7 @@
 """A run the permission bridge refuses is completed once, by complete_run.
 
-The bridge used to fail the run itself on a rejected permission or a scope
-denial, then return FAILED to the executor; `complete_run` then found the row
+The bridge used to fail the run itself on a rejected permission,
+then return FAILED to the executor; `complete_run` then found the row
 final and refused the completion: no AgentRunCompleted event, no completion
 tail, no slot release (lg-workflow-integrity-3266). The bridge now only reports.
 """
@@ -117,12 +117,6 @@ def planner_asking_for_a_tool(db_session: Session, tmp_path: Path) -> _BridgeRun
     return _stage_run(db_session, tmp_path, agent_id="planner", stage_key="plan")
 
 
-@pytest.fixture
-def backend_writing_the_client(db_session: Session, tmp_path: Path) -> _BridgeRun:
-    """A scoped agent whose edit falls outside its scope, with no sibling to take it."""
-    return _stage_run(db_session, tmp_path, agent_id="backend_implementer", stage_key="implement")
-
-
 def _bridge(fixture: _BridgeRun, line: str):
     def refuse(approval_id, **kwargs):
         return ApprovalResolution(approved=False)
@@ -163,23 +157,6 @@ def test_a_rejected_permission_completes_its_run_once(
     fixture.session.refresh(fixture.run)
     assert fixture.run.status is RunStatus.FAILED
     assert fixture.run.stderr == "Permission denied via Loregarden inbox"
-
-
-def test_a_scope_denial_completes_its_run_once(backend_writing_the_client: _BridgeRun) -> None:
-    fixture = backend_writing_the_client
-    target = str(fixture.repo / "client" / "src" / "Button.tsx")
-    result = _bridge(fixture, _ask_for_edit(target))
-    assert result.status is RunStatus.FAILED
-    assert "backend_implementer" in result.stderr
-    fixture.session.refresh(fixture.run)
-    assert fixture.run.status is RunStatus.RUNNING  # reported, not written
-
-    release = _complete_as_the_executor(fixture, result.status, result.stderr)
-
-    assert len(completions(fixture.session, fixture.run.id)) == 1
-    release.assert_called_once()
-    fixture.session.refresh(fixture.run)
-    assert fixture.run.status is RunStatus.FAILED
 
 
 def test_the_invariant_finds_a_run_whose_only_completion_was_refused(

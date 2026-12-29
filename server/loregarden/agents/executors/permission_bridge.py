@@ -22,8 +22,8 @@ from loregarden.agents.executors.approval_scope import (  # noqa: F401
     HOME_CHAT_STAGE_KEY,
     ApprovalScope,
 )
+from loregarden.agents.executors.bridge_cards import ApprovalCardsMixin
 from loregarden.agents.executors.bridge_fast_approve import FastApproveMixin
-from loregarden.agents.executors.bridge_scope_reroute import ScopeRerouteMixin
 from loregarden.agents.executors.bridge_state import (
     BridgeResult,
     LoopState,
@@ -58,7 +58,6 @@ from loregarden.agents.executors.tool_auto_approve import (  # noqa: F401
     orchestrated_denied_mcp_arguments,
     validate_question_answers,
 )
-from loregarden.agents.registry import get_agent
 from loregarden.config import settings
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -372,7 +371,7 @@ def _check_cancel(run_id: str, proc: Any, state: LoopState) -> BridgeResult | No
     )
 
 
-class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
+class PermissionBridgeRunner(FastApproveMixin, ApprovalCardsMixin):
     """Run CLIs with permission prompts routed to the Loregarden inbox."""
 
     def run(
@@ -564,14 +563,11 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
         run = self.session.get(AgentRun, run_id)
         auto_approve = bool(run and run.auto_approve)
         agent_id = run.agent_id if run else ""
-        agent_config = get_agent(agent_id) if agent_id else None
-        agent_name = (agent_config or {}).get("name", agent_id)
         return RunContext(
             workspace_slug=workspace_slug,
             workspace_root=workspace_root,
             auto_approve=auto_approve,
             agent_id=agent_id,
-            agent_name=agent_name,
         )
 
     def _handle_pending_approval(
@@ -685,19 +681,6 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
         request_id = permission["request_id"] or f"perm_{len(state.stdout_lines)}"
         bare_mcp = bare_mcp_tool_name(permission["tool_name"])
         question = is_ask_user_question(permission["tool_name"])
-
-        scope_result = self._scope_denial_result(
-            ctx=ctx,
-            scope=scope,
-            run_id=run_id,
-            proc=proc,
-            request_id=request_id,
-            permission=permission,
-            streamer=streamer,
-            state=state,
-        )
-        if scope_result:
-            return LoopStep("return", scope_result)
 
         if self._try_fast_approve(
             ctx=ctx,

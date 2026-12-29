@@ -80,6 +80,7 @@ from loregarden.services.runs.run_report_settlement import (
     settled_pessimistic_report,
     stop_if_already_settled,
 )
+from loregarden.services.runs.run_scope_settlement import scope_crossing_held
 from loregarden.services.runs.run_stage_block import (
     block_run_stage,
     settle_run_block,
@@ -503,6 +504,26 @@ def _outside_the_workflow(ticket: Ticket, run: AgentRun, stages: list[WorkflowSt
     return True
 
 
+def _clean_exit_held(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report: StageReport | None,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    stderr: str,
+) -> StageReport | None:
+    """The report to persist when a clean exit does not finish the stage, else None.
+
+    The verdict on the work comes first; only a pass that stands is then judged by
+    which files the run changed.
+    """
+    held = pass_held(orch, ticket, run, report, instance, stages, stderr)
+    if held is not None:
+        return held
+    return scope_crossing_held(orch, ticket, run, report, instance, stages)
+
+
 def advance_stage_after_run(
     orch: OrchestrationService,
     ticket: Ticket,
@@ -541,7 +562,8 @@ def advance_stage_after_run(
         pass
     elif (
         status == RunStatus.SUCCEEDED
-        and (held := pass_held(orch, ticket, run, report, instance, stages, stderr)) is not None
+        and (held := _clean_exit_held(orch, ticket, run, report, instance, stages, stderr))
+        is not None
     ):
         report = held
     elif status == RunStatus.SUCCEEDED:

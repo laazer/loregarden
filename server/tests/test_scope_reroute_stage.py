@@ -1,15 +1,8 @@
-"""End-to-end coverage for the cross-scope handoff: a scoped implementer denied a
-write onto the sibling's subtree hands the stage off instead of blocking.
+"""The stage runner treats a pinned agent as a handoff: it re-dispatches the stage
+to that agent, rather than blocking the ticket as it does for a failed run.
 
-Two layers:
-* the permission bridge, which turns the scope denial into a reroute pin, and
-* the sequential-stage runner, which must treat that pin as a handoff (keep
-  processing so the stage re-dispatches to the sibling) rather than as an ordinary
-  failed run (which blocks the ticket).
+What sets the pin after a cross-scope run is `test_run_scope_settlement`.
 """
-
-import json
-import os
 
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
@@ -29,7 +22,7 @@ from loregarden.models.domain import (
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session
-from tests.factories import make_agent_run, select
+from tests.factories import select
 
 
 def _setup_implementation(db_session: Session) -> tuple[Ticket, OrchestrationRun]:
@@ -75,8 +68,7 @@ def test_sequential_runner_continues_on_scope_reroute_pin(db_session: Session, m
     ticket, orch_run = _setup_implementation(db_session)
 
     def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
-        # Mimic the permission bridge's cross-scope handoff: the run fails, but a
-        # sibling has been pinned and the stage re-armed to PENDING.
+        # The run fails, but a sibling has been pinned and the stage re-armed to PENDING.
         run.status = RunStatus.FAILED
         run.stdout = ""
         run.stderr = "out of scope"
@@ -132,206 +124,6 @@ def test_sequential_runner_still_blocks_a_plain_failure(db_session: Session, mon
     assert stop is True
     db_session.refresh(ticket)
     assert ticket.state == TicketState.BLOCKED
-
-
-# --------------------------------------------------------------------------- #
-# Permission-bridge layer: scope denial -> reroute pin                         #
-# --------------------------------------------------------------------------- #
-
-
-class _FakeStdout:
-    """Feeds a fixed sequence of stream-json lines to the permission loop, then
-    reports EOF (closed) — mirrors the scaffolding in test_permission_bridge."""
-
-    def __init__(self, lines):
-        self.lines = list(lines)
-        self._closed = False
-
-    def readline(self):
-        if self.lines:
-            return self.lines.pop(0) + "\n"
-        self._closed = True
-        return ""
-
-
-class _FakeStdin:
-    def __init__(self):
-        self.writes: list[str] = []
-
-    def write(self, data):
-        self.writes.append(data.decode("utf-8") if isinstance(data, bytes) else data)
-
-    def flush(self):
-        return None
-
-
-class _FakeProc:
-    #: Every `Popen` has one, and the bridge records it so the restart reapers
-    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
-    pid = os.getpid()
-
-    returncode = 0
-
-    def __init__(self, lines):
-        self.stdout = _FakeStdout(lines)
-        self.stdin = _FakeStdin()
-        self.stderr = None
-
-    def poll(self):
-        return 0 if self.stdout._closed else None
-
-    def wait(self, timeout=None):
-        return 0
-
-    def kill(self):
-        self.returncode = 1
-
-
-def test_permission_bridge_reroutes_cross_scope_write_to_sibling(tmp_path):
-    """A scoped implementer denied a write onto the sibling's subtree hands the
-    stage off to that sibling instead of blocking the ticket. Here a
-    frontend_implementer run tries to Edit under /server/**; the implementation
-    stage's owner is backend_implementer, so the denial pins backend_implementer
-    and resets the stage to re-run rather than halting for a human."""
-    from loregarden.agents.cli_claude import build_interactive_invocation
-    from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
-    from loregarden.models.domain import Approval, Workspace
-    from loregarden.services.seed import seed_database
-    from sqlmodel import SQLModel, create_engine
-    from sqlmodel.pool import StaticPool
-
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        seed_database(session)
-        ticket = session.exec(
-            select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
-        ).first()
-        assert ticket.workflow_stage_key == "implement"
-
-        repo_root = tmp_path / "repo"
-        (repo_root / "server" / "loregarden").mkdir(parents=True)
-        (repo_root / "client").mkdir()
-        workspace = session.get(Workspace, ticket.workspace_id)
-        workspace.repo_path = str(repo_root)
-        session.add(workspace)
-        session.commit()
-
-        run = AgentRun(
-            run_code="run_reroute_test",
-            ticket_id=ticket.id,
-            workspace_id=ticket.workspace_id,
-            agent_id="frontend_implementer",
-            stage_key="implement",
-            status=RunStatus.RUNNING,
-        )
-        session.add(run)
-        session.commit()
-        session.refresh(run)
-
-        prompt_file = tmp_path / "prompt.md"
-        prompt_file.write_text("wire the endpoint", encoding="utf-8")
-        invocation = build_interactive_invocation(
-            adapter="claude", prompt_file=prompt_file, workspace_root=repo_root
-        )
-
-        target = str(repo_root / "server" / "loregarden" / "main.py")
-        lines = [
-            json.dumps(
-                {
-                    "type": "control_request",
-                    "request_id": "perm_reroute_1",
-                    "request": {
-                        "subtype": "can_use_tool",
-                        "tool_name": "Edit",
-                        "tool_input": {"file_path": target, "old_string": "a", "new_string": "b"},
-                    },
-                }
-            ),
-            json.dumps({"type": "result", "session_id": "sess_reroute", "subtype": "success"}),
-        ]
-
-        def fake_spawn(*args, **kwargs):
-            return _FakeProc(lines)
-
-        def fake_wait(approval_id, **kwargs):
-            raise AssertionError("must not wait for human approval")
-
-        bridge = PermissionBridgeRunner(session)
-        result = bridge.run(
-            run_id=run.id,
-            ticket=ticket,
-            invocation=invocation,
-            prompt="wire the endpoint",
-            timeout_seconds=30,
-            spawn_process=fake_spawn,
-            wait_for_approval=fake_wait,
-        )
-
-        assert result.status == RunStatus.FAILED
-        assert session.exec(select(Approval).where(Approval.run_id == run.id)).first() is None
-        session.refresh(ticket)
-        # Handed off, not blocked: sibling pinned, stage re-armed, no human halt.
-        assert ticket.scope_reroute_agent == "backend_implementer"
-        assert ticket.state != TicketState.BLOCKED
-        assert ticket.workflow_stage_status == StageStatus.PENDING
-        assert ticket.blocking_issues == ""
-
-
-def test_scope_reroute_budget_exhaustion_blocks(tmp_path):
-    """Cross-scope handoffs share one durable budget so a ticket that genuinely
-    needs both implementers cannot ping-pong forever: after the cap, the next
-    denial declines to reroute (and clears the pin) so the caller blocks."""
-    from loregarden.agents.executors.bridge_state import RunContext
-    from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
-    from loregarden.services.rework_feedback import MAX_REWORK_REROUTES
-    from loregarden.services.seed import seed_database
-    from sqlmodel import SQLModel, create_engine
-    from sqlmodel.pool import StaticPool
-
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        seed_database(session)
-        ticket = session.exec(
-            select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
-        ).first()
-
-        repo_root = tmp_path / "repo"
-        ctx = RunContext(
-            workspace_slug="ws",
-            workspace_root=str(repo_root),
-            auto_approve=False,
-            agent_id="frontend_implementer",
-            agent_name="Frontend Implementer Agent",
-        )
-        tool_input = {"file_path": str(repo_root / "server" / "loregarden" / "main.py")}
-        bridge = PermissionBridgeRunner(session)
-
-        from loregarden.agents.executors.permission_bridge import ApprovalScope
-
-        results = [
-            bridge._try_scope_reroute(
-                ctx=ctx,
-                scope=ApprovalScope.for_ticket(ticket),
-                tool_input=tool_input,
-                run_id=make_agent_run(
-                    session, workspace_id=ticket.workspace_id, ticket_id=ticket.id
-                ).id,
-                message="denied",
-            )
-            for _ in range(MAX_REWORK_REROUTES + 1)
-        ]
-
-        assert results[:MAX_REWORK_REROUTES] == ["backend_implementer"] * MAX_REWORK_REROUTES
-        assert results[MAX_REWORK_REROUTES] is None
-        # Budget spent: no pin left dangling, so the caller falls back to block.
-        session.refresh(ticket)
-        assert ticket.scope_reroute_agent == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -447,7 +239,6 @@ def test_execute_reroutes_scope_denied_frontend_to_backend_without_blocking(
         orch = OrchestrationService(self.session)
         inst, stages = orch._resolve_stages(worker_ticket)
         if run.agent_id == "frontend_implementer":
-            # Mimic permission_bridge._try_scope_reroute on a server/** denial.
             set_stage_status(worker_ticket, inst, stages, run.stage_key, StageStatus.PENDING)
             worker_ticket.scope_reroute_agent = "backend_implementer"
             run.status = RunStatus.FAILED

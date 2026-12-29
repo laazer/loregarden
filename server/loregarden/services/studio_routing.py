@@ -767,8 +767,8 @@ def should_skip_stage(
 def resolve_scope_reroute_pin(ticket: Ticket, stage: WorkflowStageDef) -> tuple[str, str] | None:
     """The scope-denial reroute pin, when it names a valid agent for this stage.
 
-    Set only when a scoped implementer was denied a write onto a sibling's
-    subtree (see ``agent_scope`` / ``permission_bridge``). It is *authoritative*:
+    Set when a scoped implementer changed files a sibling owns
+    (``runs.run_scope_settlement``), by a reject naming an agent, or by a person. It is *authoritative*:
     it outranks classify keyword-scoring so a frontend-keyword-heavy ticket that
     actually needs backend work reaches the backend implementer instead of being
     re-scored straight back to frontend. The pin is honored only on the stage

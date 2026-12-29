@@ -267,9 +267,9 @@ class Ticket(SQLModel, table=True):
     block_kind: BlockKind | None = Field(
         default=None, sa_column=str_enum_column(BlockKind, nullable=True)
     )
-    # Authoritative "run this agent next for the current stage" pin, set only when
-    # a scoped implementer is denied a write onto a sibling implementer's subtree
-    # (see agent_scope / permission_bridge). Outranks classify keyword-scoring in
+    # Authoritative "run this agent next for the current stage" pin, set when
+    # a scoped implementer changed files its sibling owns (`run_scope_settlement`),
+    # by a reject naming an agent, or by a person. Outranks classify keyword-scoring in
     # resolve_stage_execution and is cleared the moment it is consumed at dispatch,
     # so it steers exactly one re-run and cannot become a sticky stale hint.
     scope_reroute_agent: str = ""

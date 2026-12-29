@@ -262,7 +262,6 @@ def test_the_invariant_repairs_a_row_from_before_the_guard_and_keeps_its_words(
 #: covers each one already; the list is what makes a new writer say so.
 BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "agents/executors/bridge_cards.py": "assigns",
-    "agents/executors/bridge_scope_reroute.py": "assigns",
     "api/tickets.py": "passes on: route_workflow_stage, which assigns",
     "db/block_text_guard.py": "assigns: the guard itself, stripping what a flush writes",
     "db/closed_workflow_guard.py": "assigns",
@@ -291,6 +290,9 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/runs/provider_dispatch_hold.py": "assigns, through record_blocking_issue",
     "services/runs/run_provider_recovery.py": "assigns",
     "services/runs/run_report_settlement.py": "assigns",
+    "services/runs/run_scope_settlement.py": (
+        "passes on: block_run_stage and apply_stage_route, which assign"
+    ),
     "services/runs/run_service.py": "assigns, through record_blocking_issue",
     "services/runs/run_stage_block.py": "assigns, through record_blocking_issue (block_run_stage)",
     "services/scope_round.py": "assigns",

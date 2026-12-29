@@ -294,7 +294,7 @@ BLOCK_WRITERS: dict[str, str] = {
     ),
     "agents/executors/bridge_cards.py:_mark_stage_blocked": (
         "delegates: run_completion.advance_stage_after_run — the bridge blocks the stage mid-"
-        "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
+        "dispatch (a denied permission) and the run it is inside then finishes "
         "through complete_run, which settles the block with the run's own message"
     ),
     "services/operations/run_callbacks.py:_block_ticket": (
@@ -365,6 +365,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/runs/run_provider_recovery.py:rearmed_for_transient_retry": "settles",
     "services/runs/run_completion.py:advance_stage_after_run": "settles",
     "services/runs/run_report_settlement.py:_block_on_report": "settles",
+    "services/runs/run_scope_settlement.py:_pause_for_person": "settles",
     "services/runs/run_service.py:settle_stranded_stages": "settles",
     "services/runs/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (

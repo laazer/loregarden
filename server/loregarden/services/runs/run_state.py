@@ -48,8 +48,8 @@ from                     to                       writer (evidence)
                          ``cancelled``            sweep, the handoff settle, the external harness);
                                                   `run_resupervise._complete`; the chat settles;
                                                   the merge turn; the stage ask. The bridge's
-                                                  rejection and scope denial report ``failed``
-                                                  to these rather than write it.
+                                                  rejection reports ``failed`` to these
+                                                  rather than write it.
 =======================  =======================  ===============================================
 
 What the table refuses:
