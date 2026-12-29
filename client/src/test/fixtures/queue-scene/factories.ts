@@ -256,6 +256,8 @@ export function makeMergeEntry(
     merge_commit: "",
     landed_tree: "",
     attempts: 1,
+    stop_reason: "",
+    next_step: "",
     detail: "",
     log_tail: "",
     conflicted_files: [],

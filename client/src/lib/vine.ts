@@ -76,3 +76,13 @@ export function stemPath(index: number): string {
   const lean = vineSide(index) === "right" ? 11 : 3;
   return `M 7 0 C ${lean} 30, ${lean} 70, 7 100`;
 }
+
+/**
+ * The stem along a row, from the last node to this one, in a 100 × 34 box the
+ * node stretches to its own width. It bows the way its leaf does not grow, and
+ * comes back to the middle at each node, so neighbours join.
+ */
+export function rowStemPath(index: number): string {
+  const bow = index % 2 === 0 ? 22 : 12;
+  return `M 0 17 C 30 ${bow}, 70 ${bow}, 100 17`;
+}

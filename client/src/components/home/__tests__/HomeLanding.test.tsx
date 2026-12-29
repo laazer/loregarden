@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { ApiError } from "../../../api/http";
 import { mergeQueueApi, type MergeQueueOverview } from "../../../api/mergeQueueApi";
@@ -29,16 +29,34 @@ function render(onOpenTicket = jest.fn()) {
 }
 
 describe("HomeLanding", () => {
-  it("lists what is in line, then what failed, and leaves withdrawals and landings off", async () => {
+  it("hangs what is in line on the branch, drops what failed, and leaves withdrawals and landings off", async () => {
     mockQueue.overview.mockResolvedValue(prodShape);
     render();
 
-    const section = await screen.findByRole("region", { name: "Landing on main" });
-    await screen.findAllByRole("listitem");
-    expect(section.textContent).toContain("3 in line");
-    const shown = screen.getAllByRole("listitem").length;
-    const expected = entries.filter((entry) => ["queued", "staging", "testing", "merging", "failed", "timed_out"].includes(entry.state));
-    expect(shown).toBe(expected.length);
+    const line = await screen.findByRole("list", { name: /In line/ });
+    const live = entries.filter((entry) => ["queued", "staging", "testing", "merging"].includes(entry.state));
+    const failed = entries.filter((entry) => ["failed", "timed_out"].includes(entry.state));
+    expect(within(line).getAllByRole("button")).toHaveLength(live.length);
+    expect(within(screen.getByRole("list", { name: /Stopped/ })).getAllByRole("button")).toHaveLength(failed.length);
+    expect(screen.getByText(`${live.length} in line · ${failed.length} failed`)).toBeInTheDocument();
+  });
+
+  it("reads out the first failure until another entry is picked", async () => {
+    const failed = entries.find((entry) => entry.state === "failed");
+    if (!failed) throw new Error("the fixture has no failed entry");
+    const many = Array.from({ length: 12 }, (_, n) => ({ ...failed, id: `f${n}`, pr_number: 100 + n, can_retry: true }));
+    mockQueue.overview.mockResolvedValue({ queues: [{ ...prodShape.queues[0], entries: many }] });
+    render();
+
+    const detail = await screen.findByRole("group", { name: "Pull request #100" });
+    expect(within(detail).getByRole("button", { name: /Retry PR #100/ })).toBeInTheDocument();
+    const fifth = screen.getByRole("button", { name: /^PR #105,/ });
+    fireEvent.click(fifth);
+
+    expect(fifth).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("button", { name: /^Retry PR/ }).map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Retry PR #105 in the merge queue",
+    ]);
   });
 
   it("shows the head's recorded checks without asking GitHub", async () => {
@@ -47,9 +65,9 @@ describe("HomeLanding", () => {
     const head = entries.find((entry) => entry.is_head);
     if (!head) throw new Error("the fixture has no head");
 
-    await screen.findByRole("region", { name: "Landing on main" });
-    await waitFor(() => expect(mockQueue.entry).toHaveBeenCalled());
-    expect(mockQueue.entry.mock.calls).toEqual([[head.id, false]]);
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^PR #${head.pr_number},`) }));
+    await waitFor(() => expect(mockQueue.entry).toHaveBeenCalledWith(head.id, false));
+    expect(mockQueue.entry.mock.calls.every(([, live]) => live === false)).toBe(true);
   });
 
   it("opens a tree's ticket from its name", async () => {
@@ -59,7 +77,8 @@ describe("HomeLanding", () => {
     const tree = entries.find((entry) => entry.ticket_id !== null && entry.state === "queued");
     if (!tree) throw new Error("the fixture has no queued tree");
 
-    fireEvent.click(await screen.findByRole("button", { name: tree.ticket_title }));
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^PR #${tree.pr_number},`) }));
+    fireEvent.click(screen.getByRole("button", { name: tree.ticket_title }));
     expect(onOpenTicket).toHaveBeenCalledWith(tree.ticket_id);
   });
 
@@ -68,8 +87,8 @@ describe("HomeLanding", () => {
     mockQueue.overview.mockResolvedValue(landedOnly);
     render();
 
-    const empty = await screen.findByText(/Nothing is landing on main right now/);
-    expect(empty.textContent).toContain(`${landedOnly.queues[0].entries.length} pull requests landed`);
+    await screen.findByText("Nothing in line");
+    expect(screen.getByText(/landed in 24h/).textContent).toBe(`${landedOnly.queues[0].entries.length} landed in 24h`);
   });
 
   it("names a failed read instead of an empty card", async () => {
@@ -77,6 +96,6 @@ describe("HomeLanding", () => {
     render();
 
     expect(await screen.findByText(/Couldn't read the merge queue: .*database is locked/)).toBeTruthy();
-    expect(screen.queryByText(/Nothing is landing/)).toBeNull();
+    expect(screen.queryByText("Nothing in line")).toBeNull();
   });
 });

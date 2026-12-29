@@ -1,0 +1,28 @@
+.why-body {
+  gap: 4px;
+}
+
+.why-body h3 {
+  margin: 14px 0 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--txm);
+}
+
+.why-body h3:first-child {
+  margin-top: 0;
+}
+
+.why-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  color: var(--tx);
+}
+
+.why-body .why-recorded {
+  white-space: pre-line;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}

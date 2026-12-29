@@ -164,27 +164,113 @@
   gap: 8px;
 }
 
-/* Needs you over the feed on the right; running work, landings and capacity on
-   the left. The right column is the wider of the two because it carries the
-   page's lead question, and a Needs you row is a title plus three columns. */
+/* The garden on the left (running work, landings, capacity), Needs you over the
+   feed on the right. The pictures have fixed heights, so the left column sets
+   the page's height and the right one's lists scroll inside it: a queue of
+   forty makes its own list scroll, not the page. */
 .home-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: 28px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 36px;
+  flex: none;
+  min-height: 640px;
 }
 
 .home-grid-main,
 .home-grid-side {
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 28px;
   min-width: 0;
+  min-height: 0;
 }
 
-/* A section is a heading over rows, not a card: one level, no border (F5). */
+/* No height of its own, so its lists cannot stretch the row. */
+.home-grid-side {
+  height: 0;
+  min-height: 100%;
+}
+
+/* A section is a heading over its content, not a card: one level, no border
+   (F5). Its heading stays put and its list takes the scroll. */
 .home-section {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+}
+
+.home-grid-main > .home-section {
+  flex: none;
+}
+
+.home-section > * {
+  flex: none;
+}
+
+/* Every list on Home. `flex: 0 1 auto` with no minimum is what lets it shrink
+   to its panel and scroll. */
+.home-section > .home-rows,
+.home-section > .home-feed {
+  flex: 0 1 auto;
+}
+
+.home-rows,
+.home-feed {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* A leaf for each thing waiting. */
+.home-sprigs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 10px 0 8px;
+}
+
+.home-sprig {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 5px 10px 6px 8px;
+  border-radius: var(--leaf);
+  font-size: var(--fs-small);
+  color: var(--txm);
+  cursor: pointer;
+}
+
+.home-sprig:hover {
+  background: var(--bg2);
+  color: var(--tx);
+}
+
+.home-sprig[aria-pressed="true"] {
+  background: var(--bg3);
+  color: var(--tx);
+}
+
+.home-sprig-leaves {
+  color: var(--vio);
+}
+
+.home-sprig[data-kind="ship"] .home-sprig-leaves,
+.home-sprig[data-kind="failed"] .home-sprig-leaves {
+  color: var(--red);
+}
+
+.home-sprig-leaf {
+  fill: currentColor;
+}
+
+.home-sprig-stem {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
 }
 
 .home-section-head {
@@ -218,12 +304,6 @@
   color: var(--tx);
 }
 
-.home-section-more {
-  margin-top: 6px;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
 .home-empty {
   margin: 12px 0;
   font-size: var(--fs-body);
@@ -235,8 +315,7 @@
 }
 
 .home-rows,
-.home-feed,
-.home-run-cards {
+.home-feed {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -261,8 +340,28 @@
   cursor: pointer;
 }
 
+/* The chip column is one width, so titles start on one line. */
 .home-needs-row {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: 84px minmax(0, 1fr) auto;
+}
+
+.home-needs-row .status-chip {
+  justify-self: start;
+}
+
+/* What the row does, in place of where it is from, when you are about to. */
+.home-needs-act {
+  display: none;
+}
+
+@media (min-width: 641px) {
+  .home-needs-row:is(:hover, :focus-visible) .home-needs-act {
+    display: inline;
+  }
+
+  .home-needs-row:is(:hover, :focus-visible) .home-needs-where {
+    display: none;
+  }
 }
 
 .home-needs-row:hover,
@@ -297,107 +396,6 @@
   font-size: var(--fs-small);
   color: var(--txm);
   white-space: nowrap;
-}
-
-/* Running now: a few cards (one per lane), each a stage strip. */
-.home-run-cards {
-  margin-top: 10px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
-}
-
-.home-run-card {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  background: var(--bg1);
-  color: var(--txm);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.home-run-card:hover {
-  border-color: var(--bd2);
-  background: var(--bg2);
-}
-
-.home-run-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.home-run-card-id,
-.home-run-card-meta {
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.home-run-card-activity {
-  font-size: var(--fs-small);
-  color: var(--txm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-run-card-quiet {
-  white-space: nowrap;
-}
-
-.home-run-card-quiet[data-flagged] {
-  color: var(--aml);
-}
-
-.home-run-card-title {
-  font-size: var(--fs-body);
-  font-weight: 500;
-  color: var(--tx);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-run-stages {
-  display: flex;
-  gap: 3px;
-}
-
-.home-run-stages i {
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--bd2);
-}
-
-.home-run-stages i[data-status="done"] {
-  background: var(--txm);
-}
-
-.home-run-stages i[data-status="running"] {
-  background: var(--blue);
-}
-
-.home-run-stages i[data-status="blocked"] {
-  background: var(--red);
-}
-
-.home-run-stages i[data-status="awaiting"] {
-  background: var(--vio);
-}
-
-/* Done on a previous pass, but after the active stage: it runs again. */
-.home-run-stages i[data-rerun] {
-  background: var(--rerun);
 }
 
 /* The feed: time, what happened, on what. */
@@ -435,11 +433,19 @@
 @media (max-width: 1100px) {
   .home-grid {
     grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
   }
 
-  /* Stacked, Needs you still comes first: it is what the page is for. */
+  /* Stacked, Needs you still comes first: it is what the page is for. One
+     column has no shared height to divide, so each list has its own. */
   .home-grid-side {
     order: -1;
+    height: auto;
+    min-height: 0;
+  }
+
+  .home-grid-side > .home-section {
+    max-height: 420px;
   }
 }
 
@@ -460,25 +466,15 @@
     grid-template-columns: 1fr;
   }
 
+}
+
+@media (max-width: 640px) {
   .home-needs-row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: 84px minmax(0, 1fr);
   }
 
-  .home-needs-act {
+  .home-needs-row .home-needs-where,
+  .home-needs-row .home-needs-act {
     display: none;
   }
-}
-
-/* The Machine page's capacity board, flattened to a Home section: sized to its
-   content rather than the full-height column it fills there, and aligned with
-   the sections above it instead of inset as a card. */
-.home-capacity .queue-panel {
-  height: auto;
-  padding: 0;
-}
-
-.home-capacity .queue-panel-head {
-  margin-bottom: 12px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--bd);
 }

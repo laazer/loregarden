@@ -1,0 +1,415 @@
+/* Main as a big tree at the edge of the frame. Its branch crosses the sky with
+   the line hanging from it; what fell lies in the grass. */
+
+.landing-tree {
+  display: grid;
+  grid-template-rows: 172px auto;
+  border-radius: 0;
+}
+
+/* Hills a long way off, so the sky is not a blank. */
+.landing-tree-air {
+  position: relative;
+  min-width: 0;
+  padding-right: 200px;
+  background:
+    radial-gradient(60% 46% at 24% 104%, color-mix(in srgb, var(--ac) 13%, var(--bg1)) 0 98%, transparent 100%),
+    radial-gradient(52% 62% at 70% 108%, color-mix(in srgb, var(--ac) 9%, var(--bg1)) 0 98%, transparent 100%);
+}
+
+.landing-tree-branch {
+  position: absolute;
+  top: 44.5px;
+  left: 16px;
+  width: calc(100% - 225px);
+  height: 12px;
+}
+
+.landing-tree-branch path,
+.landing-tree-wood path {
+  fill: var(--bark);
+}
+
+/* With no line to hang, the frame closes up and the crown runs off its top. */
+.landing-tree[data-bare] {
+  grid-template-rows: 128px auto;
+}
+
+.landing-tree[data-bare] :is(.landing-tree-trunkside, .landing-tree-branch) {
+  margin-top: -44px;
+}
+
+.landing-tree[data-bare] .landing-tree-landed {
+  top: 140px;
+}
+
+.landing-tree[data-bare] .landing-tree-bare {
+  padding-top: 30px;
+}
+
+/* Next to land hangs nearest the trunk, so the line runs right to left. */
+.landing-tree-line {
+  position: relative;
+  display: flex;
+  flex-direction: row-reverse;
+  height: 100%;
+  margin: 0;
+  padding: 50px 0 0 10px;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.landing-tree-line > li {
+  display: flex;
+  flex: 0 0 132px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.landing-tree-bare {
+  margin: 0;
+  padding: 68px 24px 0 0;
+  text-align: right;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.landing-tree-ground {
+  position: relative;
+  min-height: 44px;
+  padding: 8px 150px 8px 8px;
+  background: linear-gradient(color-mix(in srgb, var(--grn) 24%, var(--soil)), var(--soil) 16px);
+}
+
+.landing-tree-ground::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 12px;
+  background: color-mix(in srgb, var(--grn) 48%, var(--soil));
+  mask: var(--grass-edge) 0 100% / 120px 12px repeat-x;
+}
+
+.landing-tree-fallen {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 2px 6px;
+  max-height: 168px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.landing-tree-fallen > li {
+  display: flex;
+  min-width: 0;
+}
+
+.landing-tree-landed {
+  position: absolute;
+  top: 184px;
+  right: 14px;
+  width: 124px;
+  text-align: center;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.landing-tree-landed b {
+  color: var(--grl);
+}
+
+.landing-tree-trunkside {
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.landing-tree-main {
+  display: block;
+  width: 210px;
+  height: 190px;
+  overflow: visible;
+}
+
+.landing-tree-shade {
+  fill: color-mix(in srgb, var(--grn) 17%, var(--soil));
+}
+
+.landing-tree-main .landing-tree-bark {
+  fill: none;
+  stroke: color-mix(in srgb, var(--soil) 62%, var(--bark));
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.landing-tree-foliage {
+  fill: color-mix(in srgb, var(--grn) 26%, var(--soil));
+}
+
+.landing-tree-foliage[data-tone="1"] {
+  fill: color-mix(in srgb, var(--grn) 33%, var(--soil));
+}
+
+.landing-tree-foliage[data-tone="2"] {
+  fill: color-mix(in srgb, var(--grn) 40%, var(--soil));
+}
+
+.landing-tree-leaf {
+  fill: var(--grn);
+}
+
+/* --- what hangs, and what fell --------------------------------------------- */
+
+.landing-fruit-button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 7px 6px;
+  border-radius: 4px 4px 18px 4px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.landing-fruit-button:hover {
+  background: color-mix(in srgb, var(--tx) 5%, transparent);
+}
+
+.landing-fruit-button:focus-visible {
+  outline: 2px solid var(--ac2);
+  outline-offset: -2px;
+}
+
+.landing-fruit-button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ac) 20%, transparent);
+}
+
+.landing-tree-fallen .landing-fruit-button {
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 12px 3px 12px 3px;
+  text-align: left;
+}
+
+.landing-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--fs-micro);
+  line-height: 1.3;
+}
+
+.landing-number {
+  font-variant-numeric: tabular-nums;
+  color: var(--txm);
+}
+
+.landing-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--tx);
+}
+
+.landing-tree-fallen .landing-name {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.landing-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--bll);
+}
+
+.landing-state[data-state="failed"] {
+  color: var(--rdl);
+}
+
+.landing-state[data-state="timed_out"] {
+  color: var(--aml);
+}
+
+.landing-state[data-state="withdrawn"] {
+  color: var(--txm);
+}
+
+.landing-fruit {
+  display: block;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  overflow: visible;
+}
+
+.landing-tree-fallen .landing-fruit {
+  width: 30px;
+  height: 30px;
+}
+
+.landing-flesh {
+  fill: var(--ac);
+}
+
+.landing-shine {
+  fill: none;
+  stroke: color-mix(in srgb, var(--tx) 55%, transparent);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+.landing-stalk {
+  fill: none;
+  stroke: var(--soil-lit);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.landing-fruit-leaf {
+  fill: color-mix(in srgb, var(--grn) 72%, var(--soil));
+}
+
+.landing-petal {
+  fill: var(--bll);
+}
+
+.landing-petal-vein {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+}
+
+.landing-pistil {
+  fill: var(--ball);
+}
+
+.landing-fruit[data-state="merging"] .landing-flesh {
+  fill: var(--ball);
+}
+
+/* A windfall lies where it dropped, bruised. */
+.landing-tree-fallen .landing-fruit {
+  transform: rotate(38deg);
+}
+
+.landing-fruit[data-state="failed"] .landing-flesh {
+  fill: var(--red);
+}
+
+.landing-fruit[data-state="timed_out"] .landing-flesh {
+  fill: var(--amb);
+}
+
+.landing-fruit[data-state="withdrawn"] .landing-flesh {
+  fill: var(--bd2);
+}
+
+.landing-bruise {
+  fill: none;
+  stroke: var(--soil);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Too narrow for a branch: the trunk stands at the left and the line hangs down
+   it, the next to land at the top, under the crown. */
+@container (max-width: 440px) {
+  .landing-tree,
+  .landing-tree[data-bare] {
+    grid-template-rows: auto auto;
+  }
+
+  .landing-tree-air {
+    padding: 128px 0 14px;
+  }
+
+  .landing-tree[data-bare] .landing-tree-trunkside {
+    margin-top: 0;
+  }
+
+  .landing-tree-air::before {
+    content: "";
+    position: absolute;
+    top: 60px;
+    bottom: 0;
+    left: 16px;
+    width: 20px;
+    background: linear-gradient(90deg, var(--bark) 60%, color-mix(in srgb, var(--soil) 40%, var(--bark)));
+  }
+
+  .landing-tree-branch,
+  .landing-tree-wood,
+  .landing-tree-bark {
+    display: none;
+  }
+
+  .landing-tree-trunkside {
+    right: auto;
+    left: -78px;
+  }
+
+  .landing-tree .landing-tree-landed,
+  .landing-tree[data-bare] .landing-tree-landed {
+    top: 56px;
+    right: 16px;
+    width: auto;
+  }
+
+  .landing-tree-line {
+    flex-direction: column;
+    height: auto;
+    max-height: 250px;
+    padding: 0 0 0 36px;
+    overflow: hidden auto;
+  }
+
+  .landing-tree-line > li {
+    flex: none;
+  }
+
+  .landing-tree-line .landing-fruit-button {
+    flex-direction: row;
+    gap: 10px;
+    padding: 9px 12px 6px 0;
+    border-radius: 0 12px 12px 0;
+    text-align: left;
+  }
+
+  /* The twig it hangs by, out from the trunk. */
+  .landing-tree-line .landing-fruit-button::before {
+    content: "";
+    flex: 0 0 34px;
+    align-self: flex-start;
+    height: 4px;
+    margin: 0 -42px 0 -2px;
+    border-radius: 0 3px 3px 0;
+    background: var(--bark);
+  }
+
+  .landing-tree-bare {
+    padding: 0 16px 6px 52px;
+    text-align: left;
+  }
+
+  .landing-tree-ground {
+    padding-right: 8px;
+    min-height: 26px;
+  }
+}

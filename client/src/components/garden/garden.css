@@ -1,0 +1,57 @@
+/* The garden Home's queues are drawn in: dusk over soil, and what grows there.
+   Every part means something (a leaf is a finished stage or a landing, a
+   windfall a failure); nothing here is only ornament but the ground itself. */
+
+.garden-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* A framed view of the garden, cut like the app's leaf-shaped buttons. */
+.garden-scene {
+  position: relative;
+  border-radius: 28px 5px 28px 5px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 90% at 50% 100%, color-mix(in srgb, var(--ac) 17%, transparent), transparent 72%),
+    linear-gradient(var(--bg1), color-mix(in srgb, var(--ac) 9%, var(--bg1)));
+}
+
+/* A plant from above, lit from the middle out. */
+.garden-crop {
+  display: block;
+  overflow: visible;
+}
+
+.garden-crop > path {
+  stroke: color-mix(in srgb, var(--soil) 70%, transparent);
+  stroke-width: 0.7;
+}
+
+.garden-crop > [data-tone="outer"] {
+  fill: color-mix(in srgb, var(--grn) 58%, var(--soil));
+}
+
+.garden-crop > [data-tone="mid"] {
+  fill: color-mix(in srgb, var(--grn) 82%, var(--soil));
+}
+
+.garden-crop > [data-tone="heart"] {
+  fill: var(--grl);
+}
+
+.garden-crop.is-wilted > [data-tone="outer"] {
+  fill: color-mix(in srgb, var(--amb) 50%, var(--soil));
+}
+
+.garden-crop.is-wilted > [data-tone="mid"] {
+  fill: color-mix(in srgb, var(--amb) 78%, var(--soil));
+}
+
+.garden-crop.is-wilted > [data-tone="heart"] {
+  fill: var(--aml);
+}

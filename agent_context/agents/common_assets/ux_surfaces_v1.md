@@ -106,6 +106,21 @@ Whatever the layout:
   `<div>`s styled as rows is one blob to a screen reader and to an agent. If it must stay
   a grid, it carries `role=table`/`row`/`columnheader`/`cell` throughout.
 - **One primary action per row or item**, on its name.
+- **A panel has a bounded height; its list scrolls inside it.** On a page of several
+  panels, give each list a `max-height` (or `min-height: 0` in a bounded flex column) and
+  `overflow-y: auto`, and keep the heading, counts and "Show more" outside the scroll. A
+  panel that grows with its data pushes every other panel away: Home's capacity panel
+  reached 2,277px of a 3,587px page. A page that is one list scrolls as the page.
+- **Machine text is never the interface.** A log, a stderr or a recorded reason is not
+  printed on the page: say what happened in a few words, name only the parts that need a
+  look, and put the full text in a `WhyDialog` or a fold (`ts_ux_states_check.cjs` refuses it).
+  The merge queue printed "check(s) failed on <commit>: …" over three red lines per
+  entry, and the action was the last thing found.
+- **A queue is drawn before it is listed.** Show the whole line as a picture whose parts
+  carry the state, and read out one item at a time. Reuse `components/garden`,
+  `MergeQueueScene` and the vine; each drawn part means something, and each has a name.
+- **Another page's full view is not a panel.** Embedding one puts its cards in a column
+  they were not drawn for; summarise it in rows and link to it.
 - **Volume decides the rest.** Over about 12 near-identical rows (`REPEATED`), group them
   with a count. Over about 50 (`LONG_LIST`), add a filter beside the list.
 

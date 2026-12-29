@@ -1,0 +1,109 @@
+/* A vine lying across a card. See `VineRow.tsx`. */
+
+/* The end padding is half a mark, so the last one stays on the card. */
+.vine-row {
+  display: flex;
+  height: 34px;
+  padding-right: 9px;
+}
+
+/* A node is the stem up to it and the mark at its far end. */
+.vine-row-node {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.vine-row-stem {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.vine-row-stem path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--grn) 66%, var(--bg1));
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.vine-row-node[data-mark="bud-closed"] .vine-row-stem path {
+  stroke: var(--bd2);
+  stroke-width: 1.4;
+  stroke-dasharray: 1 5;
+}
+
+.vine-row-mark {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  right: -7px;
+  width: 14px;
+  height: 14px;
+  overflow: visible;
+}
+
+/* A leaf leaves the stem at its own base, lifting forward or hanging forward. */
+.vine-row-node[data-mark="leaf"] .vine-row-mark {
+  top: 7px;
+  right: -19px;
+  width: 20px;
+  height: 20px;
+  transform: rotate(-52deg);
+  transform-origin: 1px 10px;
+}
+
+.vine-row-node[data-mark="leaf"][data-side="down"] .vine-row-mark {
+  transform: rotate(52deg) scaleY(-1);
+}
+
+.vine-row-node:is([data-mark="bud-open"], [data-mark="bud-held"], [data-mark="bud-blocked"]) .vine-row-mark {
+  top: 8px;
+  right: -9px;
+  width: 18px;
+  height: 18px;
+  transform: rotate(90deg);
+}
+
+.vine-row-node[data-mark="bud-open"] .vine-row-mark {
+  filter: drop-shadow(0 0 5px var(--blue));
+  animation: vine-bud-glow 2.4s ease-in-out infinite;
+}
+
+.vine-row-node[data-mark="bud-closed"] .vine-row-mark {
+  top: 13px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  transform: rotate(90deg);
+}
+
+.vine-row-node[data-rerun] .vine-leaf {
+  fill: var(--rerun);
+}
+
+.vine-row-node[data-rerun] .vine-leaf-stem,
+.vine-row-node[data-rerun] .vine-row-stem path {
+  stroke: var(--rerun);
+}
+
+.vine-row[data-quiet] .vine-leaf {
+  fill: color-mix(in srgb, var(--grn) 38%, var(--soil-lit));
+}
+
+.vine-row[data-quiet] .vine-leaf-stem,
+.vine-row[data-quiet] .vine-row-node:not([data-mark="bud-closed"]) .vine-row-stem path {
+  stroke: color-mix(in srgb, var(--grn) 30%, var(--soil-lit));
+}
+
+.vine-row[data-quiet] .vine-bud--bud-open {
+  fill: var(--amb);
+  stroke: var(--amb);
+}
+
+.vine-row[data-quiet] .vine-row-node[data-mark="bud-open"] .vine-row-mark {
+  filter: none;
+  animation: none;
+}

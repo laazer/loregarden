@@ -27,7 +27,13 @@ from datetime import timedelta
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from loregarden.models.domain import MergeQueueEntry, MergeQueueState, MergeQueueWait, utcnow
+from loregarden.models.domain import (
+    MergeQueueEntry,
+    MergeQueueState,
+    MergeQueueStopReason,
+    MergeQueueWait,
+    utcnow,
+)
 from loregarden.services.merge_queue_behind import relabel_behind
 
 
@@ -124,6 +130,7 @@ def add_merge_queue_shape(
             MergeQueueState.FAILED,
             300,
             attempts=1,
+            stop_reason=MergeQueueStopReason.CHECKS_FAILED,
             detail="required check failed on the staged commit: Server (Python)",
             log_tail=_LOG_TAIL,
             checks_json=json.dumps([{"name": "Server (Python)", "outcome": "failing", "url": ""}]),
@@ -135,6 +142,7 @@ def add_merge_queue_shape(
             MergeQueueState.FAILED,
             180,
             wait=MergeQueueWait.CONFLICT_ARTIFACT_OPEN,
+            stop_reason=MergeQueueStopReason.CONFLICT,
             detail="conflicts with main 1a2b3c4d5e6f in server/loregarden/services/publish_tree.py",
             conflicted_files_json=json.dumps(["server/loregarden/services/publish_tree.py"]),
             artifact_ref=roots[0][1] + "-conflict",

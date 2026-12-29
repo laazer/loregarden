@@ -73,7 +73,7 @@ export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
         ) : null
       }
     >
-      <div className="wsd-table-wrap">
+      <div className="wsd-table-wrap wsd-table-wrap--bounded">
         <table className="wsd-table">
           <caption className="visually-hidden">In-progress tickets, running first</caption>
           <thead>

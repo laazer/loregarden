@@ -746,7 +746,9 @@ describe('what stopped in a lane', () => {
     expect(section).toHaveTextContent('Stopped in this lane (1)');
     expect(section).toHaveTextContent('Blocked');
     expect(section).toHaveTextContent('Persist the creature definition');
-    expect(section).toHaveTextContent('No workflow template for this ticket');
+    expect(section).not.toHaveTextContent('No workflow template for this ticket');
+    fireEvent.click(within(section).getByRole('button', { name: /^Why .* stopped$/ }));
+    expect(screen.getByText('No workflow template for this ticket')).toBeInTheDocument();
   });
 
   test('lanes with nothing to answer for show no section', () => {

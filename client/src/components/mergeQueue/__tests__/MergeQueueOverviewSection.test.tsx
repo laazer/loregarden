@@ -48,9 +48,11 @@ describe("MergeQueueOverviewSection", () => {
     const tree = entries.find((entry) => entry.ticket_id !== null && entry.state === "queued");
     const session = entries.find((entry) => entry.ticket_id === null && entry.is_head);
     if (!tree || !session) throw new Error("the fixture lacks a queued tree or a session head");
-    // The same tree also landed earlier: its folded landing comes after the live row.
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^PR #${tree.pr_number},`) }));
+    // The same tree also landed earlier: its folded landing comes after the picked card.
     fireEvent.click(screen.getAllByRole("button", { name: tree.ticket_title })[0]);
     expect(onOpenTicket).toHaveBeenCalledWith(tree.ticket_id);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^PR #${session.pr_number},`) }));
     expect(screen.getByRole("link", { name: new RegExp(session.source_branch) }).getAttribute("href")).toBe(
       session.pr_url,
     );

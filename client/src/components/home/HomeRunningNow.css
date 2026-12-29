@@ -1,0 +1,128 @@
+/* A card per running ticket, its stages a vine across it (vine/VineRow.css). */
+
+.home-runs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-runs > li {
+  display: flex;
+  min-width: 0;
+}
+
+/* An odd one out takes the row rather than leaving a hole beside it. */
+.home-runs > li:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.home-run {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  padding: 13px 15px 11px;
+  border: 1px solid var(--bd);
+  border-radius: 20px 4px 20px 4px;
+  background:
+    radial-gradient(80% 90% at 50% 100%, color-mix(in srgb, var(--ac) 13%, transparent), transparent 75%),
+    var(--bg1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-run:hover {
+  border-color: color-mix(in srgb, var(--ac) 55%, var(--bd));
+}
+
+.home-run:focus-visible {
+  outline: 2px solid var(--ac2);
+  outline-offset: 2px;
+}
+
+.home-run-line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.home-run-line > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-run-line > :last-child {
+  flex: none;
+}
+
+.home-run-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.home-run-time,
+.home-run-activity,
+.home-run-quiet {
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.home-run-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.home-run-quiet[data-flagged] {
+  font-weight: 600;
+  color: var(--aml);
+}
+
+.home-run .vine-row {
+  margin-top: 9px;
+}
+
+/* The stage's name sits under its bud: the space either side is shared out as
+   the vine is, so it never runs off the card. */
+.home-run-stage {
+  display: flex;
+  min-width: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--bll);
+}
+
+.home-run-stage[data-flagged] {
+  color: var(--aml);
+}
+
+.home-run-stage::before,
+.home-run-stage::after {
+  content: "";
+  flex: var(--along) 1 0;
+}
+
+.home-run-stage::after {
+  flex-grow: calc(1 - var(--along));
+}
+
+.home-run-stage > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-run-meta {
+  margin-top: auto;
+  padding-top: 8px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}

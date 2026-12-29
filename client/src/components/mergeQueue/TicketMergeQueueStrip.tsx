@@ -8,8 +8,10 @@ import { formatRelativeAge } from "../../lib/timestamps";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
-import { HeadChecks, MergeQueueEntryActions, MergeQueueStateTag, StoppedReason } from "./MergeQueueRow";
-import { QUEUE_REFETCH_MS, WAIT_LABELS, isStopped } from "./mergeQueueLabels";
+import { EntryChecks } from "./EntryChecks";
+import { MergeQueueEntryActions } from "./MergeQueueCard";
+import { WhyStopped } from "./WhyStopped";
+import { QUEUE_REFETCH_MS, WAIT_LABELS, entryHeadline, isStopped } from "./mergeQueueLabels";
 import { useMergeQueueActions } from "./useMergeQueueActions";
 import "./MergeQueue.css";
 
@@ -68,7 +70,11 @@ export function TicketMergeQueueStrip({ ticketId }: { ticketId: string }) {
     <section className={`mq-strip mq-strip--${entry.state}`} aria-label="Merge queue">
       <div className="mq-strip-line">
         <span className="mq-strip-lead">{lead(entry)}</span>
-        <MergeQueueStateTag entry={entry} />
+        {isStopped(entry.state) ? (
+          <span className="mq-headline" data-state={entry.state}>
+            {entryHeadline(entry)}
+          </span>
+        ) : null}
         <span className="mq-where">{standing(entry, ahead, now)}</span>
         <a className="mq-id" href={entry.pr_url} target="_blank" rel="noreferrer">
           PR #{entry.pr_number}
@@ -79,11 +85,12 @@ export function TicketMergeQueueStrip({ ticketId }: { ticketId: string }) {
           </span>
         ) : null}
         <span className="mq-strip-actions">
+          {isStopped(entry.state) ? <WhyStopped entry={entry} /> : null}
           <MergeQueueEntryActions entry={entry} busy={busy.get(entry.id)} onAct={run} />
         </span>
       </div>
-      {entry.is_head && entry.state === "testing" ? <HeadChecks entryId={entry.id} /> : null}
-      {isStopped(entry.state) ? <StoppedReason entry={entry} /> : null}
+      {entry.is_head && entry.state === "testing" ? <EntryChecks entry={entry} /> : null}
+      {entry.state === "failed" ? <EntryChecks entry={entry} live={false} /> : null}
       {failure.stale ? (
         <StaleReadNotice
           lead="This may be out of date — the last re-read of the merge queue failed."

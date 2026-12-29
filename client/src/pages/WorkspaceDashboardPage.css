@@ -319,6 +319,25 @@
   color: var(--txl);
 }
 
+/* --- bounded lists --------------------------------------------------------- */
+
+/* Unfolding a list ("Show 105 more") scrolls it inside its card; it used to
+   push every later section that much further down. The bound clears each
+   list's folded length, so nothing scrolls until it is unfolded. */
+.wsd-timeline,
+.wsd-rows,
+.wsd-cards,
+.wsd-table-wrap--bounded {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+/* The outer list already scrolls: one scrollbar per section. */
+.wsd-rows .wsd-cards {
+  max-height: none;
+  overflow-y: visible;
+}
+
 /* --- rows ------------------------------------------------------------------ */
 
 .wsd-rows,
@@ -719,6 +738,10 @@ a.wsd-id:focus-visible {
 }
 
 .wsd-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg1);
   padding: 6px 10px 8px;
   border-bottom: 1px solid var(--bd);
   font-weight: 500;

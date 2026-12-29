@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { mergeQueueApi, mergeQueueKeys } from "../../api/mergeQueueApi";
-import { MergeQueueRow } from "../mergeQueue/MergeQueueRow";
-import { QUEUE_REFETCH_MS, isFinished } from "../mergeQueue/mergeQueueLabels";
+import { LandedList, MergeQueueScene } from "../mergeQueue/MergeQueueScene";
+import { QUEUE_REFETCH_MS, isFinished, isStopped } from "../mergeQueue/mergeQueueLabels";
 import { useMergeQueueActions } from "../mergeQueue/useMergeQueueActions";
+import { DAY_MS, landedSince } from "../mergeQueue/useMergeQueueOverview";
 import { DashboardSection } from "./DashboardSection";
 
 interface MergeQueueSectionProps {
@@ -14,10 +15,9 @@ interface MergeQueueSectionProps {
 /**
  * "What is landing on main, and what is the head entry waiting for?"
  *
- * A list, not a board: the queue is usually empty or one deep, and a board of
- * empty columns answers nothing. Each entry's name opens its pull request; the
- * head can be withdrawn while that is still safe, and a failed entry says why
- * and can be sent back in line.
+ * The queue as a tree (`MergeQueueScene`), read one entry at a time. Its name
+ * opens its pull request; the head can be withdrawn while that is still safe,
+ * and a failed entry names what failed and can be sent back in line.
  */
 export function MergeQueueSection({ workspaceSlug, now }: MergeQueueSectionProps) {
   const queue = useQuery({
@@ -29,7 +29,8 @@ export function MergeQueueSection({ workspaceSlug, now }: MergeQueueSectionProps
   const live = entries.filter((entry) => !isFinished(entry.state));
   // What landed is history; what is in line or stopped is what the operator acts on.
   const landed = entries.filter((entry) => entry.state === "merged");
-  const current = entries.filter((entry) => entry.state !== "merged");
+  const fallen = entries.filter((entry) => isStopped(entry.state));
+  const landedToday = queue.data ? landedSince([queue.data], new Date(now.getTime() - DAY_MS)).length : 0;
   const { busy, run } = useMergeQueueActions(entries, "the workspace dashboard");
 
   return (
@@ -49,25 +50,16 @@ export function MergeQueueSection({ workspaceSlug, now }: MergeQueueSectionProps
       }
       skeletonRows={2}
     >
-      {current.length > 0 ? (
-        <ul className="mq-rows">
-          {current.map((entry) => (
-            <MergeQueueRow key={entry.id} entry={entry} now={now} busy={busy.get(entry.id)} onAct={run} />
-          ))}
-        </ul>
-      ) : (
-        <p className="wsd-section-empty">Nothing is in line; the last landings are below.</p>
-      )}
-      {landed.length > 0 ? (
-        <details className="mq-landed">
-          <summary>Landed recently ({landed.length})</summary>
-          <ul className="mq-rows">
-            {landed.map((entry) => (
-              <MergeQueueRow key={entry.id} entry={entry} now={now} busy={undefined} onAct={run} />
-            ))}
-          </ul>
-        </details>
-      ) : null}
+      <MergeQueueScene
+        line={live}
+        fallen={fallen}
+        landed={landedToday}
+        now={now}
+        busy={busy}
+        onAct={run}
+        liveChecks
+      />
+      <LandedList entries={landed} now={now} />
     </DashboardSection>
   );
 }

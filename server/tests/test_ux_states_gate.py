@@ -15,11 +15,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template
 from tests.toolchain import NPM_CI, require_commands, require_path
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _GATE = _ROOT / ".lefthook" / "scripts" / "ts_ux_states_check.cjs"
 _ESTREE = _ROOT / "client" / "node_modules" / "@typescript-eslint" / "typescript-estree"
 
@@ -827,4 +827,60 @@ def test_an_inline_form_can_be_waived_with_a_reason(repo: Path):
         "export const A = () => (\n  // ux-ok: the settings pane is itself the editor; a modal over it would hide what it edits\n"
         f"  {_TWO_FIELD_FORM}\n);\n",
     )
+    assert _run(repo).returncode == 0
+
+
+_FROM_THE_MERGE_QUEUE = 'import type { MergeQueueEntry } from "../../api/mergeQueueApi";\n'
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        "{entry.detail}",
+        '{entry.detail.split("\\n")[0] || "No reason"}',
+        "{row?.failure_reason}",
+        "{failed ? run.stderr : null}",
+        "{entry.log_tail && `Log: ${entry.log_tail}`}",
+        "<>{entry.detail}</>",
+    ],
+    ids=["field", "first-line", "optional", "conditional", "template", "fragment"],
+)
+def test_machine_text_printed_on_the_page_is_reported(repo: Path, child: str):
+    _write(repo, "A.tsx", f"{_FROM_THE_MERGE_QUEUE}export const A = () => <p>{child}</p>;\n")
+    result = _run(repo)
+    assert result.returncode == 1
+    assert "is printed on the page" in _findings(result)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<WhyDialog label="Why" title="Failed"><p>{entry.detail}</p></WhyDialog>',
+        "<details><summary>Why</summary><pre>{entry.log_tail}</pre></details>",
+        '<ModalShell open onDismiss={close} labelledBy="t"><p id="t">{entry.detail}</p></ModalShell>',
+        "<p>{describeError(entry.detail)}</p>",
+        '<p>{entry.detail ? "Failed" : "Waiting"}</p>',
+        "<p title={entry.detail}>Failed</p>",
+        "<p>{entry.detail.length}</p>",
+    ],
+    ids=["why-dialog", "fold", "dialog", "worded", "condition-only", "attribute", "length"],
+)
+def test_machine_text_on_request_or_put_into_words_passes(repo: Path, markup: str):
+    _write(repo, "A.tsx", f"{_FROM_THE_MERGE_QUEUE}export const A = () => {markup};\n")
+    result = _run(repo)
+    assert result.returncode == 0, _findings(result)
+
+
+def test_a_detail_from_anywhere_else_may_be_a_sentence_we_wrote(repo: Path):
+    """`detail` is a common prop name; only the listed APIs' own `detail` is machine text."""
+    _write(repo, "A.tsx", "export const A = () => <p>{stage.detail}</p>;\n")
+    assert _run(repo).returncode == 0
+
+
+def test_machine_text_already_on_an_untouched_line_does_not_block_the_change(repo: Path):
+    body = "export const A = () => (\n  <p>\n    {entry.stderr}\n  </p>\n);\n"
+    _write(repo, "A.tsx", body)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "before the rule")
+    _write(repo, "A.tsx", body + "export const B = 1;\n")
     assert _run(repo).returncode == 0

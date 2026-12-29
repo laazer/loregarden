@@ -44,7 +44,7 @@ function entry(state: MergeQueueEntry["state"], extra: Partial<MergeQueueEntry> 
   return {
     id: "e1", ticket_id: null, ticket_external_id: "", ticket_title: "", position: 3, ahead: 0, state,
     wait: "", is_head: false, pr_number: 42, pr_url: "", source_branch: PART.branch, head_sha: "", staged_sha: "",
-    staged_tree: "", merge_commit: "", landed_tree: "", attempts: 1, detail: "", log_tail: "",
+    staged_tree: "", merge_commit: "", landed_tree: "", attempts: 1, stop_reason: "", next_step: "", detail: "", log_tail: "",
     conflicted_files: [], artifact_ref: "", can_withdraw: false, can_retry: false,
     enqueued_at: "2026-11-12T10:00:00Z", state_changed_at: "2026-11-12T10:00:00Z", ...extra,
   };  // prettier-ignore

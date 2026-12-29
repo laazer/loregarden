@@ -38,7 +38,7 @@ export function CanarySection({ workspaceSlug }: CanarySectionProps) {
 
   const table = (
     <>
-      <div className="wsd-table-wrap">
+      <div className="wsd-table-wrap wsd-table-wrap--bounded">
         <table className="wsd-table">
           <caption className="visually-hidden">Nightly canaries, newest first</caption>
           <thead>

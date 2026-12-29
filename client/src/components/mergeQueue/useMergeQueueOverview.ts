@@ -4,6 +4,8 @@ import { mergeQueueApi, mergeQueueKeys, type MergeQueueEntry, type MergeQueueVie
 import { parseTimestamp } from "../../lib/timestamps";
 import { QUEUE_REFETCH_MS, isFinished } from "./mergeQueueLabels";
 
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** Every workspace's queue, read once and shared by Home and the Lanes page through the cache. */
 export function useMergeQueueOverview() {
   return useQuery({

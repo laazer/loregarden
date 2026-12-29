@@ -855,11 +855,18 @@
      below: beside them it got the 0-5px a 154px row had left. */
   grid-template-areas:
     "badge menu close"
-    "copy copy copy";
+    "copy copy copy"
+    "why why why";
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 4px 8px;
   padding: 6px 8px;
+}
+
+/* "Why" takes the line its reason used to be printed on. */
+.queue-lane-attention-item > [aria-haspopup="dialog"] {
+  grid-area: why;
+  justify-self: start;
 }
 
 .queue-lane-attention-item + .queue-lane-attention-item {
@@ -869,7 +876,7 @@
 /* Divided rows sit flush; the gap was spacing between cards. */
 .queue-lane-attention .queue-lane-scroller {
   gap: 0;
-  /* One whole row: its status line, a two-line title, the id, a two-line reason. */
+  /* One whole row: its status line, a two-line title, the id, and Why. */
   min-height: 124px;
 }
 
@@ -921,15 +928,6 @@
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--txl);
-}
-
-.queue-lane-attention-reason {
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  font-size: var(--fs-micro);
-  color: var(--txm);
 }
 
 .queue-lane-attention-more {

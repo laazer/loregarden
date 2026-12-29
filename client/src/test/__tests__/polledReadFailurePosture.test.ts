@@ -20,7 +20,7 @@
  * be ADDED and a stale entry fails, it is not an exemption list: the distinction
  * `dialogsTrapFocus` refuses an allowlist for.
  *
- * REJECTED alternative, with its reason: `ts_ux_states_check.cjs` check 10. It
+ * REJECTED alternative, with its reason: a rule in `ts_ux_states_check.cjs`. It
  * would duplicate this predicate in CJS beside the TypeScript one in the hook —
  * the divergence AC6 exists to stop — and it is diff-scoped and
  * `ux-ok:`-waivable, so the fourth surface AC8 names could ship behind a
@@ -219,7 +219,7 @@ export const KNOWN_DIVERGENT_POSTURES: Record<string, string> = {
 const FIXED_BY_THIS_TICKET = [
   "components/initiatives/plan/InitiativeBoard.tsx",
   "components/mcp/McpActivityFeed.tsx",
-  "components/mergeQueue/MergeQueueRow.tsx",
+  "components/mergeQueue/EntryChecks.tsx",
   "pages/InitiativePlanPage.tsx",
 ];
 
@@ -575,7 +575,7 @@ describe("the four migrated surfaces are still polled, and still share the predi
   const MIGRATED = [
     "components/initiatives/plan/InitiativeBoard.tsx",
     "components/mcp/McpActivityFeed.tsx",
-    "components/mergeQueue/MergeQueueRow.tsx",
+    "components/mergeQueue/EntryChecks.tsx",
     "pages/InitiativePlanPage.tsx",
   ];
 

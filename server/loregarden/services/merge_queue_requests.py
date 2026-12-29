@@ -16,6 +16,7 @@ from loregarden.models.domain import (
     MergeQueueAdmission,
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     MergeQueueWait,
     PullRequestState,
     Ticket,
@@ -41,6 +42,7 @@ from loregarden.services.merge_queue_github import (
     read_gating,
 )
 from loregarden.services.merge_queue_pull_heads import fetch_pull_head
+from loregarden.services.merge_queue_stop_reasons import stop_policy
 from loregarden.services.publish_ref import PUBLISH_PREFIX, publish_ref_for
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.target_branch import subtree_root
@@ -76,6 +78,11 @@ class EntryView(BaseModel):
     merge_commit: str
     landed_tree: str
     attempts: int
+    #: Why it stopped, as a kind a screen can word; "" while it is live or landed.
+    stop_reason: MergeQueueStopReason
+    #: What a person does about that stop; "" when there is nothing to do.
+    next_step: str
+    #: The loop's own account, in full. For reading on request, never a headline.
     detail: str
     #: The failing check's log tail, kept on a failed entry.
     log_tail: str
@@ -138,6 +145,9 @@ def _entry_fields(
     *,
     can_retry: bool,
 ) -> dict:
+    # An automatic retry leaves its reason on a live entry; that is history, not a stop.
+    stopped = entry.state in (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT)
+    stop_reason = entry.stop_reason if stopped else MergeQueueStopReason.NONE
     return {
         "id": entry.id,
         "ticket_id": entry.ticket_id,
@@ -157,6 +167,8 @@ def _entry_fields(
         "merge_commit": entry.merge_commit,
         "landed_tree": entry.landed_tree,
         "attempts": entry.attempts,
+        "stop_reason": stop_reason,
+        "next_step": stop_policy(stop_reason).action if stop_reason else "",
         "detail": entry.detail,
         "log_tail": entry.log_tail,
         "conflicted_files": entry.conflicted_files(),

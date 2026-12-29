@@ -8,9 +8,9 @@ import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
-import { MergeQueueRow } from "./MergeQueueRow";
-import { isFinished } from "./mergeQueueLabels";
-import { liveEntries, useMergeQueueOverview } from "./useMergeQueueOverview";
+import { LandedList, MergeQueueScene } from "./MergeQueueScene";
+import { isStopped } from "./mergeQueueLabels";
+import { DAY_MS, landedSince, liveEntries, useMergeQueueOverview } from "./useMergeQueueOverview";
 import { useMergeQueueActions } from "./useMergeQueueActions";
 import "./MergeQueue.css";
 
@@ -18,9 +18,8 @@ import "./MergeQueue.css";
  * The Lanes page's second question: "what is waiting to land on main, in every
  * workspace, and what is each one waiting for?"
  *
- * Lanes are what waits for the machine; this is what waits for main. One group
- * per workspace whose queue has held anything, its live and stopped entries
- * first and its recent landings folded. A ticket's entry opens the ticket; any
+ * Lanes are what waits for the machine; this is what waits for main. One tree
+ * per workspace whose queue has held anything, with its landings folded. A ticket's entry opens the ticket; any
  * entry's number opens its pull request.
  */
 export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (ticketId: string) => void }) {
@@ -61,9 +60,19 @@ export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (tic
       </p>
     );
   } else {
-    body = queues.map((queue) => (
-      <WorkspaceQueue key={queue.workspace_slug} queue={queue} now={now} actions={actions} onOpenTicket={onOpenTicket} />
-    ));
+    body = (
+      <div className="mq-orchard">
+        {queues.map((queue) => (
+          <WorkspaceQueue
+            key={queue.workspace_slug}
+            queue={queue}
+            now={now}
+            actions={actions}
+            onOpenTicket={onOpenTicket}
+          />
+        ))}
+      </div>
+    );
   }
 
   return (
@@ -98,50 +107,27 @@ function WorkspaceQueue({
   actions: ReturnType<typeof useMergeQueueActions>;
   onOpenTicket: (ticketId: string) => void;
 }) {
-  const current = queue.entries.filter((entry) => entry.state !== "merged");
+  const line = liveEntries([queue]);
+  const fallen = queue.entries.filter((entry) => isStopped(entry.state));
   const landed = queue.entries.filter((entry) => entry.state === "merged");
-  const inLine = queue.entries.filter((entry) => !isFinished(entry.state)).length;
   const headingId = `mq-ws-${queue.workspace_slug}`;
   return (
     <div className="mq-workspace" role="group" aria-labelledby={headingId}>
       <h3 id={headingId} className="mq-workspace-name">
         <Link to={workspaceDashboardPath(queue.workspace_slug)}>{queue.workspace_slug}</Link>
-        <span className="mq-section-count"> {inLine} in line</span>
+        <span className="mq-section-count"> {line.length} in line</span>
       </h3>
-      {current.length > 0 ? (
-        <ul className="mq-rows">
-          {current.map((entry) => (
-            <MergeQueueRow
-              key={entry.id}
-              entry={entry}
-              now={now}
-              busy={actions.busy.get(entry.id)}
-              onAct={actions.run}
-              onOpenTicket={onOpenTicket}
-              liveChecks={false}
-            />
-          ))}
-        </ul>
-      ) : (
-        <p className="mq-section-empty">Nothing in line.</p>
-      )}
-      {landed.length > 0 ? (
-        <details className="mq-landed">
-          <summary>Landed recently ({landed.length})</summary>
-          <ul className="mq-rows">
-            {landed.map((entry) => (
-              <MergeQueueRow
-                key={entry.id}
-                entry={entry}
-                now={now}
-                busy={undefined}
-                onAct={actions.run}
-                onOpenTicket={onOpenTicket}
-              />
-            ))}
-          </ul>
-        </details>
-      ) : null}
+      <MergeQueueScene
+        line={line}
+        fallen={fallen}
+        landed={landedSince([queue], new Date(now.getTime() - DAY_MS)).length}
+        now={now}
+        busy={actions.busy}
+        onAct={actions.run}
+        onOpenTicket={onOpenTicket}
+        liveChecks={false}
+      />
+      <LandedList entries={landed} now={now} onOpenTicket={onOpenTicket} />
     </div>
   );
 }

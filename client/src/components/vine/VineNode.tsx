@@ -2,8 +2,11 @@ import { stemGrown, stemPath, vineSide, type VineMark } from "../../lib/vine";
 
 import "./Vine.css";
 
-/** The shape at a node, drawn in a 14 × 14 box pointing right; `left` mirrors it. */
-function MarkShape({ mark }: { mark: VineMark }) {
+/**
+ * The shape at a node, drawn in a 14 × 14 box pointing right; `left` mirrors it.
+ * Shared with the garden plants (`components/garden`), so a leaf is one drawing.
+ */
+export function MarkShape({ mark }: { mark: VineMark }) {
   switch (mark) {
     case "leaf":
       return (

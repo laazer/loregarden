@@ -25,68 +25,37 @@
  * queue shows what it is waiting for rather than just its position.
  */
 
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { dockerApi } from "../api/dockerApi";
 import type {
   CapacityPoolSummary,
-  CapacityShortfall,
   DockerCapacityStatus,
   DockerLeaseRow,
 } from "../api/dockerTypes";
+import { useLeaseRelease } from "../hooks/useLeaseRelease";
 import { ticketPath } from "../lib/appNavigation";
-import { useAgentAction } from "../lib/agentActions/useAgentAction";
-import { describeError, pushToast } from "../state/toastStore";
+import {
+  describeChildCost,
+  describeCost,
+  describeLikely,
+  describePool,
+  describeShortfall,
+  describeWait,
+  formatCpus,
+  formatDuration,
+  formatLeases,
+  formatMemory,
+  holderStatus,
+  holderTiming,
+  liveChildren,
+  topLevelHolders,
+} from "../lib/capacityLease";
 import { DockerLeaseReleaseDialog } from "./DockerLeaseReleaseDialog";
 import { Button } from "./ui/Button";
 import { CapacityMeter } from "./ui/CapacityMeter";
+import { WhyDialog } from "./ui/WhyDialog";
 import "./DockerQueueBoard.css";
-
-function formatCpus(value: number): string {
-  const rounded = Math.round(value * 10) / 10;
-  return `${rounded} ${rounded === 1 ? "cpu" : "cpus"}`;
-}
-
-function formatMemory(mb: number): string {
-  if (mb >= 1024) return `${Math.round((mb / 1024) * 10) / 10} GB`;
-  return `${Math.round(mb)} MB`;
-}
-
-function formatLeases(value: number): string {
-  return `${Math.round(value)} ${Math.round(value) === 1 ? "lease" : "leases"}`;
-}
-
-function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.round((minutes / 60) * 10) / 10}h`;
-}
-
-/**
- * A projected wait, carrying how much it is worth.
- *
- * `≈` is projected from what work like this has actually cost; `≤` is a TTL
- * nobody has beaten yet. Rendering them identically would present a ceiling as
- * a prediction.
- */
-function describeWait(row: DockerLeaseRow): string {
-  if (row.estimated_wait_seconds === null) return "wait unknown";
-  const amount = formatDuration(row.estimated_wait_seconds);
-  return row.estimate_basis === "ttl_bound" ? `starts in ≤ ${amount}` : `starts in ≈ ${amount}`;
-}
-
-/**
- * The range the wait is likely to fall in, or null when there is none to state
- * or it is too narrow to read as one.
- */
-function describeLikely(row: DockerLeaseRow): string | null {
-  const { estimated_wait_low_seconds: low, estimated_wait_high_seconds: high } = row;
-  if (low === null || high === null) return null;
-  const [from, to] = [formatDuration(low), formatDuration(high)];
-  return from === to ? null : `likely ${from}–${to}`;
-}
 
 /** When a waiter is expected to start: the figure, and how far off it may be. */
 function WaitForecast({ row }: { row: DockerLeaseRow }) {
@@ -97,81 +66,6 @@ function WaitForecast({ row }: { row: DockerLeaseRow }) {
       {likely ? <span>{likely}</span> : null}
     </div>
   );
-}
-
-const POOL_PLACE: Record<CapacityShortfall["pool"], string> = {
-  host: "on the machine",
-  docker: "in Docker",
-};
-
-/**
- * "needs 4 cpus, 3 cpus free on the machine" — the reason the head is not running.
- * When outside load is what took the cpus, it says so, or "0 free" beside a
- * meter showing most of the pool unbooked reads as a bug.
- */
-function describeShortfall(gaps: CapacityShortfall[]): string {
-  return gaps
-    .map((gap) => {
-      const where = POOL_PLACE[gap.pool];
-      if (gap.resource === "slots") return `needs a slot, none free ${where}`;
-      const format = gap.resource === "cpus" ? formatCpus : formatMemory;
-      const free = `needs ${format(gap.needed)}, ${format(gap.free)} free ${where}`;
-      return gap.outside_load > 0
-        ? `${free} (${formatCpus(gap.outside_load)} busy outside the ledger)`
-        : free;
-    })
-    .join("; ");
-}
-
-/**
- * A run's standing claim on the machine, which is a different thing from a
- * working lease. One lease per orchestration run is held for the whole run —
- * 17 minutes on average — and for most of that nothing is drawing on it, so
- * drawing it identically to a lease that is running a test suite reports
- * reserved capacity as scarcity.
- */
-function isRunParent(row: DockerLeaseRow): boolean {
-  return row.holder_kind === "orchestration" && row.parent_lease_id === null;
-}
-
-/** Children still drawing on a lease. A released child draws nothing. */
-function liveChildren(row: DockerLeaseRow, holders: readonly DockerLeaseRow[]): DockerLeaseRow[] {
-  return holders.filter(
-    (other) => other.parent_lease_id === row.lease_id && other.status !== "released",
-  );
-}
-
-/**
- * Orphaned and unverified come first: those are facts about what the reaper
- * could NOT account for, and idling either away would hide the one state on
- * this board that needs a person.
- */
-function holderStatus(row: DockerLeaseRow, children: readonly DockerLeaseRow[]): string {
-  if (row.status === "orphaned") return "orphaned";
-  if (row.last_probe_outcome && row.last_probe_outcome !== "ok") return "unverified";
-  if (row.activity?.looks_hung) return "may be hung";
-  if (isRunParent(row) && children.length === 0) return "reserved, idle";
-  return "holding";
-}
-
-/** Which pool a lease draws on, in the reader's words rather than the enum's. */
-function describePool(row: DockerLeaseRow): string {
-  if (row.parent_lease_id) return "nested";
-  return row.pool === "docker" ? "docker" : "machine";
-}
-
-/**
- * What a child booked ahead of the FIFO line: its claim less the part its
- * parent's unlent grant covered. A 1-cpu gate child under a 0.5-cpu run parent
- * books 0.5 ahead of the queue, which is the intended mode on this machine and
- * is stated rather than hidden — a reader adding the cards up should be able to
- * see which half was already paid for.
- */
-function describeChildCost(row: DockerLeaseRow): string {
-  const excess = Math.max(0, Math.round((row.cpus - row.covered_cpus) * 10) / 10);
-  const cost = formatCpus(row.cpus);
-  if (excess === 0) return `${cost}, covered by the parent`;
-  return `${cost}, ${formatCpus(excess)} booked ahead of the line`;
 }
 
 /**
@@ -214,11 +108,6 @@ function PoolMeters({
       </div>
     </section>
   );
-}
-
-/** "heavy · 4 cpus · 8 GB" — the footprint once, with what it costs. */
-function describeCost(row: DockerLeaseRow): string {
-  return `${row.footprint} · ${formatCpus(row.cpus)} · ${formatMemory(row.memory_mb)}`;
 }
 
 /**
@@ -332,19 +221,6 @@ function HolderProgress({ row }: { row: DockerLeaseRow }) {
 }
 
 /**
- * How long it has held, and until when. A run parent nobody is drawing on has
- * been *idle* for that time rather than running for it, in the same vocabulary
- * the rest of the card uses.
- */
-function holderTiming(row: DockerLeaseRow, idle: boolean): string {
-  const expiry =
-    row.expires_in_seconds === null ? "no expiry" : `expires in ${formatDuration(row.expires_in_seconds)}`;
-  if (row.held_seconds === null) return expiry;
-  const verb = idle ? "idle" : "running";
-  return `${verb} ${formatDuration(row.held_seconds)} · ${expiry}`;
-}
-
-/**
  * One gate's claim, drawn inside the card of the run parent it draws on.
  *
  * It is a row rather than a card of its own because the grid implies peers: a
@@ -412,8 +288,15 @@ function HolderSlot({
         />
         <PriorityNote row={row} />
         {row.last_probe_error ? (
-          <div className="docker-slot-error" title={row.last_probe_error}>
-            {row.last_probe_error}
+          <div className="docker-slot-probe">
+            <span className="docker-slot-error">Could not check on it</span>
+            <WhyDialog
+              label={`Why ${row.holder.what || "this holder"} could not be checked`}
+              title="Could not check on it"
+              subtitle={row.holder.what}
+            >
+              <p className="why-recorded">{row.last_probe_error}</p>
+            </WhyDialog>
           </div>
         ) : null}
         <HolderProgress row={row} />
@@ -512,58 +395,6 @@ function PriorityNote({ row }: { row: DockerLeaseRow }) {
   );
 }
 
-/**
- * Ending a lease from the board: confirm, send once, refresh, and say what
- * happened. Also offered to agents as `capacity.release` while the board is on
- * screen, through the same call.
- */
-function useLeaseRelease(status: DockerCapacityStatus | null, onChanged: () => void) {
-  const [confirming, setConfirming] = useState<DockerLeaseRow | null>(null);
-  const [pendingId, setPendingId] = useState<string | null>(null);
-
-  const release = async (leaseId: string, reason: string) => {
-    setPendingId(leaseId);
-    try {
-      return await dockerApi.releaseLease(leaseId, reason);
-    } finally {
-      setPendingId(null);
-      onChanged();
-    }
-  };
-
-  useAgentAction("capacity.release", async ({ lease_id, reason }) => {
-    const listed = [...(status?.holders ?? []), ...(status?.waiting ?? [])];
-    if (!listed.some((row) => row.lease_id === lease_id)) {
-      throw new Error(`lease ${lease_id} is not on the Machine board`);
-    }
-    return release(lease_id, reason);
-  });
-
-  const confirm = async (reason: string) => {
-    if (!confirming || pendingId) return;
-    const row = confirming;
-    try {
-      const result = await release(row.lease_id, reason);
-      setConfirming(null);
-      if (!result.released) {
-        pushToast({
-          tone: "info",
-          title: "Already ended",
-          message: `${row.holder.what || "That lease"} had ended before this reached it.`,
-        });
-      }
-    } catch (error) {
-      pushToast({
-        tone: "error",
-        title: row.status === "waiting" ? "Could not drop from the line" : "Could not release",
-        message: describeError(error, "The capacity ledger did not answer; try again."),
-      });
-    }
-  };
-
-  return { confirming, setConfirming, pendingId, confirm };
-}
-
 /** What a slot above the board gets: the board's own confirm-and-release. */
 export interface LeaseEnding {
   onEnd: (row: DockerLeaseRow) => void;
@@ -634,14 +465,7 @@ export function DockerQueueBoard({
 
   const { host, holders, waiting } = status;
 
-  // A child draws on its parent's grant, so it is drawn inside the parent's
-  // card rather than beside it in the grid. A child whose parent is NOT on the
-  // board keeps a card of its own, labelled: the board cannot place it, which
-  // is a ledger fault, and a fault that renders as nothing is never reported.
-  const onBoard = new Set(holders.map((row) => row.lease_id));
-  const topLevel = holders.filter(
-    (row) => row.parent_lease_id === null || !onBoard.has(row.parent_lease_id),
-  );
+  const topLevel = topLevelHolders(holders);
 
   // Slots are the host pool's lease ceiling. Free slots come from the pool's
   // own booked count, not from the holder list: a nested lease or an agent
