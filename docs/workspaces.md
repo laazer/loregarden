@@ -46,3 +46,64 @@ in a throwaway worktree cut from the remote's default branch. The workspace's ch
 never touched, since workspaces usually sit on `main` with unrelated uncommitted work. The
 general form is `loregarden git change-pr (--repo <path>… | --all-workspaces) --branch B
 --title T -- <command> {worktree}`; a failure keeps the worktree and names it.
+
+## Landing without GitHub Actions
+
+GitHub bills a private repository for Actions minutes, and once they run out it starts no job
+and reports every check as failed. A repository that commits `.loregarden/merge-checks.yaml`
+does not depend on them: the merge queue runs the checks that file names on this machine, on the
+exact commit it is about to land, and merges on their result.
+
+    checks:
+      - name: Backend
+        command: ["bash", "scripts/test.sh"]
+      - name: Game
+        command: ["bash", "scripts/game-tests.sh"]
+        ignore_paths: ["docs/*", "*.md"]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | what the board and the failure say |
+| `command` | required | an argv list; exit 0 passes |
+| `cwd` | the root | where it runs, inside the repository |
+| `paths` | every change | run it only when a changed file matches |
+| `ignore_paths` | none | skip it when every changed file matches |
+| `footprint` | `stack` | `light`, `service`, `stack` or `heavy` on the capacity ledger; size workers from `$LOREGARDEN_CAPACITY_WORKERS` |
+| `timeout_minutes` | 30 | counted from when it starts, so time in line for capacity is free |
+
+`{base}` is the commit it was staged on, `{worktree}` the checkout and `{loregarden}` this
+repository's checkout, so another workspace can run the gates as a check:
+`["bash", "{loregarden}/.lefthook/scripts/workspace-gates.sh", "--repo", "{worktree}", "--scope", "branch", "--base", "{base}"]`.
+
+- **The checkout is ready.** Dependencies are installed from the lockfiles before the first
+  check, as for a ticket's tree, so no check needs an install step.
+- **Checks run in file order and stop at the first failure.** Put the quick ones first.
+- **GitHub's checks are not read** for a commit that declares its own. If the base branch
+  *requires* checks on GitHub, GitHub still refuses the merge, and the entry says so.
+- **The file is read from the staged commit,** so it must be committed. Where a repository ignores
+  `.loregarden/*`, add `!.loregarden/merge-checks.yaml`.
+- **Enqueueing a pull request runs its code on this machine,** as you, exactly as checking it out
+  and running its tests would.
+- **A run that judged nothing is not a failed check.** An install that fails or a capacity line that
+  stalls is retried, then stops the entry as timed out, with the reason.
+- Logs are in `data/merge-checks/<workspace>/<sha>/` for a week.
+
+### Several people on one repository
+
+Each person runs their own loregarden, with its own queue, database and clone. The queues do not
+know about each other; GitHub is what they share.
+
+- **Write commands that work from any machine.** The file is shared, so use `{loregarden}` and
+  `{worktree}`, never a path under someone's home directory.
+- **Two queues, two pull requests.** Each queue re-reads the base branch just before it merges, and
+  the one that lost the race restages and tests again. A merge that lands in the second or so
+  between that read and the merge call cannot be refused without GitHub's "require branches to be up
+  to date" rule, which a private repository on the free plan does not have. The queue compares
+  what landed with what it tested, and raises `landed_different_tree` when they differ.
+- **Two queues, one pull request.** The second tests the commit the first one staged. Whichever
+  finishes first lands it, and the other records it as merged.
+- **Someone whose loregarden predates this** cannot land the repository's pull requests: GitHub
+  reports no checks, and the queue refuses to land unverified. They update loregarden first.
+- **A pull request from a fork is never run or landed.** The queue runs only a commit it can put on
+  the pull request's own branch, so whoever can have code run here already has write access.
+- **GitHub's own merge button checks nothing.** Results stay on the machine that ran them.

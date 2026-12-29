@@ -40,6 +40,8 @@ How pushes are tested, how a PR lands, and what the dev server does after. CLAUD
   To wait for it, run `./scripts/loregarden-cli.sh merge-queue wait <entry-id>` in the
   background: exit 0 merged, 1 stopped (reason printed), 75 no verdict (its deadline passed, or
   the server that runs the queue stopped answering). Do not write a polling loop.
+  A repository that commits `.loregarden/merge-checks.yaml` is judged by those checks, run on
+  this machine, instead of GitHub's: see *Landing without GitHub Actions* in `docs/workspaces.md`.
   What lands, the dev server then runs: on each CI poll tick it fast-forwards its own checkout
   onto main and reloads when `server/` changed, once no agent work is in flight
   (`services/follow_main.py`). A checkout on another branch, with local commits on main, or
