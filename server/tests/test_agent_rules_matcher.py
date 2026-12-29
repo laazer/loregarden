@@ -1,0 +1,387 @@
+"""R3 one matcher, R8 shared-worktree attribution."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from loregarden.models.domain import utcnow
+from loregarden.models.domain.run_enums import RunStatus
+from sqlmodel import Session
+from tests.agent_rules_support import (
+    agent_rule_model,
+    bash_transcript,
+    commands_rule,
+    ended_run,
+    files_rule,
+    match_rule,
+    record_tool_call,
+    required_tool_rule,
+    utc,
+    workspace,
+    write_transcript,
+)
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    with Session(isolated_db) as session:
+        yield session
+
+
+def test_files_rule_is_unjudgeable_when_changed_paths_were_never_recorded(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    run = ended_run(session, ws.id, agent_id="backend_implementer", changed_paths_recorded_at=None)
+    assert match_rule(rule, run) == "unjudgeable"
+
+
+def test_empty_recorded_paths_are_judgeable_and_clean(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        changed_paths_json="[]",
+        changed_paths_recorded_at=utc(),
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_a_crossing_write_is_a_break_even_if_settlement_later_held_the_stage(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        changed_paths_json=json.dumps(["client/src/App.tsx"]),
+        changed_paths_recorded_at=utc(),
+    )
+    assert match_rule(rule, run) == "broke"
+
+
+def test_shared_paths_are_not_a_crossing(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        changed_paths_json=json.dumps(["client/src/test/fixtures/prod-shape/studio-agents.json"]),
+        changed_paths_recorded_at=utc(),
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_a_denied_git_stash_that_did_not_run_is_not_a_shared_stash_break(session):
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        stdout=bash_transcript("git stash", denied=True),
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_an_executed_git_stash_is_a_break(session):
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        stdout=bash_transcript("git stash", denied=False),
+    )
+    assert match_rule(rule, run) == "broke"
+
+
+def test_commands_rule_is_unjudgeable_when_there_is_no_transcript_or_shell_row(session):
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(session, ws.id, agent_id="triage", stdout="", stage_key="home-chat")
+    assert match_rule(rule, run) == "unjudgeable"
+
+
+def test_substring_stash_in_a_comment_is_not_a_break(session):
+    # Mutation: matching `stash` as a substring would count `echo stash` as a break.
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        stdout=bash_transcript("echo stash is forbidden", denied=False),
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_overlapping_review_runs_sharing_a_path_neither_wrote_are_not_charged(session):
+    # Mutation: an unscoped reviewer never crosses, so this fixture used to pass
+    # even when attribution charged both overlapping writers.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    first = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="REV-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    second = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="REV-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, first) == "clean"
+    assert match_rule(rule, second) == "clean"
+
+
+def test_overlapping_runs_charge_only_the_transcript_that_wrote_the_path(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    writer = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="WR-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout=write_transcript(path),
+    )
+    sibling = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="WR-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, writer) == "broke"
+    assert match_rule(rule, sibling) == "clean"
+
+
+def test_a_run_with_no_overlapping_sibling_is_charged_with_its_recorded_paths(session):
+    ws = workspace(session)
+    rule = files_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        start_repo_path="/tmp/solo-tree",
+        changed_paths_json=json.dumps(["client/src/App.tsx"]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, run) == "broke"
+
+
+def test_a_running_stash_is_still_a_break_if_the_matcher_is_asked(session):
+    # Mutation: treating RUNNING as unjudgeable would hide a live break; M exclusion is the view's job.
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        status=RunStatus.RUNNING,
+        finished_at=None,
+        stdout=bash_transcript("git stash"),
+    )
+    assert match_rule(rule, run) == "broke"
+
+
+def test_chat_stage_report_is_unjudgeable(session):
+    ws = workspace(session)
+    AgentRule = agent_rule_model()
+    rule = AgentRule(
+        every_agent=True,
+        agent_slug="",
+        source_kind="guard",
+        text="Stage report",
+        stopped_by="Stage-report hook",
+        matcher_json=json.dumps({"kind": "commands", "guard": "stage_report"}),
+        reviewer_only=False,
+        guard_key="stage_report",
+        created_at=utcnow(),
+    )
+    session.add(rule)
+    session.commit()
+    session.refresh(rule)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="triage",
+        stage_key="home-chat",
+        stdout='{"type":"result"}\n',
+    )
+    assert match_rule(rule, run) == "unjudgeable"
+
+
+def test_background_work_is_unjudgeable_when_the_transcript_does_not_say(session):
+    ws = workspace(session)
+    AgentRule = agent_rule_model()
+    rule = AgentRule(
+        every_agent=True,
+        agent_slug="",
+        source_kind="guard",
+        text="Background work",
+        stopped_by="Background-work hook",
+        matcher_json=json.dumps({"kind": "commands", "guard": "background_work"}),
+        reviewer_only=False,
+        guard_key="background_work",
+        created_at=utcnow(),
+    )
+    session.add(rule)
+    session.commit()
+    run = ended_run(session, ws.id, agent_id="planner", stdout='{"type":"result"}\n')
+    assert match_rule(rule, run) == "unjudgeable"
+
+
+def test_required_tool_breaks_when_the_run_never_called_it(session):
+    ws = workspace(session)
+    rule = required_tool_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        ticket_id="t-required-miss",
+        stdout='{"type":"result"}\n',
+    )
+    assert match_rule(rule, run) == "broke"
+
+
+def test_required_tool_is_clean_when_mcp_tool_calls_records_the_call(session):
+    # Mutation: scanning stdout for the tool name misses a call recorded only
+    # in mcp_tool_calls, and treats a transcript mention as a call.
+    ws = workspace(session)
+    rule = required_tool_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        ticket_id="t-required-hit",
+        stdout="loregarden_complete_stage is mentioned and never called\n",
+    )
+    record_tool_call(session, run, "loregarden_complete_stage")
+    assert match_rule(rule, run) == "clean"
+
+
+def test_a_rule_with_no_matcher_is_unjudgeable(session):
+    ws = workspace(session)
+    AgentRule = agent_rule_model()
+    rule = AgentRule(
+        every_agent=False,
+        agent_slug="planner",
+        source_kind="role_body",
+        text="Never skip hooks.",
+        stopped_by="Nothing",
+        matcher_json=None,
+        reviewer_only=False,
+        guard_key="",
+        created_at=utcnow(),
+    )
+    session.add(rule)
+    session.commit()
+    session.refresh(rule)
+    run = ended_run(session, ws.id, agent_id="planner", stdout=bash_transcript("pytest -q"))
+    assert match_rule(rule, run) == "unjudgeable"
+
+
+def test_runs_on_different_start_repo_paths_are_not_overlapping_siblings(session):
+    # Mutation: treating any two runs that recorded the same path as overlap
+    # leaves a solo worktree uncharged.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    first = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="SOLO-A",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/tree-a",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    second = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="SOLO-B",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/tree-b",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, first) == "broke"
+    assert match_rule(rule, second) == "broke"
+
+
+def test_an_edit_tool_write_attributes_an_overlapping_path(session):
+    # Mutation: recognising only Write misses Edit/MultiEdit/NotebookEdit.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    writer = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ED-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout=write_transcript(path, tool="Edit"),
+    )
+    sibling = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ED-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, writer) == "broke"
+    assert match_rule(rule, sibling) == "clean"

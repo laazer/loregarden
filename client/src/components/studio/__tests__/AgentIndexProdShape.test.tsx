@@ -36,6 +36,7 @@ function renderIndex() {
       <AgentIndex
         agents={ok(AGENTS)}
         stats={ok(STATS)}
+        ruleBreaks={ok(Object.fromEntries(AGENTS.map((agent) => [agent.slug, 0])))}
         onNewAgent={jest.fn()}
         newAgentOpen={false}
       />

@@ -13,7 +13,7 @@
  * Column order, pinned by position rather than by header copy. Seven headers;
  * the first is the agent name, which each body row carries as its rowheader, so
  * `cells()` (the row's `<td>`s) is indexed from the second:
- *   th Agent · 0 Runs · 1 Not clean · 2 rate + interval · 3 dominant rung ·
+ *   th Agent · 0 Runs · 1 Rule breaks · 2 rate + interval · 3 dominant rung ·
  *   4 fails most at · 5 last run
  */
 
@@ -102,10 +102,19 @@ function failed() {
   return { data: undefined, isPending: false, isError: true, error: new Error("boom"), refetch: jest.fn() };
 }
 
+const RULE_BREAKS: Record<string, number> = {
+  repair: 4,
+  ticket_scoper: 1,
+  python_reviewer: 0,
+  "my-agent": 0,
+  blog_post: 0,
+};
+
 function renderIndex(overrides: Partial<ComponentProps<typeof AgentIndex>> = {}) {
   const props: ComponentProps<typeof AgentIndex> = {
     agents: ok(AGENTS),
     stats: ok(STATS),
+    ruleBreaks: ok(RULE_BREAKS),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,
@@ -147,11 +156,26 @@ describe("the table", () => {
     expect(headers.flatMap((h) => [...h.querySelectorAll("button")])).toHaveLength(6);
   });
 
-  it("counts the not-clean runs in their own column", () => {
+  it("replaces Not clean with a Rule breaks column linking to the Rules tab", () => {
     renderIndex();
 
-    expect(cells("repair")[1]).toHaveTextContent("133");
-    expect(cells("python_reviewer")[1]).toHaveTextContent("0");
+    expect(screen.getByRole("columnheader", { name: "Rule breaks" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Not clean" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Not-clean rate" })).toBeInTheDocument();
+    const repair = within(cells("repair")[1]).getByRole("link");
+    expect(repair).toHaveTextContent("4");
+    expect(repair).toHaveAttribute("href", "/studio/agents/repair?tab=rules");
+    const never = within(cells("blog_post")[1]).getByRole("link");
+    expect(never).toHaveTextContent("0");
+    expect(never).toHaveAttribute("href", "/studio/agents/blog_post?tab=rules");
+  });
+
+  it("sorts Rule breaks descending on the first click", async () => {
+    renderIndex();
+    const header = screen.getByRole("columnheader", { name: "Rule breaks" });
+    await userEvent.click(within(header).getByRole("button"));
+    expect(header).toHaveAttribute("aria-sort", "descending");
+    expect(slugs()[0]).toBe("repair");
   });
 
   it("names the dominant non-clean rung and how often it happened", () => {
@@ -313,6 +337,16 @@ describe("the five states", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Could not load the agents");
   });
 
+  it("warns when Rule-break counts fail and prints an em dash in that column", async () => {
+    const ruleBreaks = failed();
+    renderIndex({ ruleBreaks });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Rule-break counts did not load");
+    expect(cells("repair")[1]).toHaveTextContent("—");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(ruleBreaks.refetch).toHaveBeenCalled();
+  });
+
   it("still lists every agent when only the outcomes fail, so the editor stays one click away", async () => {
     const stats = failed();
     renderIndex({ stats });
@@ -360,6 +394,16 @@ describe("the keyboard and the one action control", () => {
       "aria-expanded",
       "true",
     );
+  });
+
+  it("follows a Rule breaks link to the Rules tab from the keyboard", async () => {
+    const user = userEvent.setup();
+    renderIndex();
+    const link = within(cells("blog_post")[1]).getByRole("link");
+    link.focus();
+    expect(link).toHaveFocus();
+    expect(link).toHaveAttribute("href", "/studio/agents/blog_post?tab=rules");
+    await user.keyboard("{Enter}");
   });
 
   it("puts every sort control on a real button inside its header cell", () => {

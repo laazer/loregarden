@@ -118,6 +118,7 @@ describe("appNavigation", () => {
     expect(studioSectionFromPath("/studio/workflows")).toBe("workflows");
     expect(studioSectionFromPath("/studio")).toBe("agents");
     expect(studioAgentPath("planner")).toBe("/studio/agents/planner");
+    expect(studioAgentPath("planner", "rules")).toBe("/studio/agents/planner?tab=rules");
     expect(studioAgentNewPath()).toBe("/studio/agents/new");
     expect(studioWorkflowPath("loregarden-tdd")).toBe("/studio/workflows/loregarden-tdd");
     expect(studioResourceFromPath("/studio/agents/planner")).toBe("planner");

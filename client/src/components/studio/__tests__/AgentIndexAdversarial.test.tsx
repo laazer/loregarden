@@ -119,6 +119,7 @@ function renderIndex(overrides: Partial<ComponentProps<typeof AgentIndex>> = {})
   const props: ComponentProps<typeof AgentIndex> = {
     agents: ok(AGENTS),
     stats: ok(STATS),
+    ruleBreaks: ok({}),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,

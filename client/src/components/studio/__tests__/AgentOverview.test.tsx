@@ -132,4 +132,10 @@ describe("AgentOverview", () => {
     await userEvent.click(screen.getByRole("button", { name: "Edit runtime & tools" }));
     expect(onEdit).toHaveBeenCalledWith("runtime");
   });
+
+  it("has no Checks row after gate and hand-off checks moved to the Rules tab", () => {
+    renderOverview(query({ data: RECORD }));
+    expect(screen.queryByText("Checks")).toBeNull();
+    expect(screen.queryByText(/gate ·/)).toBeNull();
+  });
 });
