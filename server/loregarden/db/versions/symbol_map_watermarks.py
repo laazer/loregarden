@@ -50,3 +50,10 @@ def m_symbol_map_watermarks(conn: Connection) -> None:
             )
         },
     )
+
+
+# A backfill added here later would be an `UPDATE … SET semantic_content_id`,
+# which `test_symbol_map_watermarks.py::`
+# `test_no_code_path_in_the_package_writes_the_semantic_watermark` reads as a
+# producer and refuses. That is deliberate: this file gets no exemption, so
+# the paragraph above is enforced rather than merely argued.

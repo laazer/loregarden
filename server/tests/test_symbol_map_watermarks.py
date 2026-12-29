@@ -65,6 +65,23 @@ SERVER_PACKAGE = OWN_CHECKOUT_ROOT / "server" / "loregarden"
 #: The column this ticket adds, and the one it must not be confused with.
 SEMANTIC_COLUMN = "semantic_content_id"
 
+#: The two places this package moves an EXISTING watermark from one row to
+#: another, by the name of the function or constant that does it. Exempt from
+#: the producer census because a carry mints nothing — and named at this
+#: granularity rather than per module so that a second write added to either
+#: file, under any other name, is still a producer and still fails.
+#:
+#: - `refresh._SEED_FILES_SQL` copies an ancestor partition's rows verbatim,
+#:   which R7.1 requires: a seeded row keeps the watermark the expensive pass
+#:   paid for, beside the `content_id` it was paired with.
+#: - `contents.carry_semantic_watermarks` puts the watermark back after
+#:   `apply_extractions` re-mints a changed path's row, which it does by
+#:   delete-and-insert rather than by update.
+CARRY_SITES: dict[str, frozenset[str]] = {
+    "services/symbol_map/refresh.py": frozenset({"_SEED_FILES_SQL"}),
+    "services/symbol_map/contents.py": frozenset({"carry_semantic_watermarks"}),
+}
+
 #: 64 hex, lowercase — the shape `content_key` returns. Two values of that
 #: shape that are not each other are what the launder case needs.
 A_CONTENT_ID = "a" * 64
@@ -410,22 +427,107 @@ def package_sources_fixture() -> dict[str, str]:
     }
 
 
-def _assignment_targets(source: str) -> set[str]:
-    """Every attribute or keyword this module ASSIGNS, by name.
+#: Where a column name sits in a write expressed as SQL. Neither half is
+#: exotic here: `symbol_map_checkout_files` is already written through
+#: `exec_driver_sql` in this package, so a producer in that idiom is the
+#: LIKELY next one rather than an evasion of the census.
+_UPDATE_SET = re.compile(
+    r"\bUPDATE\b.*?\bSET\b(?P<assignments>.*?)(?:\bWHERE\b|\bRETURNING\b|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_INSERT_COLUMNS = re.compile(
+    r"\bINSERT\s+INTO\b\s+\w+\s*\((?P<columns>[^)]*)\)", re.IGNORECASE | re.DOTALL
+)
+_ASSIGNED_COLUMN = re.compile(r"(\w+)\s*=")
+_BARE_COLUMN = re.compile(r"\w+")
 
-    `row.semantic_content_id = x` and `SymbolMapFile(semantic_content_id=x)`
-    and `.values(semantic_content_id=x)` are the three ways a producer could be
-    written. A bare read (`row.semantic_content_id`) is none of them.
+
+def _columns_written_by_sql(statement: str) -> set[str]:
+    """Every column a SQL statement in *statement* assigns a value to.
+
+    `UPDATE t SET col = ?` and `INSERT INTO t (col, ...)` only. A SELECT that
+    merely NAMES the column reads it — and so does the SELECT half of an
+    `INSERT … SELECT`, which is why the columns are taken from the INSERT's
+    own parentheses rather than from the whole statement.
     """
-    tree = ast.parse(source)
     written: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            written |= {t.attr for t in targets if isinstance(t, ast.Attribute)}
-        if isinstance(node, ast.Call):
-            written |= {kw.arg for kw in node.keywords if kw.arg}
+    for match in _UPDATE_SET.finditer(statement):
+        written |= set(_ASSIGNED_COLUMN.findall(match.group("assignments")))
+    for match in _INSERT_COLUMNS.finditer(statement):
+        written |= set(_BARE_COLUMN.findall(match.group("columns")))
     return written
+
+
+def _columns_written_at(node: ast.AST) -> set[str]:
+    """The columns this ONE node writes, by the shape it is written in.
+
+    Four shapes, because a producer only has to pick one:
+    `row.semantic_content_id = x`, `SymbolMapFile(semantic_content_id=x)`,
+    `.values(semantic_content_id=x)`, and SQL in a string literal — the shape
+    this package already writes this table in, and so the one a census
+    ignoring it would be blind to in precisely the likely case.
+
+    A bare read (`row.semantic_content_id`, or a SELECT naming it) is none of
+    them.
+    """
+    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return {t.attr for t in targets if isinstance(t, ast.Attribute)}
+    if isinstance(node, ast.Call):
+        return {keyword.arg for keyword in node.keywords if keyword.arg}
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _columns_written_by_sql(node.value)
+    return set()
+
+
+def _top_level_name(node: ast.stmt) -> str | None:
+    """The name this module-level statement BINDS, or None if it binds nothing.
+
+    A function by its own name, a constant by its first target. `None` is what
+    makes an unattributable write report as `<module>`, which no exemption
+    names — so the fail-open direction is to fail.
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.name
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        named = [t.id for t in targets if isinstance(t, ast.Name)]
+        return named[0] if named else None
+    return None
+
+
+def _writing_sites(source: str) -> dict[str, set[str]]:
+    """Every column this module WRITES, mapped to the names that write it.
+
+    The VALUE is the top-level name enclosing the write — a function, or the
+    module-level constant holding the statement — so an exemption can name ONE
+    carry rather than excusing a whole module.
+    """
+    sites: dict[str, set[str]] = {}
+
+    def walk_body(body: list[ast.stmt], prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                walk_body(node.body, f"{prefix}{node.name}.")
+                continue
+            bound = _top_level_name(node)
+            site = f"{prefix}{bound}" if bound else "<module>"
+            for child in ast.walk(node):
+                for column in _columns_written_at(child):
+                    sites.setdefault(column, set()).add(site)
+
+    walk_body(ast.parse(source).body, "")
+    return sites
+
+
+def _assignment_targets(source: str) -> set[str]:
+    """Every column this module writes, by name, however it writes it.
+
+    Derived from `_writing_sites` so the two cannot drift: a shape one saw and
+    the other did not would mean the census and the carry test below disagreed
+    about what a write is.
+    """
+    return set(_writing_sites(source))
 
 
 def test_no_code_path_in_the_package_writes_the_semantic_watermark(package_sources):
@@ -438,52 +540,73 @@ def test_no_code_path_in_the_package_writes_the_semantic_watermark(package_sourc
 
     So a later producer cannot be added unnoticed: whoever adds it fails this
     test and has to come to R1's rules and decide against them explicitly.
+    Four shapes are watched, SQL included, because
+    `symbol_map_checkout_files` is already written through `exec_driver_sql`
+    here — a census blind to that idiom would prove only that no producer was
+    written in three particular styles.
 
-    Two exemptions, each named rather than discovered:
-    - the model declares the column (`symbol_map_tables.py`), which is the
-      schema, not a value;
-    - the migration adds it (`db/versions/`), likewise.
+    The model and the migration need no exemption, and deliberately do not
+    get a vacuous one: DECLARING a column
+    (`semantic_content_id: str | None = Field(...)`, `ADD COLUMN`) is not
+    writing a value into it, and `_writing_sites` tells those apart
+    structurally. So a later migration that BACKFILLS the column — an
+    `UPDATE … SET`, the tidy edit `db/versions/symbol_map_watermarks.py`'s
+    docstring argues against — fails here, which is the point. The only
+    exemptions are the two carries, by name, in `CARRY_SITES`.
     """
     assert SEMANTIC_COLUMN in {column.name for column in inspect(SymbolMapFile).columns}, (
         "this census is vacuous until the column exists: assert it first, so the test "
         "cannot pass by the column simply being absent"
     )
-    allowed = {"models/domain/symbol_map_tables.py"}
     producers = {
-        path
+        path: sorted(sites)
         for path, source in package_sources.items()
         if SEMANTIC_COLUMN in source
-        and not path.startswith("db/versions/")
-        and SEMANTIC_COLUMN in _assignment_targets(source)
-    } - allowed
+        for sites in [
+            _writing_sites(source).get(SEMANTIC_COLUMN, set()) - CARRY_SITES.get(path, frozenset())
+        ]
+        if sites
+    }
 
-    assert producers == set(), (
+    assert producers == {}, (
         f"nothing in server/loregarden may MINT a {SEMANTIC_COLUMN}: the producer is "
-        f"lg-code-knowledge-285 and it owes R1's reader rule; found {sorted(producers)}"
+        f"lg-code-knowledge-285 and it owes R1's reader rule. A write that CARRIES an "
+        f"existing watermark is exempted by name in CARRY_SITES, with its reason, and "
+        f"adding a name there is the deliberate act this test exists to require; "
+        f"found {producers}"
     )
 
 
 def test_the_seeds_verbatim_copy_is_a_carry_and_not_a_write(package_sources):
     """R9.2 — the trap, stated rather than passed by accident.
 
-    `_SEED_FILES_SQL` MUST name the column (R7.1), so a census written as
-    `grep semantic_content_id` would be red on the very change that satisfies
-    R7 and would be "fixed" by deleting the seed's copy. This test asserts the
-    distinction is real in both directions: the seed names the column, AND the
-    census above still reports no producer.
+    Both carries MUST write the column. `_SEED_FILES_SQL` names it in both
+    halves (R7.1), and `contents.carry_semantic_watermarks` puts it back on
+    the row that replaced the one it came from, because `apply_extractions`
+    deletes and re-inserts a changed path rather than updating it — without
+    that, every cheap AST re-read would silently discard an expensive pass's
+    record of what it last looked at. So a census that simply refused every
+    write would be red on the very change that satisfies R7, and would be
+    "fixed" by deleting work the ticket requires.
 
-    Carrying a value from one row to another mints nothing — the value came
-    from a producer that does not exist yet, which is why the seed can carry
-    NULL and does.
+    The distinction is therefore drawn by NAME, not by shape — these two, and
+    nothing else, may move the value. Each is asserted here to be exactly one
+    named site, so a second write added inside the same module under another
+    name is a producer and fails the census above.
+
+    Carrying mints nothing: the value came from a producer that does not exist
+    yet, which is why both carries can move NULL and do.
     """
-    refresh_source = package_sources["services/symbol_map/refresh.py"]
+    for path, expected in CARRY_SITES.items():
+        source = package_sources[path]
+        sites = _writing_sites(source).get(SEMANTIC_COLUMN, set())
 
-    assert SEMANTIC_COLUMN in refresh_source, (
-        f"the seed must name {SEMANTIC_COLUMN} in both halves of _SEED_FILES_SQL (R7.1)"
-    )
-    assert SEMANTIC_COLUMN not in _assignment_targets(refresh_source), (
-        "and must carry it rather than assign it a value of its own"
-    )
+        assert sites == set(expected), (
+            f"{path}: the only thing that may write {SEMANTIC_COLUMN} here is "
+            f"{sorted(expected)}, carrying a value it did not mint; found {sorted(sites)}"
+        )
+
+    refresh_source = package_sources["services/symbol_map/refresh.py"]
     assert refresh_source.count(SEMANTIC_COLUMN) >= 2, (
         "_SEED_FILES_SQL names its columns twice: the INSERT list and the SELECT list"
     )
@@ -653,3 +776,34 @@ def test_the_content_store_is_untouched_by_the_new_column(
     assert SEMANTIC_COLUMN not in declared
     assert declared == {"id", "language", "extractor_tier", "parse_status", "parse_error"}
     assert {SourceLanguage, ExtractorTier, ParseStatus}, "imported for the shape above"
+
+
+def test_the_census_sees_a_producer_written_as_raw_sql():
+    """R9.1's stated purpose — "a later producer cannot be added unnoticed".
+
+    `_assignment_targets` is the census's whole detection mechanism, and it
+    parses for three ORM shapes only. This package already writes
+    `symbol_map_checkout_files` through `exec_driver_sql` — `_SEED_FILES_SQL`
+    and `contents.carry_semantic_watermarks` both do — so raw SQL is not a
+    hypothetical fourth shape a producer would have to go out of its way to
+    use; it is the shape the surrounding code is already written in, and
+    lg-code-knowledge-285 is the likeliest author of the next one.
+
+    Observed failing at 5f88ab129b: dropping a module into
+    `services/symbol_map/` whose only content is the UPDATE below leaves
+    `tests/test_symbol_map_watermarks.py` fully green.
+    """
+    producer = (
+        "def record(session, partition_id, path, key):\n"
+        "    session.connection().exec_driver_sql(\n"
+        '        "UPDATE symbol_map_checkout_files SET semantic_content_id = ? "\n'
+        '        "WHERE partition_id = ? AND path = ?",\n'
+        "        (key, partition_id, path),\n"
+        "    )\n"
+    )
+
+    assert SEMANTIC_COLUMN in _assignment_targets(producer), (
+        "the census must see a producer that writes the watermark in SQL, not only one "
+        "that assigns the attribute or passes it as a keyword: otherwise R9's proof is "
+        "that no producer was written in three particular styles"
+    )
