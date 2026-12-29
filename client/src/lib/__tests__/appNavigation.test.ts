@@ -118,7 +118,14 @@ describe("appNavigation", () => {
     expect(studioSectionFromPath("/studio/workflows")).toBe("workflows");
     expect(studioSectionFromPath("/studio")).toBe("agents");
     expect(studioAgentPath("planner")).toBe("/studio/agents/planner");
-    expect(studioAgentPath("planner", "rules")).toBe("/studio/agents/planner?tab=rules");
+    // Second argument is the Rules-tab contract; studioAgentPath takes one
+    // parameter until implement, and JS ignores the extra at runtime so this
+    // assertion stays red on the missing query.
+    const studioAgentPathWithTab = studioAgentPath as (
+      slug: string,
+      tab?: string,
+    ) => string;
+    expect(studioAgentPathWithTab("planner", "rules")).toBe("/studio/agents/planner?tab=rules");
     expect(studioAgentNewPath()).toBe("/studio/agents/new");
     expect(studioWorkflowPath("loregarden-tdd")).toBe("/studio/workflows/loregarden-tdd");
     expect(studioResourceFromPath("/studio/agents/planner")).toBe("planner");
