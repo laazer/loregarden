@@ -60,7 +60,9 @@ function MilestoneRow({
       >
         <span className="initiative-mono">{milestone.external_id}</span> {milestone.title}
       </Button>
-      <span className="initiative-ws-pill">{placeLabel(milestone, grouped)}</span>
+      <span className="initiative-ws-pill" title={placeLabel(milestone, grouped)}>
+        {placeLabel(milestone, grouped)}
+      </span>
       <StatusChip {...ticketStateChip(milestone.state)} />
       {milestone.member ? (
         grouped ? null : (

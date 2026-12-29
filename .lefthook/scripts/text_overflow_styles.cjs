@@ -8,9 +8,15 @@
  * sometimes, and a box that clips on hover still overflows the rest of the time.
  * Values are kept as sets, so a box counts as bounded if any rule bounds it —
  * the gate would rather miss a conditional overflow than accuse a sound box.
+ *
+ * Rules that reach a child by position or tag (`.row > :last-child`) are kept
+ * apart and laid over that union: they outrank a lone class, so what they set
+ * replaces it (text_overflow_positions.cjs).
  */
 
 const fs = require("fs");
+
+const { applies, childRule } = require("./text_overflow_positions.cjs");
 
 /** The selector's last compound, split at top-level combinators. */
 function lastCompound(selector) {
@@ -71,6 +77,16 @@ function cannotShrink(style) {
   });
 }
 
+/** Some rule lets it shrink, so a `flex: none` beside it is overridden or holds only in some layout. */
+function mayShrink(style) {
+  if (any(style, "flex-shrink", (v) => Number(v) > 0)) return true;
+  return any(style, "flex", (v) => {
+    const parts = v.split(/\s+/);
+    if (v === "auto" || v === "initial") return true;
+    return /^\d*\.?\d+$/.test(parts[0]) && !(parts.length >= 2 && Number(parts[1]) === 0);
+  });
+}
+
 function noWrap(style) {
   return (
     any(style, "white-space", (v) => /^(?:nowrap|pre)$/.test(v)) ||
@@ -124,7 +140,9 @@ function rowFlex(style) {
 /**
  * Why text in a box with this style can run out of its row, or null.
  * Rigid means it neither shrinks nor wraps; it is sound when it clips with an
- * ellipsis, scrolls, clamps, or (still wrapping) has a width cap. `flex: none`
+ * ellipsis, scrolls, clamps, or (still wrapping) has a width cap. None of those
+ * but the cap helps a box that cannot shrink: it is as wide as its text, so
+ * there is nothing for the ellipsis or the scrollbar to cut. `flex: none`
  * counts only when the parent is known to be a row flex container: an unknown
  * parent (a component boundary) is not evidence, and the gate does not guess.
  */
@@ -133,16 +151,42 @@ function rigidReason(style, parentStyle) {
   const shrinkless = cannotShrink(style) && parentStyle !== null && rowFlex(parentStyle);
   const nowrap = noWrap(style);
   if (!shrinkless && !nowrap) return null;
-  if ((clips(style) && (ellipsis(style) || lineClamp(style))) || scrolls(style)) return null;
-  if (!nowrap && widthCapped(style)) return null;
+  const bounded = (clips(style) && (ellipsis(style) || lineClamp(style))) || scrolls(style);
+  const capped = widthCapped(style);
+  if (capped && (bounded || !nowrap)) return null;
+  if (bounded && (!shrinkless || mayShrink(style))) return null;
+  if (bounded) return "cannot shrink (flex: none / flex-shrink: 0), so it is as wide as its text and its ellipsis or scroll never applies";
   if (shrinkless && nowrap) return "cannot shrink (flex: none / flex-shrink: 0) and does not wrap (nowrap)";
   if (shrinkless) return "cannot shrink (flex: none / flex-shrink: 0), so it sits at its full one-line width";
   return "does not wrap (nowrap) and nothing clips it";
 }
 
-/** Every simple-class rule's declarations, per class, across the stylesheets given. */
+/** Shorthands and the longhands they reset, for a rule that outranks another. */
+const RESETS = { flex: ["flex-shrink"], overflow: ["overflow-x", "overflow-inline"] };
+
+/** A rule's declarations laid over a style: replaced, or added when they apply only in some @media. */
+function layOver(style, rule) {
+  for (const [prop, values] of rule.style) {
+    if (!rule.conditional) for (const key of [prop, ...(RESETS[prop] ?? [])]) style.delete(key);
+    for (const value of values) addDecl(style, prop, value);
+  }
+}
+
+function declsOf(rule) {
+  const style = newStyle();
+  rule.each((node) => {
+    if (node.type === "decl") addDecl(style, node.prop, node.value);
+  });
+  return style;
+}
+
+/**
+ * Every simple-class rule's declarations, per class, across the stylesheets given,
+ * and (as `index.childRules`) the rules that reach a child by position or tag.
+ */
 function buildClassIndex(files, parseCss) {
   const index = new Map();
+  index.childRules = [];
   const errors = [];
   for (const file of files) {
     const parsed = parseCss(file, fs.readFileSync(file, "utf8"));
@@ -152,17 +196,19 @@ function buildClassIndex(files, parseCss) {
     }
     parsed.root.walkRules((rule) => {
       if (inKeyframes(rule)) return;
+      const style = declsOf(rule);
       for (const selector of rule.selectors) {
+        const child = childRule(selector);
+        if (child) index.childRules.push({ ...child, style, conditional: rule.parent.type === "atrule" });
         const cls = classOf(selector);
         if (!cls) continue;
         if (!index.has(cls)) index.set(cls, newStyle());
-        const style = index.get(cls);
-        rule.each((node) => {
-          if (node.type === "decl") addDecl(style, node.prop, node.value);
-        });
+        mergeInto(index.get(cls), style);
       }
     });
   }
+  // Stable: rules of equal weight keep source order, so the later one wins.
+  index.childRules.sort((a, b) => a.weight - b.weight);
   return { index, errors };
 }
 
@@ -176,19 +222,39 @@ function styleOfClasses(index, classes) {
   return style;
 }
 
+/**
+ * Why this element (`{ classes, tag, parentClasses, positions }`) can run out of
+ * its row at some position it can take, or null. Given `via` (a child rule), only
+ * the positions that rule reaches are asked about.
+ */
+function elementReason(index, el, via = null) {
+  const parent = el.parentClasses ? styleOfClasses(index, el.parentClasses) : null;
+  const base = styleOfClasses(index, el.classes);
+  if (!el.positions.length) return via ? null : rigidReason(base, parent);
+  for (const at of el.positions) {
+    if (via && !applies(via, el, at)) continue;
+    const style = newStyle();
+    mergeInto(style, base);
+    for (const rule of index.childRules) if (applies(rule, el, at)) layOver(style, rule);
+    const reason = rigidReason(style, parent);
+    if (!reason) continue;
+    const place = at.first && at.last ? "only" : at.last ? "last" : at.first ? "first" : "middle";
+    return rigidReason(base, parent) ? reason : `as the ${place} child of '.${el.parentClasses.join(".")}' ${reason}`;
+  }
+  return null;
+}
+
 module.exports = {
-  addDecl,
   buildClassIndex,
   classOf,
   clips,
+  declsOf,
+  elementReason,
   ellipsis,
   inKeyframes,
   isSelectRule,
   lineClamp,
-  newStyle,
   noWrap,
-  rigidReason,
   visuallyHidden,
   styleOfClasses,
-  cannotShrink,
 };
