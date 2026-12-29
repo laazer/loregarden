@@ -84,6 +84,7 @@ from loregarden.services.git.git_merge_noco import (
     signs_commits,
 )
 from loregarden.services.git.git_subprocess import git_in, git_words
+from loregarden.services.git.ignored_files import ignored_paths
 from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
@@ -116,6 +117,7 @@ INTEGRATION_MERGE_CLI_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_INTEGRATION_MERGE_TIMEOUT",
     tmp_prefix="loregarden-integration-merge-",
     reply_cap=8000,
+    hold_for_background=True,
 )
 
 #: Markers git writes into a conflicted file. `=======` alone is left out: it is
@@ -429,6 +431,7 @@ def _merge_in_worktree(
         # `--no-commit` either way: the commit is written below, never by a hook-run `git commit`.
         merged = git_in(tree, "merge", "--no-ff", "--no-commit", base_sha)
         turn = AgentTurn(reply="git merged cleanly in a checkout; no agent turn was needed.")
+        ignored: frozenset[str] = frozenset()
         clean_tree = _clean_merge_tree(tree) if merged.returncode == 0 and failing else ""
         if merged.returncode != 0 or failing:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
@@ -437,6 +440,7 @@ def _merge_in_worktree(
             # merge git settles alone pays no install: the agent runs tests
             # here, and cannot in a tree with no environment.
             prepare_tree(repo_root, tree, workspace)
+            ignored = ignored_paths(tree)
             turn = _attempt(
                 run,
                 branch,
@@ -458,7 +462,7 @@ def _merge_in_worktree(
             )
         verdict = _settle(repo_root, tree, branch=branch, base=base, tips=tips, files=files)
         if verdict.ok and clean_tree:
-            verdict = _changed_the_clean_merge(tree, clean_tree)
+            verdict = _changed_the_clean_merge(tree, clean_tree, ignored)
         if not verdict.ok:
             if turn.error:
                 # An agent that never got to try leaves the conflicts as git left
@@ -557,18 +561,37 @@ def _clean_merge_tree(tree: Path) -> str:
     return written.stdout.strip()
 
 
-def _changed_the_clean_merge(tree: Path, clean_tree: str) -> MergeResolution:
-    """Refuse a turn handed failing tests that committed git's merge unchanged."""
+def _changed_the_clean_merge(
+    tree: Path, clean_tree: str, ignored: frozenset[str]
+) -> MergeResolution:
+    """Refuse a turn handed failing tests that committed git's merge unchanged.
+
+    Names the gitignored paths it made since ``ignored`` was read. Two turns on
+    blob-rust-terrain-108 each built the library the check was missing, saw it
+    work, and left nothing to commit; "changed nothing" told the second one
+    nothing about why the first had failed.
+    """
     committed = git_in(tree, "rev-parse", "--verify", "HEAD^{tree}")
     if committed.returncode != 0:
         return _unable(f"cannot read the merge commit: {git_words(committed, 'git rev-parse')}")
     if committed.stdout.strip() == clean_tree:
         return _refused(
             "the turn changed nothing over git's clean merge, so the tests it was handed "
-            "still fail on it",
+            f"still fail on it{_built_only_here(sorted(ignored_paths(tree) - ignored))}",
             unchanged=True,
         )
     return MergeResolution(True)
+
+
+def _built_only_here(made: list[str]) -> str:
+    if not made:
+        return ""
+    more = f" and {len(made) - 10} more" if len(made) > 10 else ""
+    return (
+        f". It made gitignored files that no commit carries: {', '.join(made[:10])}{more}. The "
+        "check runs in a new checkout without them. If the failure needs one, make the script "
+        "that needs it build it, and stage that script"
+    )
 
 
 def _keeps_branch_work(tree: Path, *, branch: str, tips: tuple[str, str]) -> MergeResolution:
@@ -947,6 +970,12 @@ def _failing_brief(
         "3. `git add` each fix as soon as you make it, before running anything.\n"
         "4. Run the failing tests named above, once, and fix what is still red. Leave no "
         "unstaged change and no untracked file.\n\n"
+        "The failed check runs again in a new checkout that holds only committed files. A "
+        "gitignored file you build or install here (a compiled library, a cache) is missing "
+        "there, so building it fixes nothing. That cause is in the code: make the script that "
+        "needs the file build it, and stage that script.\n\n"
+        "Your turn ends with your reply. Run tests in the foreground and wait for them: a "
+        "result that arrives in the background after you reply is lost.\n\n"
         "Do not commit. Loregarden writes the commit from what you staged, runs the workspace "
         f"gates on what it adds over `{base}`, and moves `{branch}` only if they pass and you "
         "changed something: the tree as it stands is what fails. When the cause is not in the "

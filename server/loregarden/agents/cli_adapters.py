@@ -442,6 +442,7 @@ def build_triage_invocation(
     mcp_enabled: bool = True,
     surface: ChatSurface = ChatSurface.HOME,
     db_session=None,
+    hold_for_background: bool = False,
 ) -> CliInvocation:
     """One-shot, non-interactive CLI for the triage chat channel.
 
@@ -467,6 +468,9 @@ def build_triage_invocation(
     ticket studio uses it to hand the scoper a cloned reference repo. Only the
     claude adapter can express this, so callers that need it must check the
     effective adapter first rather than assume the grant took.
+
+    ``hold_for_background`` keeps the turn from ending while a command it
+    started still runs. Claude only: the other CLIs take no per-run stop hook.
     """
     override = env_command_override(
         agent_id=agent_id,
@@ -538,6 +542,7 @@ def build_triage_invocation(
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
             db_session=db_session,
             chat_run_id=run_id,
+            hold_for_background=hold_for_background,
         )
 
     if selected == CliAdapter.CURSOR:

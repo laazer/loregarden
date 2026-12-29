@@ -73,6 +73,9 @@ class CliAgentProfile:
     timeout_env: str
     tmp_prefix: str
     reply_cap: int
+    hold_for_background: bool = False
+    """Refuse to end the turn while a command it started still runs: for a turn
+    judged on the work it leaves, not on its reply."""
 
 
 REPLY_TRUNCATION_MARKER = "\n\n[Reply truncated at {cap:,} of {total:,} characters.]"
@@ -396,6 +399,7 @@ def run_cli_agent_turn(
             mcp_tools=list(agent.get("mcp_tools") or []),
             mcp_enabled=bool(agent.get("mcp_enabled", True)),
             surface=surface,
+            hold_for_background=profile.hold_for_background,
         )
 
         def _fire_usage(stdout: str) -> None:
