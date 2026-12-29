@@ -125,6 +125,24 @@ def maybe_warn_symbol_map_refresh(
     nothing on screen, since the stage's reads silently fall back to live grep
     from that point on.
     """
+    if refresh_report.parse_failures:
+        # lg-code-knowledge-1146, criterion 7's count reaching a surface. This
+        # is NOT the decline branch below: a pass that parsed most of its
+        # changed set and failed the rest is `ok=True`, and before the count
+        # existed it was indistinguishable from a clean one. A count no
+        # surface reads is what `BuildReport`'s own docstring warns against, so
+        # it is spoken once, at `warning`, and never blocks the dispatch.
+        logger.warning(
+            "run %s: symbol map refresh could not parse %d path(s)",
+            run.run_code,
+            refresh_report.parse_failures,
+        )
+        streamer.append(
+            "WARN",
+            f"symbol map: {refresh_report.parse_failures} path(s) could not be parsed; "
+            f"code lookups in them fall back to live search",
+            force=True,
+        )
     if refresh_report.ok or refresh_report.reason is None:
         return
     logger.warning(
