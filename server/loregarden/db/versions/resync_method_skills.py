@@ -65,7 +65,8 @@ def m_resync_method_skills(conn: Connection) -> None:
         resync_skill(conn, slug, "Resynced to agent_context/skills (fix-churn hand-off)")
 
 
-def _other_owners(conn: Connection, skill_id: str) -> list[str]:
+def skill_editors(conn: Connection, skill_id: str) -> list[str]:
+    """The people whose edits stop a resync of this skill; empty when a resync may write it."""
     rows = conn.execute(
         text("SELECT DISTINCT created_by FROM skill_versions WHERE skill_id = :id"),
         {"id": skill_id},
@@ -97,7 +98,7 @@ def resync_skill(conn: Connection, slug: str, note: str) -> None:
     if not row["built_in"]:
         logger.warning("skill %r is operator-owned (built_in = 0); left as written", slug)
         return
-    owners = _other_owners(conn, row["id"])
+    owners = skill_editors(conn, row["id"])
     if owners:
         logger.warning("skill %r carries edits by %s; left as written", slug, ", ".join(owners))
         return

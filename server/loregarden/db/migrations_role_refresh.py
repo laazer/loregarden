@@ -50,7 +50,8 @@ class RoleRefresh(NamedTuple):
     superseded_bodies: frozenset[str] = frozenset()
 
 
-def _editors(conn: Connection, agent_id: str) -> set[str]:
+def role_editors(conn: Connection, agent_id: str) -> set[str]:
+    """The people whose edits stop a refresh of this role; empty when a refresh may write it."""
     rows = conn.execute(
         text("SELECT created_by FROM studio_agent_versions WHERE agent_id=:id"), {"id": agent_id}
     ).fetchall()
@@ -84,7 +85,7 @@ def refresh_role_from_seed(
     )
     if row is None or marker in (row["role_body"] or ""):
         return False
-    editors = _editors(conn, row["id"])
+    editors = role_editors(conn, row["id"])
     body_hash = hashlib.sha256((row["role_body"] or "").encode("utf-8")).hexdigest()
     if editors and body_hash not in superseded_bodies:
         logger.warning(
