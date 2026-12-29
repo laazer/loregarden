@@ -71,6 +71,7 @@ INITIATIVE_PLANNER_CLI_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_INITIATIVE_PLANNER_TIMEOUT",
     tmp_prefix="loregarden-initiative-planner-",
     reply_cap=12000,
+    judged_on_work=False,
 )
 
 MAX_HISTORY_MESSAGES = 16

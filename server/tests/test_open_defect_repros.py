@@ -535,6 +535,7 @@ def oneshot_chat_turn_with_measured_envelope(
         timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
         tmp_prefix="triage-",
         reply_cap=50_000,
+        judged_on_work=False,
     )
     monkeypatch.delenv(profile.stub_env, raising=False)
     monkeypatch.setattr(
@@ -601,6 +602,7 @@ def permission_bridge_chat_turn_with_measured_envelope(
         timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
         tmp_prefix="triage-",
         reply_cap=50_000,
+        judged_on_work=False,
     )
     invocation = CliInvocation(
         argv=["claude", "-p"],
@@ -846,6 +848,7 @@ def oneshot_recorder_raises(
         timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
         tmp_prefix="triage-",
         reply_cap=50_000,
+        judged_on_work=False,
     )
     monkeypatch.delenv(profile.stub_env, raising=False)
     monkeypatch.setattr(agent_turn_runner, "lease_renewal", lambda _id: nullcontext())

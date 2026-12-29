@@ -61,7 +61,7 @@ def _stop_command(settings: str) -> str:
 def test_the_installed_command_runs_and_refuses(tmp_path: Path):
     """The command as the CLI spawns it: another directory, this server's interpreter."""
     ran = subprocess.run(
-        shlex.split(_stop_command(chat_hook_settings(hold_for_background=True))),
+        shlex.split(_stop_command(chat_hook_settings(judged_on_work=True))),
         input=_stdin("running"),
         cwd=tmp_path,
         env={**os.environ, "TMPDIR": str(tmp_path)},
@@ -83,7 +83,7 @@ def test_only_a_turn_that_asks_for_it_is_held(tmp_path: Path, hold: bool):
         prompt_file=tmp_path / "p.md",
         skill_name="",
         workspace_root=tmp_path,
-        hold_for_background=hold,
+        judged_on_work=hold,
     ).argv
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert ("Stop" in settings["hooks"]) is hold
@@ -104,4 +104,4 @@ def test_a_merge_turn_is_launched_held(isolated_db, tmp_path: Path):
             workspace_root=tmp_path,
             adapter=CliAdapter.CLAUDE,
         )
-    assert build.call_args.kwargs["hold_for_background"] is True
+    assert build.call_args.kwargs["judged_on_work"] is True

@@ -53,6 +53,7 @@ STUDIO_GENERATE_CLI_PROFILE = CliAgentProfile(
     timeout_env="LOREGARDEN_STUDIO_GENERATE_TIMEOUT",
     tmp_prefix="loregarden-studio-generate-",
     reply_cap=12000,
+    judged_on_work=False,
 )
 
 AGENT_GENERATE_JSON_SCHEMA = """```json

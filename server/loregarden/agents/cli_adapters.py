@@ -442,7 +442,7 @@ def build_triage_invocation(
     mcp_enabled: bool = True,
     surface: ChatSurface = ChatSurface.HOME,
     db_session=None,
-    hold_for_background: bool = False,
+    judged_on_work: bool = False,
 ) -> CliInvocation:
     """One-shot, non-interactive CLI for the triage chat channel.
 
@@ -469,8 +469,8 @@ def build_triage_invocation(
     claude adapter can express this, so callers that need it must check the
     effective adapter first rather than assume the grant took.
 
-    ``hold_for_background`` keeps the turn from ending while a command it
-    started still runs. Claude only: the other CLIs take no per-run stop hook.
+    ``judged_on_work`` marks a turn nobody watches, and gives it a stage run's guards
+    as far as the CLI takes them (`agents/guard_coverage` says which it does not).
     """
     override = env_command_override(
         agent_id=agent_id,
@@ -542,7 +542,7 @@ def build_triage_invocation(
             granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
             db_session=db_session,
             chat_run_id=run_id,
-            hold_for_background=hold_for_background,
+            judged_on_work=judged_on_work,
         )
 
     if selected == CliAdapter.CURSOR:
@@ -554,6 +554,7 @@ def build_triage_invocation(
             effort=effort,
             read_only=read_only,
             stream_json=stream_json,
+            judged_on_work=judged_on_work,
         )
 
     if selected == CliAdapter.CODEX:

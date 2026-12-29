@@ -73,9 +73,11 @@ class CliAgentProfile:
     timeout_env: str
     tmp_prefix: str
     reply_cap: int
-    hold_for_background: bool = False
-    """Refuse to end the turn while a command it started still runs: for a turn
-    judged on the work it leaves, not on its reply."""
+    judged_on_work: bool
+    """The turn works alone and is judged on the work it leaves, not on its reply. It
+    then gets a stage run's guards: it may not end while a command it started still
+    runs, nor call the control plane's HTTP API from its shell. No default: merge
+    turns went without both because nothing asked (`agents/guard_coverage`)."""
 
 
 REPLY_TRUNCATION_MARKER = "\n\n[Reply truncated at {cap:,} of {total:,} characters.]"
@@ -399,7 +401,7 @@ def run_cli_agent_turn(
             mcp_tools=list(agent.get("mcp_tools") or []),
             mcp_enabled=bool(agent.get("mcp_enabled", True)),
             surface=surface,
-            hold_for_background=profile.hold_for_background,
+            judged_on_work=profile.judged_on_work,
         )
 
         def _fire_usage(stdout: str) -> None:

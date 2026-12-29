@@ -326,6 +326,7 @@ def test_run_cli_agent_turn_accepts_usage_sink_and_fires_it_with_invocation_and_
         timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
         tmp_prefix="triage-",
         reply_cap=50_000,
+        judged_on_work=False,
     )
     envelope = (
         '{"type":"result","subtype":"success","result":"ok",'
@@ -435,6 +436,7 @@ def test_usage_sink_fires_on_cli_turn_timeout_with_partial_stdout(tmp_path, monk
         timeout_env="LOREGARDEN_TRIAGE_TIMEOUT_SECONDS",
         tmp_prefix="triage-",
         reply_cap=50_000,
+        judged_on_work=False,
     )
     partial = '{"type":"result","usage":{"input_tokens":9,"output_tokens":1,'
     partial += '"cache_read_input_tokens":0,"cache_creation_input_tokens":0},'
