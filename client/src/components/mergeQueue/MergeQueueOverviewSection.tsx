@@ -1,16 +1,16 @@
 import { useEffect, useRef } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import type { MergeQueueView } from "../../api/mergeQueueApi";
-import { workspaceDashboardPath } from "../../lib/appNavigation";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
-import { LandedList, MergeQueueScene } from "./MergeQueueScene";
+import { LandedList } from "./MergeQueueScene";
 import { isStopped } from "./mergeQueueLabels";
-import { DAY_MS, landedSince, liveEntries, useMergeQueueOverview } from "./useMergeQueueOverview";
+import { WorkspaceQueue } from "./WorkspaceQueue";
+import { liveEntries, stoppedEntries, useMergeQueueOverview } from "./useMergeQueueOverview";
 import { useMergeQueueActions } from "./useMergeQueueActions";
 import "./MergeQueue.css";
 
@@ -27,6 +27,9 @@ export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (tic
   const queues = overview.data?.queues ?? [];
   const entries = queues.flatMap((queue) => queue.entries);
   const live = liveEntries(queues);
+  const waiting = (queue: MergeQueueView) => liveEntries([queue]).length + stoppedEntries([queue]).length > 0;
+  // Quiet queues last, so a tall tree does not leave a hole beside a short one.
+  const orchard = [...queues.filter(waiting), ...queues.filter((queue) => !waiting(queue))];
   const actions = useMergeQueueActions(entries, "the Lanes page");
   const failure = usePolledReadFailure(overview, "merge-queue-overview", entries.length > 0);
   const now = new Date();
@@ -62,14 +65,21 @@ export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (tic
   } else {
     body = (
       <div className="mq-orchard">
-        {queues.map((queue) => (
-          <WorkspaceQueue
-            key={queue.workspace_slug}
-            queue={queue}
-            now={now}
-            actions={actions}
-            onOpenTicket={onOpenTicket}
-          />
+        {orchard.map((queue) => (
+          <div key={queue.workspace_slug} className="mq-workspace">
+            <WorkspaceQueue
+              queue={queue}
+              fallen={queue.entries.filter((entry) => isStopped(entry.state))}
+              now={now}
+              actions={actions}
+              onOpenTicket={onOpenTicket}
+            />
+            <LandedList
+              entries={queue.entries.filter((entry) => entry.state === "merged")}
+              now={now}
+              onOpenTicket={onOpenTicket}
+            />
+          </div>
         ))}
       </div>
     );
@@ -93,41 +103,5 @@ export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (tic
       ) : null}
       {body}
     </section>
-  );
-}
-
-function WorkspaceQueue({
-  queue,
-  now,
-  actions,
-  onOpenTicket,
-}: {
-  queue: MergeQueueView;
-  now: Date;
-  actions: ReturnType<typeof useMergeQueueActions>;
-  onOpenTicket: (ticketId: string) => void;
-}) {
-  const line = liveEntries([queue]);
-  const fallen = queue.entries.filter((entry) => isStopped(entry.state));
-  const landed = queue.entries.filter((entry) => entry.state === "merged");
-  const headingId = `mq-ws-${queue.workspace_slug}`;
-  return (
-    <div className="mq-workspace" role="group" aria-labelledby={headingId}>
-      <h3 id={headingId} className="mq-workspace-name">
-        <Link to={workspaceDashboardPath(queue.workspace_slug)}>{queue.workspace_slug}</Link>
-        <span className="mq-section-count"> {line.length} in line</span>
-      </h3>
-      <MergeQueueScene
-        line={line}
-        fallen={fallen}
-        landed={landedSince([queue], new Date(now.getTime() - DAY_MS)).length}
-        now={now}
-        busy={actions.busy}
-        onAct={actions.run}
-        onOpenTicket={onOpenTicket}
-        liveChecks={false}
-      />
-      <LandedList entries={landed} now={now} onOpenTicket={onOpenTicket} />
-    </div>
   );
 }

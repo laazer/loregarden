@@ -8,7 +8,7 @@ import "./LandingTree.css";
 /** The crown's middle. It runs off the top and side of the frame: a big tree, seen close. */
 const CROWN = { x: 128, y: 34 };
 
-const LEAF = "M0 0 C 2 -6, 9 -8, 17 -2 C 10 5, 3 5, 0 0 Z";
+export const LEAF = "M0 0 C 2 -6, 9 -8, 17 -2 C 10 5, 3 5, 0 0 Z";
 
 /** Enough to hide the limbs behind them. */
 const FOLIAGE = 130;
@@ -17,30 +17,32 @@ const FOLIAGE = 130;
 function MainTree({ landed }: { landed: number }) {
   return (
     <svg className="landing-tree-main" viewBox="0 0 210 190" aria-hidden focusable="false">
-      <g className="landing-tree-wood">
-        <path d="M96 182 C 112 172, 116 150, 116 112 C 116 84, 112 60, 104 36 L 122 30 C 126 48, 132 54, 134 40 L 148 34 C 146 72, 147 128, 149 146 C 151 166, 158 174, 174 182 C 160 180, 152 180, 146 186 C 138 180, 128 180, 120 186 C 114 181, 106 180, 96 182 Z" />
-        {/* The queue's branch: its far end meets the one the line hangs from. */}
-        <path d="M0 53.5 C 40 52, 84 62, 118 108 L 120 88 C 94 58, 50 44, 0 47.5 Z" />
+      <g transform="translate(210 0) scale(-1 1)">
+        <g className="landing-tree-wood">
+          <path d="M96 182 C 112 172, 116 150, 116 112 C 116 84, 112 60, 104 36 L 122 30 C 126 48, 132 54, 134 40 L 148 34 C 146 72, 147 128, 149 146 C 151 166, 158 174, 174 182 C 160 180, 152 180, 146 186 C 138 180, 128 180, 120 186 C 114 181, 106 180, 96 182 Z" />
+          {/* The queue's branch: its far end meets the one the line hangs from. */}
+          <path d="M0 53.5 C 40 52, 84 62, 118 108 L 120 88 C 94 58, 50 44, 0 47.5 Z" />
+        </g>
+        <path className="landing-tree-bark" d="M124 172 C 128 150, 126 120, 123 92 M133 176 C 136 150, 135 118, 135 84 M142 166 C 141 146, 141 128, 141 108 M128 134 C 131 131, 131 126, 128 122" />
+        <path className="landing-tree-shade" d="M20 44 C 6 18, 20 -12, 60 -30 L 200 -30 C 246 -6, 250 44, 226 68 C 214 92, 190 84, 176 88 C 160 100, 144 84, 126 90 C 108 100, 92 84, 78 82 C 54 86, 28 70, 20 44 Z" />
+        {canopyLeaves(FOLIAGE, CROWN, 98, FOLIAGE).map((leaf, index) => (
+          <path
+            key={index}
+            className="landing-tree-foliage"
+            data-tone={index % 3}
+            d={LEAF}
+            transform={`translate(${leaf.x} ${leaf.y}) rotate(${index * 137.508}) scale(1.5)`}
+          />
+        ))}
+        {canopyLeaves(landed, CROWN, 84).map((leaf, index) => (
+          <path
+            key={index}
+            className="landing-tree-leaf"
+            d={LEAF}
+            transform={`translate(${leaf.x} ${leaf.y}) rotate(${leaf.turn}) scale(0.95)`}
+          />
+        ))}
       </g>
-      <path className="landing-tree-bark" d="M124 172 C 128 150, 126 120, 123 92 M133 176 C 136 150, 135 118, 135 84 M142 166 C 141 146, 141 128, 141 108 M128 134 C 131 131, 131 126, 128 122" />
-      <path className="landing-tree-shade" d="M20 44 C 6 18, 20 -12, 60 -30 L 200 -30 C 246 -6, 250 44, 226 68 C 214 92, 190 84, 176 88 C 160 100, 144 84, 126 90 C 108 100, 92 84, 78 82 C 54 86, 28 70, 20 44 Z" />
-      {canopyLeaves(FOLIAGE, CROWN, 98, FOLIAGE).map((leaf, index) => (
-        <path
-          key={index}
-          className="landing-tree-foliage"
-          data-tone={index % 3}
-          d={LEAF}
-          transform={`translate(${leaf.x} ${leaf.y}) rotate(${index * 137.508}) scale(1.5)`}
-        />
-      ))}
-      {canopyLeaves(landed, CROWN, 84).map((leaf, index) => (
-        <path
-          key={index}
-          className="landing-tree-leaf"
-          d={LEAF}
-          transform={`translate(${leaf.x} ${leaf.y}) rotate(${leaf.turn}) scale(0.95)`}
-        />
-      ))}
     </svg>
   );
 }
@@ -143,7 +145,7 @@ export function LandingTree({
     <div className="garden-scene landing-tree" data-bare={line.length === 0 || undefined}>
       <div className="landing-tree-air">
         <svg className="landing-tree-branch" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden focusable="false">
-          <path d="M100 3 C 90 0.5, 80 1.5, 70 3.6 C 56 6.4, 44 1.5, 30 3.4 C 18 5, 8 7.4, 0 5.4 C 10 9, 20 7.6, 31 6.4 C 44 5.2, 56 10.4, 70 8.6 C 80 7.4, 90 7, 100 9 Z" />
+          <path transform="translate(100 0) scale(-1 1)" d="M100 3 C 90 0.5, 80 1.5, 70 3.6 C 56 6.4, 44 1.5, 30 3.4 C 18 5, 8 7.4, 0 5.4 C 10 9, 20 7.6, 31 6.4 C 44 5.2, 56 10.4, 70 8.6 C 80 7.4, 90 7, 100 9 Z" />
         </svg>
         {/* ux-ok: with nothing in line the branch says so in words. */}
         {line.length ? (
