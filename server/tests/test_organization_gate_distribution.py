@@ -14,9 +14,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _SCRIPTS = _ROOT / ".lefthook" / "scripts"
 
 
@@ -267,10 +267,9 @@ def test_the_block_runs_the_dispatcher_and_names_no_gate():
     """The block is what every workspace has to reinstall to change, so it names
     one script and no gate: a gate added to the dispatcher reaches every
     workspace on its next commit."""
-    block = "\n".join(installer.render_block(_ROOT, ""))
-    dispatcher = installer.dispatcher_path(_ROOT)
+    block = "\n".join(installer.render_block(""))
 
-    assert f"run: bash {dispatcher} {{staged_files}}" in block
+    assert "run: bash .lefthook/scripts/loregarden.sh workspace-gates.sh {staged_files}" in block
     assert "_check." not in block, "a gate is named in the block; list it in the dispatcher"
     assert "glob:" not in block, (
         "the dispatcher filters by language; a glob would hide files from it"
@@ -279,7 +278,7 @@ def test_the_block_runs_the_dispatcher_and_names_no_gate():
 
 def test_the_dispatcher_the_block_names_exists():
     """Every installed workspace runs this path on every commit."""
-    assert installer.dispatcher_path(_ROOT).is_file()
+    assert (_SCRIPTS / installer.DISPATCHER).is_file()
 
 
 def test_an_old_five_entry_block_is_replaced_in_place(tmp_path: Path):

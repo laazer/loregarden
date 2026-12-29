@@ -82,7 +82,11 @@ def test_a_missing_path_becomes_a_committed_repository_with_both_blocks(
     assert _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
     assert _git(root, "rev-list", "--count", "HEAD").strip() == "1"
     assert _git(root, "status", "--porcelain") == ""
-    assert set(_git(root, "ls-files").split()) == {"AGENTS.md", "lefthook.yml"}
+    assert set(_git(root, "ls-files").split()) == {
+        ".lefthook/scripts/loregarden.sh",
+        "AGENTS.md",
+        "lefthook.yml",
+    }
     integration = client.get("/api/workspace-integration/tinker").json()
     assert {i["state"] for i in integration["installers"]} == {"current"}
 

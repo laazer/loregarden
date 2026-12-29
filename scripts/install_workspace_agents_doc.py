@@ -8,9 +8,9 @@ AGENTS.md and, until this block is there, has no way to learn that the ticket it
 was asked about lives in a database it can reach, not a file it can grep for.
 
 The block is delimited by markers and rewritten in place, so re-running is safe
-and the workspace's own content is never touched. Paths inside it are absolute
-into this checkout, for the same reason the hook block references rather than
-copies: a copy in each repo is a copy that drifts.
+and the workspace's own content is never touched. Its commands reach loregarden
+through the launcher the hook block uses (workspace_launcher.py), because the
+file is committed and each person keeps loregarden somewhere else.
 
 Stdlib only — this runs against arbitrary workspaces, which may have no venv.
 """
@@ -31,6 +31,7 @@ from managed_block import (  # noqa: E402
     split_block,
     write_lines,
 )
+from workspace_launcher import launch, sync_launcher  # noqa: E402
 
 BEGIN_MARKER = "<!-- >>> loregarden control plane (managed) >>> -->"
 END_MARKER = "<!-- <<< loregarden control plane (managed) <<< -->"
@@ -54,9 +55,12 @@ NEW_FILE_HEADER = [
 ]
 
 
-def render_block(loregarden_root: Path, workspace_slug: str) -> list[str]:
-    cli = loregarden_root / "scripts" / "loregarden-cli.sh"
-    asset = loregarden_root / "agent_context" / "agents" / "common_assets" / "loregarden_mcp_v1.md"
+#: The agent-facing reference, inside loregarden.
+REFERENCE = "agent_context/agents/common_assets/loregarden_mcp_v1.md"
+
+
+def render_block(workspace_slug: str) -> list[str]:
+    cli = launch("loregarden-cli.sh")
     return [
         BEGIN_MARKER,
         f"<!-- {SLUG_FIELD} {workspace_slug} -->",
@@ -75,14 +79,17 @@ def render_block(loregarden_root: Path, workspace_slug: str) -> list[str]:
         "Native MCP tools, named `mcp__loregarden__<tool>` (from Codex's code mode,",
         "`tools.mcp__loregarden__<tool>`), when the `loregarden` server is attached, as it",
         "is on every orchestrated run: use them first. When it is not, every tool also runs",
-        "in-process against the database, from any directory, though a sandboxed run can",
-        "only read through it:",
+        "in-process against the database, from this repository's root, though a sandboxed",
+        "run can only read through it:",
         "",
         "```bash",
         f"{cli} mcp list                       # every tool + description",
         f"{cli} mcp describe loregarden_get_ticket",
         f"{cli} mcp call loregarden_get_ticket external_id=<slug> workspace_slug={workspace_slug}",
         "```",
+        "",
+        "`git config loregarden.root /path/to/loregarden` says where loregarden is when it",
+        "is not in a folder beside this one.",
         "",
         "Arguments are `key=value`, typed from each tool's own schema; `describe` lists the",
         "accepted names, so guess none. Long values go in a file and are passed as",
@@ -148,7 +155,8 @@ def render_block(loregarden_root: Path, workspace_slug: str) -> list[str]:
         "`# py-silent: allow`, `# py-org: allow-string`, `// ts-org: allow-instanceof`,",
         "`silent-ok:`, `ux-ok:`.",
         "",
-        f"Full agent-facing reference: `{asset}`",
+        f"Full agent-facing reference: `{REFERENCE}` in loregarden, whose folder",
+        f"`{launch('root')}` prints.",
         END_MARKER,
     ]
 
@@ -208,12 +216,12 @@ def _install(
     original, newline = read_lines(target) if existed else (list(NEW_FILE_HEADER), "\n")
     rest, existing = split_block(original, BEGIN_MARKER, END_MARKER, path=target)
     slug = workspace_slug or slug_in(existing) or SLUG_PLACEHOLDER
-    block = render_block(loregarden_root, slug)
+    block = render_block(slug)
     updated = compose(rest, block)
 
     if existed and updated == original:
         print(f"ok: {target} already current")
-        return 0
+        return sync_launcher(target.parent, loregarden_root, check=check)
     if check:
         if not existed:
             state = "missing file"
@@ -224,12 +232,14 @@ def _install(
         print(f"{state}: {target} managed section")
         return 1
 
+    # Before the section that names it.
+    status = sync_launcher(target.parent, loregarden_root, check=False)
     write_lines(target, updated, newline)
     if not existed:
         print(f"created: {target}")
     else:
         print(f"{'refreshed' if existing else 'installed'}: {target}")
-    return 0
+    return status
 
 
 if __name__ == "__main__":

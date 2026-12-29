@@ -6,8 +6,7 @@ command's `run:` value, prefixing it with `capacity-run.sh … --push-command
 <name> --`, so the command runs exactly as before once the host has room for
 the footprint recorded for it in the database (`services/push_footprint.py`).
 The footprint is read at push time, so resizing one never needs this to run
-again; it runs again only when a command is added or loregarden's checkout
-moves.
+again; it runs again only when a command is added.
 
 Text surgery on someone else's config, like the pre-commit block beside it, and
 refusing where a rewrite could change meaning: a `run:` that is a block or
@@ -25,6 +24,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from workspace_launcher import launch
+
 #: The comment written above every wrapped `run:`, so a reader of the
 #: workspace's lefthook.yml knows where the prefix came from.
 MANAGED_COMMENT = (
@@ -34,8 +35,10 @@ MANAGED_COMMENT = (
 
 WRAPPER = "capacity-run.sh"
 
+#: The first form named one machine's checkout; matching it is what migrates it.
 _WRAPPED = re.compile(
-    r"^bash (?P<script>\S+/\.lefthook/scripts/capacity-run\.sh) "
+    r"^bash (?:\S+/\.lefthook/scripts/capacity-run\.sh"
+    r"|\.lefthook/scripts/loregarden\.sh capacity-run\.sh) "
     r'"pre-push (?P<label>[^"]*)" --workspace (?P<slug>\S+) '
     r"--push-command (?P<command>\S+) (?:--run-timeout (?P<timeout>\d+) )?-- (?P<original>.+)$"
 )
@@ -44,7 +47,9 @@ _WRAPPED = re.compile(
 #: starts when the command does, so it would count time spent waiting in line
 #: and kill a push for being queued. The bound moves to `--run-timeout`, which
 #: counts from the grant.
-TIMEOUT_MOVED = "# loregarden capacity (managed): moved to --run-timeout, which does not count time in line:"
+TIMEOUT_MOVED = (
+    "# loregarden capacity (managed): moved to --run-timeout, which does not count time in line:"
+)
 
 _GO_DURATION = re.compile(r"^(?:\d+(?:\.\d+)?(?:h|m|s|ms))+$")
 _DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(h|m|s|ms)")
@@ -60,7 +65,7 @@ _SHELL_SYNTAX = re.compile(r"&&|\|\||[;|<>`]|\$\(|(^|\s)#|^[A-Za-z_][A-Za-z0-9_]
 @dataclass
 class PrepushResult:
     lines: list[str]
-    #: Commands this rewrote (wrapped, or re-pointed at the current checkout).
+    #: Commands this rewrote (wrapped, or moved to the current form).
     changed: list[str] = field(default_factory=list)
     #: Commands left alone, each with the reason.
     refused: list[str] = field(default_factory=list)
@@ -72,12 +77,10 @@ def wrapper_path(loregarden_root: Path) -> Path:
     return loregarden_root / ".lefthook" / "scripts" / WRAPPER
 
 
-def render_run(
-    loregarden_root: Path, slug: str, command: str, original: str, run_timeout: int | None = None
-) -> str:
+def render_run(slug: str, command: str, original: str, run_timeout: int | None = None) -> str:
     bound = f"--run-timeout {run_timeout} " if run_timeout else ""
     return (
-        f'bash {wrapper_path(loregarden_root)} "pre-push {command}" --workspace {slug} '
+        f'{launch(WRAPPER)} "pre-push {command}" --workspace {slug} '
         f"--push-command {command} {bound}-- {original}"
     )
 
@@ -160,7 +163,7 @@ def _property_line(lines: list[str], first: int, end: int, key: str) -> int | No
     return None
 
 
-def wrap_prepush(lines: list[str], *, loregarden_root: Path, slug: str) -> PrepushResult:
+def wrap_prepush(lines: list[str], *, slug: str) -> PrepushResult:
     """Return the file with every wrappable pre-push `run:` wrapped and current."""
     located = _commands_map(lines)
     if located is None:
@@ -172,7 +175,7 @@ def wrap_prepush(lines: list[str], *, loregarden_root: Path, slug: str) -> Prepu
     entries = _entries(lines, commands_at, map_indent, flow)
     # Bottom up, so inserting a comment line never moves an entry not yet seen.
     for name, first, end in reversed(entries):
-        _wrap_entry(out, result, name, first, end, loregarden_root=loregarden_root, slug=slug)
+        _wrap_entry(out, result, name, first, end, slug=slug)
     result.changed.reverse()
     result.refused.reverse()
     result.refused.extend(flow)
@@ -186,7 +189,6 @@ def _wrap_entry(
     first: int,
     end: int,
     *,
-    loregarden_root: Path,
     slug: str,
 ) -> None:
     run_at = _property_line(out, first, end, "run")
@@ -214,7 +216,7 @@ def _wrap_entry(
         if run_timeout is None:
             result.refused.append(f"{name}: timeout {raw!r} is not a duration this can move")
             return
-    expected = f"{indent}run: {render_run(loregarden_root, slug, name, original, run_timeout)}"
+    expected = f"{indent}run: {render_run(slug, name, original, run_timeout)}"
     commented = run_at > 0 and out[run_at - 1].strip() == MANAGED_COMMENT
     if line == expected and commented and timeout_at is None:
         return
@@ -222,7 +224,9 @@ def _wrap_entry(
     # would move it.
     if timeout_at is not None:
         timeout_line = out[timeout_at]
-        out[timeout_at] = f"{timeout_line[: _indent(timeout_line)]}{TIMEOUT_MOVED} {timeout_line.strip()}"
+        out[timeout_at] = (
+            f"{timeout_line[: _indent(timeout_line)]}{TIMEOUT_MOVED} {timeout_line.strip()}"
+        )
     out[run_at] = expected
     if not commented:
         out.insert(run_at, f"{indent}{MANAGED_COMMENT}")

@@ -30,15 +30,37 @@ so it has no way to learn that the ticket it was handed lives in a database rath
 it can grep for. `--all` reads the workspace list from the database (read-only), skipping
 loregarden itself and archived workspaces.
 
-Both bake absolute paths back into this checkout, so both render against the **primary**
-checkout even when run from a worktree, and say so. The hooks installer also refuses to write
-a block naming a dispatcher the primary checkout does not have yet, so merge first.
+Both blocks are committed, so neither names a path on this machine. They run
+`.lefthook/scripts/loregarden.sh`, a launcher the installers write into the workspace, which
+looks for loregarden in this order and uses the first one set:
+
+1. the `LOREGARDEN_ROOT` environment variable;
+2. `git config loregarden.root`, which installing records in the clone: this machine only,
+   shared by its worktrees, never committed;
+3. a folder named `loregarden` beside the workspace's primary checkout.
+
+| On the machine | A commit | A push |
+|---|---|---|
+| loregarden is found | the gates run | each command queues for capacity |
+| nothing is set and there is no folder beside it | allowed; says the gates were skipped | each command runs, without the queue or its time limit |
+| a location is set but wrong, or the folder is not loregarden | refused, naming the location | refused |
+
+Everyone who has loregarden registers the workspace under the same slug: the pre-push commands name
+it, and a push from a loregarden that does not know it is refused with that reason.
+
+What someone without loregarden skips is still checked when it lands, if the repository's
+`.loregarden/merge-checks.yaml` runs the gates.
+
+Installing records the **primary** checkout even when run from a worktree, and says so. The
+hooks installer also refuses to run when the primary checkout does not have the dispatcher yet,
+so merge first. `--check` reports a clone whose launcher would not reach this loregarden as
+outdated.
 
 **Changing a gate needs no reinstall.** The hook block and every orchestration profile call
 one dispatcher, `.lefthook/scripts/workspace-gates.sh`, which holds the only list of
 workspace gates. Add, remove or re-flag a gate there and every workspace runs the change on
 its next commit and its next stage transition. Re-run the installer only when the block itself
-changes or this checkout moves.
+changes or this checkout moves; a move changes nothing that is committed.
 
 **When it does, land it as PRs, not in place.** `task workspace:hooks:pr [-- --gh-user
 <account>]` refreshes every workspace's block on its own branch and opens one PR per repo,

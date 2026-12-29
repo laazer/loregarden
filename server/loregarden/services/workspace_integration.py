@@ -8,13 +8,15 @@ block into another repo and has a read-only ``--check``:
 - **docs** — `scripts/install-workspace-docs.sh`, the section of that repo's
   `AGENTS.md` telling its agents their ticket is in a database, not a file.
 
-Both bake absolute paths back into this checkout, so both run from the
-*primary* checkout. A server running from a linked worktree — a branch server,
-or `task server` started in one — would otherwise leave every workspace
-pointing at a directory that disappears when the branch merges.
+Both write a launcher (`scripts/workspace_launcher.py`) that finds loregarden on
+the machine it runs on, and record the *primary* checkout in the clone's git
+config. A server running from a linked worktree — a branch server, or `task
+server` started in one — would otherwise leave every workspace pointing at a
+directory that disappears when the branch merges.
 
-Each script reports one line per target, ``<state>: <path> …``; that first word
-is what is parsed here. A script that refuses (no `lefthook.yml`, not a git
+Each script reports a line per part it looked at, ``<state>: <path> …``; that
+first word is what is parsed here, and a part that needs an install outranks one
+that does not. A script that refuses (no `lefthook.yml`, not a git
 repository) says why on stderr, and that reason is what the page shows.
 
 Neither block belongs in loregarden itself: its own `lefthook.yml` runs the
@@ -175,7 +177,7 @@ def _installer_env() -> dict[str, str]:
 
 
 #: How the installers prefix stderr that informs rather than explains a refusal —
-#: "rendering paths against the primary checkout", printed from any worktree.
+#: "pointing the workspace at the primary checkout", printed from any worktree.
 _NOTE_PREFIX = "note: "
 
 
@@ -192,6 +194,23 @@ def _refusal_reason(stderr: str) -> str:
 
 def _first_line(text: str) -> str:
     return next((line for line in text.splitlines() if line.strip()), "")
+
+
+def _reported_state(line: str) -> InstallState | None:
+    return _REPORTED.get(line.split(":", 1)[0].split(" ", 1)[0])
+
+
+def _deciding_line(stdout: str) -> str:
+    """The first line reporting a part that needs an install, else the first line.
+
+    The first line alone read "ok" for a workspace whose pre-commit block was
+    current while its pre-push commands or its launcher were not.
+    """
+    stale = (InstallState.MISSING, InstallState.OUTDATED)
+    return next(
+        (line for line in stdout.splitlines() if _reported_state(line) in stale),
+        _first_line(stdout),
+    )
 
 
 def _run(installer: Installer, workspace: Workspace, *, check: bool) -> InstallerStatus:
@@ -216,8 +235,8 @@ def _run(installer: Installer, workspace: Workspace, *, check: bool) -> Installe
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("%s installer failed to run for %s: %s", installer, workspace.slug, exc)
         return InstallerStatus(installer, InstallState.UNAVAILABLE, str(exc))
-    reported = _first_line(completed.stdout)
-    state = _REPORTED.get(reported.split(":", 1)[0].split(" ", 1)[0])
+    reported = _deciding_line(completed.stdout)
+    state = _reported_state(reported)
     if state is None:
         detail = _refusal_reason(completed.stderr) or reported or f"exit {completed.returncode}"
         return InstallerStatus(installer, InstallState.UNAVAILABLE, detail.removeprefix("skip: "))

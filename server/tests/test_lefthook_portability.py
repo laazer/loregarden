@@ -179,7 +179,7 @@ def _installed_block() -> list[str]:
     spec = importlib.util.spec_from_file_location("install_workspace_hooks", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.render_block(OWN_CHECKOUT_ROOT, "    ")
+    return module.render_block("    ")
 
 
 def _gate_scripts() -> list[str]:

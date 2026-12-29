@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _SCRIPTS = _ROOT / "scripts"
 
 
@@ -207,7 +207,8 @@ def test_a_rewrite_keeps_the_files_permissions_and_leaves_no_temp_file(
     assert _run(installer, target) == 0
 
     assert target.stat().st_mode & 0o777 == 0o640
-    assert sorted(p.name for p in repo.iterdir()) == [installer.file_name]
+    assert sorted(p.name for p in repo.iterdir()) == [".lefthook", installer.file_name]
+    assert [p.name for p in (repo / ".lefthook" / "scripts").iterdir()] == ["loregarden.sh"]
 
 
 def test_a_created_agents_file_gets_ordinary_permissions(tmp_path: Path) -> None:
