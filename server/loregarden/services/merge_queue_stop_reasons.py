@@ -68,12 +68,14 @@ STOP_POLICIES: dict[MergeQueueStopReason, StopPolicy] = {
     ),
     MergeQueueStopReason.CHECKS_TIMED_OUT: StopPolicy(
         "Its checks never finished, even after the automatic retries. Check that the "
-        "workflows ran on the PR head and that GitHub answers, then retry.",
+        "workflows ran on the PR head and that GitHub answers, then retry. For checks run on "
+        "this machine, the reason says what stopped them.",
         retryable=True,
     ),
     MergeQueueStopReason.NO_CHECKS_TO_VERIFY: StopPolicy(
         "Nothing can verify it: the base requires no checks and none ran on the PR head. "
-        "Make CI run on the PR, or require checks on the base, then retry."
+        "Make CI run on the PR, require checks on the base, or commit "
+        "`.loregarden/merge-checks.yaml` to run them on this machine, then retry."
     ),
     MergeQueueStopReason.CHECKS_FAILED: StopPolicy(
         "Read the failing log tail. Fix the code on the PR's branch, push, and enqueue "
