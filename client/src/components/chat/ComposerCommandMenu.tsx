@@ -93,7 +93,7 @@ export function ComposerCommandMenu({
             </>
           ) : (
             <>
-              <span className="lg-composer-menu-name">
+              <span className="lg-composer-menu-name" title={item.match.repo_path}>
                 {item.match.kind === "directory" ? "📁" : "📄"} {item.match.name}
               </span>
               <span className="lg-composer-menu-summary lg-composer-menu-path">

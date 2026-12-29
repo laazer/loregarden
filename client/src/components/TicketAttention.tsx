@@ -47,7 +47,9 @@ function NotOnBase({ ticketId, delivery }: { ticketId: string; delivery: Deliver
       : `Landed on ${delivery.branch}; on ${base} once ${delivery.root_ref}'s publish goes out and its PR merges.`;
   return (
     <div className={`attn-row ${failed ? "attn-row--bad" : "attn-row--warn"}`}>
-      <span className="attn-label">Not on {base}</span>
+      <span className="attn-label" title={`Not on ${base}`}>
+        Not on {base}
+      </span>
       <span className="attn-text" title={failed ? delivery.publish_failure : delivery.landing_repair || text}>
         {text}
       </span>
