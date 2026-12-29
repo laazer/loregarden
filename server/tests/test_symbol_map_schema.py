@@ -226,9 +226,17 @@ def test_every_enum_has_exactly_the_members_the_spec_names():
         "unsupported_language",
         "parse_failed",
     }
+    # Six, not the four 281 shipped. lg-code-knowledge-1149 adds two on the
+    # BUILD-STATE axis `building` occupies — a refresh whose handler never ran
+    # is classified by the next writer rather than pinning every later read at
+    # `building` forever. The COMPARISON axis is still four-valued, and a dirty
+    # working tree is still not a member of it
+    # (`symbol_map_enums.py`, `test_verified_locations_grep.py:286-290`).
     assert {member.value for member in Freshness} == {
         "matches",
         "sha_mismatch",
         "no_partition",
         "building",
+        "interrupted",
+        "interrupted_after_publishing",
     }
