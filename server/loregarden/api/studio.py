@@ -24,7 +24,11 @@ from loregarden.services.studio_drift import (
     detect_all_drift,
     detect_drift,
 )
-from loregarden.services.studio_service import AgentSlugImmutable, StudioService
+from loregarden.services.studio_service import (
+    AgentSlugImmutable,
+    StudioService,
+    VersionHasNoPrompt,
+)
 from loregarden.services.workflow_usage_stats import WorkflowUsageStats, workflow_usage_stats
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -248,6 +252,8 @@ def restore_studio_agent_version(
 ) -> dict:
     try:
         return StudioService(session).restore_agent_version(slug, version).model_dump()
+    except VersionHasNoPrompt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

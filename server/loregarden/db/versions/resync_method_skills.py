@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from loregarden.db.migration_utils import table_exists
+from loregarden.db.prompt_file_step import PromptTable, last_matched_its_file
 from loregarden.db.versions import migration
 from loregarden.services.skill_service import parse_skill_markdown, skill_seed_root
 from loregarden.services.thresholds.documents import MACHINE_AUTHORS
@@ -67,7 +68,12 @@ def m_resync_method_skills(conn: Connection) -> None:
 
 
 def skill_editors(conn: Connection, skill_id: str) -> list[str]:
-    """The people whose edits stop a resync of this skill; empty when a resync may write it."""
+    """The people whose edits stop a resync of this skill; empty when a resync may write it.
+
+    As for a role, an edit stops counting once the body has matched its file again.
+    """
+    if last_matched_its_file(conn, PromptTable.SKILLS, skill_id):
+        return []
     rows = conn.execute(
         text("SELECT DISTINCT created_by FROM skill_versions WHERE skill_id = :id"),
         {"id": skill_id},

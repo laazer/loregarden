@@ -12,6 +12,7 @@ from uuid import uuid4
 import yaml
 from loregarden.config import settings
 from loregarden.core.json_payload import as_list, as_object, as_text
+from loregarden.db.prompt_file_step import PromptTable, record_matches
 from loregarden.models.domain import (
     Skill,
     SkillVersion,
@@ -21,6 +22,7 @@ from loregarden.models.domain import (
     StudioSkillVersionView,
     StudioSkillView,
 )
+from sqlalchemy.engine import Connection
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -274,6 +276,17 @@ def seed_builtin_skills(session: Session, *, skills_dir: Path | None = None) -> 
     return seeded
 
 
+def record_skills_matching_files(conn: Connection) -> None:
+    """Record each skill whose body equals its `SKILL.md` (`db.prompt_file_step`)."""
+    files = {
+        path.parent.name: parse_skill_markdown(
+            path.parent.name, path.read_text(encoding="utf-8")
+        ).body
+        for path in (settings.seed_context_dir / "skills").glob("*/SKILL.md")
+    }
+    record_matches(conn, PromptTable.SKILLS, files)
+
+
 class SkillService:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -338,6 +351,7 @@ class SkillService:
         self.session.add(skill)
         self.session.flush()
         _write_skill_version(self.session, skill, created_by=created_by, change_note=change_note)
+        record_skills_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(skill)
         return _skill_view(skill)
@@ -412,6 +426,7 @@ class SkillService:
             created_by=(body.created_by if body else "studio-ui") or "studio-ui",
             change_note=body.change_note if body else f"Restored from v{version}",
         )
+        record_skills_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(skill)
         return _skill_view(skill)

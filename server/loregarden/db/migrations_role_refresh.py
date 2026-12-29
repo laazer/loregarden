@@ -23,6 +23,7 @@ from uuid import uuid4
 from loregarden.config import settings
 from loregarden.db.migration_utils import table_exists
 from loregarden.db.migrations_block_kind_prompts import AUTOMATED_EDITORS
+from loregarden.db.prompt_file_step import PromptTable, last_matched_its_file
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -51,7 +52,13 @@ class RoleRefresh(NamedTuple):
 
 
 def role_editors(conn: Connection, agent_id: str) -> set[str]:
-    """The people whose edits stop a refresh of this role; empty when a refresh may write it."""
+    """The people whose edits stop a refresh of this role; empty when a refresh may write it.
+
+    An edit stops counting once the body has matched its file again: nothing of it is
+    left to lose.
+    """
+    if last_matched_its_file(conn, PromptTable.AGENTS, agent_id):
+        return set()
     rows = conn.execute(
         text("SELECT created_by FROM studio_agent_versions WHERE agent_id=:id"), {"id": agent_id}
     ).fetchall()
@@ -130,7 +137,7 @@ def snapshot_agent_version(
     snapshot = (
         conn.execute(
             text(
-                "SELECT slug, name, description, default_model, timeout, default_skill, "
+                "SELECT slug, name, description, role_body, default_model, timeout, default_skill, "
                 "mcp_enabled, mcp_tools_json, gate_checks_json, handoff_checks_json, "
                 "tool_grants_json, built_in FROM studio_agents WHERE id=:id"
             ),

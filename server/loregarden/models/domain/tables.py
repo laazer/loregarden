@@ -1047,6 +1047,8 @@ class StudioAgent(SQLModel, table=True):
     # to mcp_tools_json (which Loregarden tools it is offered) and the
     # auto-approve policy (which of them run unattended).
     tool_grants_json: str = "{}"
+    # sha256 of `role_body` when it last matched its file (`db.prompt_file_step`).
+    file_body_sha256: str | None = None
     # Current head version; every edit bumps this and appends a StudioAgentVersion.
     version: int = Field(default=1)
     # True for seeded (registry-origin) agents; a provenance badge, not an edit gate.
@@ -1082,6 +1084,8 @@ class Skill(SQLModel, table=True):
     pack_id: str | None = None
     pack_commit: str | None = None
     upstream_name: str | None = None
+    # sha256 of `body` when it last matched its file (`db.prompt_file_step`).
+    file_body_sha256: str | None = None
     version: int = Field(default=1)
     built_in: bool = Field(default=False)
     created_at: datetime = Field(default_factory=utcnow)
