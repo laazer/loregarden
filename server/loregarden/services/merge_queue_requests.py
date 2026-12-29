@@ -10,6 +10,7 @@ pull request.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from loregarden.models.domain import (
     MergeQueueAdmission,
@@ -31,13 +32,12 @@ from loregarden.services.merge_queue import (
     QueueNotFound,
     QueueRefusal,
 )
+from loregarden.services.merge_queue_gate import read_gate
 from loregarden.services.merge_queue_github import (
     CheckReading,
     GhQueueGitHub,
     QueueGitHub,
     StagedPullRequest,
-    gating_checks,
-    gating_head,
     read_gating,
 )
 from loregarden.services.merge_queue_pull_heads import fetch_pull_head
@@ -301,7 +301,7 @@ def entry_detail(
     checks = _READINGS.validate_python(entry.checks())
     checks_live = False
     if live and entry.state is MergeQueueState.TESTING and entry.pr_number > 0:
-        checks = _live_checks(github or _github(session, entry.workspace_id), entry)
+        checks = _live_checks(session, github, entry)
         checks_live = True
     return EntryDetail(
         **_fields(session, entry, head_id, merge_queue.ahead_of(session, entry)),
@@ -310,11 +310,16 @@ def entry_detail(
     )
 
 
-def _live_checks(github: QueueGitHub, entry: MergeQueueEntry) -> list[CheckReading]:
-    """The entry's required checks on its PR head, as GitHub reports them now."""
+def _live_checks(
+    session: Session, github: QueueGitHub | None, entry: MergeQueueEntry
+) -> list[CheckReading]:
+    """What judges the entry's staged commit, read now: GitHub's checks, or its local ones."""
+    workspace = _workspace(session, entry.workspace_id)
+    repo_root = resolve_workspace_root(workspace)
+    github = github or _github(repo_root)
     pr = github.read_pull_request(entry.pr_number)
-    gating = gating_checks(github, entry.base_branch, gating_head(entry, pr))
-    return read_gating(pr.checks, gating.contexts)
+    gate = read_gate(repo_root, workspace.slug, github, entry, pr, start=False)
+    return read_gating(gate.checks, gate.gating.contexts)
 
 
 def enqueue_ticket(
@@ -436,8 +441,12 @@ def admitted_or_refuse(admission: Admission) -> Admission:
     raise QueueRefusal(admission.detail)
 
 
-def _github(session: Session, workspace_id: str) -> QueueGitHub:
+def _github(repo_root: Path) -> QueueGitHub:
+    return GhQueueGitHub(repo_root)
+
+
+def _workspace(session: Session, workspace_id: str) -> Workspace:
     workspace = session.get(Workspace, workspace_id)
     if workspace is None:
         raise LookupError(f"no workspace {workspace_id}")
-    return GhQueueGitHub(resolve_workspace_root(workspace))
+    return workspace

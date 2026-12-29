@@ -23,6 +23,8 @@ lg-milestone-that-969. Advanced once per workspace on the CI poll tick
    not require must pass too once it has reported (`read_gating`). A check whose
    runner died with no result is re-run once (`merge_queue_failures`). A wait past
    `merge_queue_check_timeout_seconds` is `TIMED_OUT`, with the elapsed time.
+   A repository that commits `.loregarden/merge-checks.yaml` is judged by those
+   checks, run on this machine, instead of GitHub's (`merge_queue_gate`).
 4. **Land, under the tree-equality assertion.** Fetch the base again. If it
    moved since staging the staged commit is discarded and the entry restages:
    the tested tree is no longer the tree that would land. Otherwise, before
@@ -78,7 +80,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -101,6 +103,7 @@ from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
 from loregarden.services.git.git_subprocess import run_gh, run_git
 from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.github_pr_listing import GitHubReadError
+from loregarden.services.merge_checks_run import stop_superseded
 from loregarden.services.merge_preservation import target_preserved
 from loregarden.services.merge_queue import (
     entry_ticket,
@@ -116,6 +119,12 @@ from loregarden.services.merge_queue_failures import (
     failed_elsewhere,
     rerun_lost_checks,
 )
+from loregarden.services.merge_queue_gate import (
+    Gate,
+    judged_locally,
+    read_gate,
+    staged_by_another_queue,
+)
 from loregarden.services.merge_queue_github import (
     CheckReading,
     GatingChecks,
@@ -123,8 +132,6 @@ from loregarden.services.merge_queue_github import (
     QueueGitHub,
     StagedPullRequest,
     gating_basis,
-    gating_checks,
-    gating_head,
     gating_refusal,
     read_gating,
     unreported,
@@ -330,6 +337,8 @@ class MergeQueueLoop:
         unpushable = self._unpushable(entry, staged)
         if unpushable is not None:
             return unpushable
+        if staged_by_another_queue(self.repo_root, self.workspace.slug, entry, staged.sha, lease):
+            staged = replace(staged, sha=lease)
         pushed = push_commit_as(
             self.repo_root, entry.pr_head_branch, staged.sha, base=entry.base_branch, lease=lease
         )
@@ -666,7 +675,7 @@ class MergeQueueLoop:
         started = entry.testing_started_at or entry.state_changed_at
         elapsed = utcnow() - comparable_utc(started)
         limit = timedelta(seconds=settings.merge_queue_check_timeout_seconds)
-        if elapsed > limit:
+        if elapsed > limit and not judged_locally(self.workspace.slug, entry):
             return self._stop(
                 entry,
                 MergeQueueState.TESTING,
@@ -681,7 +690,9 @@ class MergeQueueLoop:
             )
         try:
             pr = self.github.read_pull_request(entry.pr_number)
-            gating = gating_checks(self.github, entry.base_branch, gating_head(entry, pr))
+            gate = read_gate(
+                self.repo_root, self.workspace.slug, self.github, entry, pr, start=True
+            )
         except GitHubReadError as exc:
             self.report.errors.append(f"PR #{entry.pr_number}: {exc}")
             return self._hold(
@@ -699,6 +710,7 @@ class MergeQueueLoop:
                 f"PR #{entry.pr_number}'s head is {pr.head_sha[:12]}, not the staged "
                 f"{entry.staged_sha[:12]}",
             )
+        gating = gate.gating
         if not gating.contexts:
             return self._stop(
                 entry,
@@ -709,12 +721,21 @@ class MergeQueueLoop:
                 f"{gating_refusal(gating, entry.base_branch)}",
             )
         required = gating.contexts
-        readings = read_gating(pr.checks, required)
+        readings = read_gating(gate.checks, required)
         checks_json = json.dumps([reading.model_dump(mode="json") for reading in readings])
         failing = [r for r in readings if r.outcome is PullRequestCheckOutcome.FAILING]
         if failing:
-            return self._checks_failed(entry, pr, failing, checks_json)
-        missing = unreported(pr.checks, required)
+            return self._checks_failed(entry, gate, failing, checks_json)
+        if gate.lost:
+            return self._stop(
+                entry,
+                MergeQueueState.TESTING,
+                MergeQueueState.TIMED_OUT,
+                reason=MergeQueueStopReason.CHECKS_TIMED_OUT,
+                detail=f"the local checks on {entry.staged_sha[:12]} judged nothing: {gate.lost}",
+                checks_json=checks_json,
+            )
+        missing = unreported(gate.checks, required)
         if missing:
             return self._hold(
                 entry,
@@ -741,13 +762,13 @@ class MergeQueueLoop:
     def _checks_failed(
         self,
         entry: MergeQueueEntry,
-        pr: StagedPullRequest,
+        gate: Gate,
         failing: list[CheckReading],
         checks_json: str,
     ) -> bool:
         """Stop the entry, unless its run is still going or what failed was the runners."""
         try:
-            lost = rerun_lost_checks(self.github, {r.name: r.url for r in failing})
+            lost = rerun_lost_checks(gate.failures, {r.name: r.url for r in failing})
         except GitHubReadError as exc:
             self.report.errors.append(f"PR #{entry.pr_number}: {exc}")
             return self._hold(
@@ -775,7 +796,7 @@ class MergeQueueLoop:
                 detail=lost.detail,
                 **fields,
             )
-        log = self.github.failure_log(pr.checks)
+        log = gate.failures.failure_log(gate.checks)
         context = (lost.detail, failed_elsewhere(self.session, entry, log))
         return self._stop(
             entry,
@@ -1295,4 +1316,7 @@ def advance_workspace(session: Session, workspace: Workspace) -> CycleReport:
     repo_root = resolve_workspace_root(workspace)
     if not (repo_root / ".git").exists():
         return CycleReport(slug=workspace.slug)
-    return MergeQueueLoop(session, workspace).advance()
+    report = MergeQueueLoop(session, workspace).advance()
+    head = head_entry(session, workspace.id)
+    stop_superseded(workspace.slug, keep=head.staged_sha if head is not None else "")
+    return report

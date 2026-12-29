@@ -15,7 +15,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import merge_queue_requests
+from loregarden.services import merge_queue_gate, merge_queue_requests
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, transition
 from loregarden.services.merge_queue_github import StagedPullRequest
@@ -54,7 +54,10 @@ class _GitHub:
 
 @pytest.fixture(name="queue")
 def queue_fixture(client, isolated_db):
-    """A workspace ``mq`` with two entries: a testing head and a queued one behind it."""
+    """A workspace ``mq`` with two entries: a testing head and a queued one behind it.
+
+    Its repository does not exist, so what its commit declares is answered here: nothing.
+    """
     with Session(isolated_db) as session:
         ws = Workspace(slug="mq", name="mq", repo_path="/nonexistent")
         session.add(ws)
@@ -91,7 +94,9 @@ def queue_fixture(client, isolated_db):
             staged_sha="s" * 40,
             checks_json=json.dumps(recorded),
         )
-        return head.id, behind.id
+        ids = head.id, behind.id
+    with mock.patch.object(merge_queue_gate, "checks_at", return_value=None):
+        yield ids
 
 
 def test_an_empty_queue_is_an_empty_list_not_an_error(client, isolated_db):
