@@ -52,7 +52,7 @@ from loregarden.services.parallel_provider_refusal import (
     lane_refusal,
     moved_lanes_to_next_provider,
 )
-from loregarden.services.parallel_sole_lane import block_on_sole_lane
+from loregarden.services.parallel_sole_lane import block_on_blocked_lane
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.provider_errors import model_unavailable
@@ -756,7 +756,7 @@ def _hold_without_rework(
     if any(result.environment_fault for result in results):
         return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
     reports = [result.report for result in results]
-    blocked = block_on_sole_lane(session, ticket, orch_run, stage_key, reports, message)
+    blocked = block_on_blocked_lane(session, ticket, orch_run, stage_key, reports, message)
     if blocked is not None:
         return blocked
     if _genuinely_rejecting(results):

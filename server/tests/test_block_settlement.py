@@ -345,7 +345,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/parallel_stage.py:_park_on_usage_limit": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/parallel_sole_lane.py:block_on_sole_lane": (
+    "services/parallel_sole_lane.py:block_on_blocked_lane": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_provider_refusal.py:block_on_refused_model": (
