@@ -73,6 +73,7 @@ export function capacityStatus(overrides: Partial<DockerCapacityStatus> = {}): D
       external_cpus: 0,
       available: { cpus: 10, memory_mb: 28672, leases: 3 },
       available_after_load: { cpus: 10 },
+      memory: { total_mb: 65536, used_mb: 32768, swap_used_mb: 0, error: "" },
     },
     holders: [],
     waiting: [],

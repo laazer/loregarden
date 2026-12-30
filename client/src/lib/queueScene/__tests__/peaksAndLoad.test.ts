@@ -12,7 +12,7 @@ import {
   makeLeaseRow,
   makeMergeEntry,
   makeMergeOverview,
-  makePoolSummary,
+  makeHostSummary,
   makeQueueLane,
   makeShortfall,
   makeWaitingBoard,
@@ -27,10 +27,11 @@ describe("buildQueueScene — machine level (R7), depth/load separation (R8), me
       makeHealthyEmptyReads({
         capacity: sourceRead(
           makeCapacityStatus({
-            host: makePoolSummary({
+            host: makeHostSummary({
               ceiling: { cpus: 10, memory_mb: 20000, leases: 9, source: "probe", probed_at: null, error: "" },
               in_use: { cpus: 12, memory_mb: 10000, leases: 2 },
               external_cpus: 3,
+              memory: { total_mb: 32768, used_mb: 24576, swap_used_mb: 0, error: "" },
             }),
           }),
         ),
@@ -48,10 +49,10 @@ describe("buildQueueScene — machine level (R7), depth/load separation (R8), me
     });
     expect(healthy.machine.memory).toEqual({
       kind: "level",
-      used: 10000,
-      total: 20000,
-      fraction: 0.5,
-      basis: "booked by leases, not measured",
+      used: 24576,
+      total: 32768,
+      fraction: 0.75,
+      basis: "measured in use, reserved or not",
     });
     expect(healthy.machine.disk).toEqual({
       kind: "level",
@@ -65,8 +66,9 @@ describe("buildQueueScene — machine level (R7), depth/load separation (R8), me
       makeHealthyEmptyReads({
         capacity: sourceRead(
           makeCapacityStatus({
-            host: makePoolSummary({
+            host: makeHostSummary({
               ceiling: { cpus: 0, memory_mb: 0, leases: 0, source: "unknown", probed_at: null, error: "" },
+              memory: { total_mb: 32768, used_mb: null, swap_used_mb: 0, error: "could not read memory in use: no" },
             }),
           }),
         ),
@@ -75,7 +77,7 @@ describe("buildQueueScene — machine level (R7), depth/load separation (R8), me
       FIXED_NOW,
     );
     expect(zeroCeiling.machine.cpu).toEqual({ kind: "unavailable", reason: "no ceiling" });
-    expect(zeroCeiling.machine.memory).toEqual({ kind: "unavailable", reason: "no ceiling" });
+    expect(zeroCeiling.machine.memory).toEqual({ kind: "unavailable", reason: "could not read memory in use: no" });
     expect(zeroCeiling.machine.disk).toEqual({ kind: "unavailable", reason: "no ceiling" });
 
     const disabled = buildQueueScene(
@@ -101,12 +103,13 @@ describe("buildQueueScene — machine level (R7), depth/load separation (R8), me
         makeHealthyEmptyReads({
           capacity: sourceRead(
             makeCapacityStatus({
-              host: makePoolSummary({
+              host: makeHostSummary({
                 ceiling: { cpus: 12, memory_mb: 24576, leases: 9, source: "probe", probed_at: null, error: "" },
                 in_use: { cpus: cpusUsed, memory_mb: memUsed, leases: 2 },
                 external_cpus: extCpus,
                 available: { cpus: 12 - cpusUsed, memory_mb: 24576 - memUsed, leases: 7 },
                 available_after_load: { cpus: 12 - cpusUsed - extCpus },
+                memory: { total_mb: 24576, used_mb: memUsed, swap_used_mb: 0, error: "" },
               }),
               head_shortfall: [makeShortfall({ pool: "host", resource: "cpus", needed: 4, free: 2, outside_load: extCpus })],
               holders: [makeLeaseRow({ lease_id: "h1", pool: "host", status: "held" })],

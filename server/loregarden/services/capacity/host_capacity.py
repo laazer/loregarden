@@ -51,6 +51,13 @@ wait: an agent's 0.25-cpu lease is always held, so make's "nothing running"
 escape would rarely open, and a box that is always busy would otherwise starve
 the line. Claims under `host_load_gate_min_cpus` (agent runs, light services)
 are never held back: their wait budget is shorter than a busy afternoon.
+
+**Memory in use is measured too, and only shown.** `read_host_memory` is what the
+machine is using now, whoever is using it; the ledger knows only what jobs
+booked. On 2026-12-30 it held 12 GB of a 47 GB ceiling while the 64 GB machine
+was out of memory: one unreserved process had a 56 GB footprint, nearly all of
+it compressed or swapped, so even its resident size read 1.4 GB. No claim is
+held back by this figure; `HostMemory` says what counts as used.
 """
 
 from __future__ import annotations
@@ -281,6 +288,15 @@ def external_cpus(
     return ExternalLoad(cpus=round(max(0.0, busy * ncpu - held_cpus), 2))
 
 
+def _sysctl_into(name: bytes, value: ctypes.c_uint64 | ctypes.Structure) -> None:
+    """Fill `value` from macOS's `sysctlbyname`, raising OSError when it cannot."""
+    libc = _darwin_host().libc
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    if libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"sysctlbyname({name.decode()}) failed: {os.strerror(errno)}")
+
+
 def _read_physical_memory() -> int:
     """Physical memory in bytes, read in-process.
 
@@ -292,13 +308,179 @@ def _read_physical_memory() -> int:
     """
     if not _ON_DARWIN:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     value = ctypes.c_uint64(0)
-    size = ctypes.c_size_t(ctypes.sizeof(value))
-    if libc.sysctlbyname(b"hw.memsize", ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
-        errno = ctypes.get_errno()
-        raise OSError(errno, f"sysctlbyname(hw.memsize) failed: {os.strerror(errno)}")
+    _sysctl_into(b"hw.memsize", value)
     return value.value
+
+
+@dataclass(frozen=True)
+class HostMemory:
+    """What the machine's memory is doing now, in bytes; None is "could not be read".
+
+    `used` is what cannot be handed out without evicting somebody:
+
+    - macOS: app memory (anonymous pages less purgeable) + wired + the pages the
+      compressor occupies. That is Activity Monitor's "Memory Used". File cache
+      is left out, because the kernel drops it on demand; `top`'s "used" counts
+      it, so `top` reads higher.
+    - Linux: `MemTotal - MemAvailable`, which leaves out reclaimable cache too.
+      zram's pool is inside it, as the compressor is on macOS.
+
+    `swap_used` is beside it, not in it: swapped-out memory occupies the disk,
+    so a machine deep in swap can show the same `used` as a merely busy one.
+    The two are read separately and fail separately, each naming itself in
+    `error`.
+    """
+
+    total: int | None = None
+    used: int | None = None
+    swap_used: int | None = None
+    error: str = ""
+
+    def as_dict(self) -> dict[str, int | str | None]:
+        def mb(value: int | None) -> int | None:
+            return None if value is None else round(value / _BYTES_PER_MB)
+
+        return {
+            "total_mb": mb(self.total),
+            "used_mb": mb(self.used),
+            "swap_used_mb": mb(self.swap_used),
+            "error": self.error,
+        }
+
+
+_HOST_VM_INFO64 = 4  # <mach/host_info.h>
+_MEMINFO = "/proc/meminfo"
+
+
+class _VmStatistics64(ctypes.Structure):
+    """`struct vm_statistics64` of <mach/vm_statistics.h> up to its rev1 fields;
+    the kernel fills as much of a longer struct as the count passed asks for."""
+
+    _fields_ = [
+        ("free_count", ctypes.c_uint32),
+        ("active_count", ctypes.c_uint32),
+        ("inactive_count", ctypes.c_uint32),
+        ("wire_count", ctypes.c_uint32),
+        ("zero_fill_count", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("pageins", ctypes.c_uint64),
+        ("pageouts", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("cow_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable_count", ctypes.c_uint32),
+        ("speculative_count", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swapins", ctypes.c_uint64),
+        ("swapouts", ctypes.c_uint64),
+        ("compressor_page_count", ctypes.c_uint32),
+        ("throttled_count", ctypes.c_uint32),
+        ("external_page_count", ctypes.c_uint32),
+        ("internal_page_count", ctypes.c_uint32),
+        ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+    ]
+
+
+class _XswUsage(ctypes.Structure):
+    """`struct xsw_usage` of <sys/sysctl.h>, what `vm.swapusage` returns."""
+
+    _fields_ = [
+        ("total", ctypes.c_uint64),
+        ("avail", ctypes.c_uint64),
+        ("used", ctypes.c_uint64),
+        ("pagesize", ctypes.c_uint32),
+        ("encrypted", ctypes.c_uint32),
+    ]
+
+
+def _darwin_used_bytes(stats: _VmStatistics64, page_size: int) -> int:
+    app = stats.internal_page_count - stats.purgeable_count
+    return (app + stats.wire_count + stats.compressor_page_count) * page_size
+
+
+def _read_darwin_used() -> int:
+    host = _darwin_host()
+    stats = _VmStatistics64()
+    count = ctypes.c_uint32(ctypes.sizeof(stats) // ctypes.sizeof(ctypes.c_uint32))
+    status = host.libc.host_statistics64(
+        host.port, _HOST_VM_INFO64, ctypes.byref(stats), ctypes.byref(count)
+    )
+    if status != 0:
+        raise OSError(f"host_statistics64(HOST_VM_INFO64) returned kern_return_t {status}")
+    return _darwin_used_bytes(stats, os.sysconf("SC_PAGE_SIZE"))
+
+
+def _read_darwin_swap() -> int:
+    swap = _XswUsage()
+    _sysctl_into(b"vm.swapusage", swap)
+    return swap.used
+
+
+def _meminfo_difference(text: str, whole: str, free: str) -> int:
+    """`whole - free` of `/proc/meminfo`, in bytes. The file is in kB."""
+    fields: dict[str, int] = {}
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        if name in (whole, free):
+            fields[name] = int(rest.split()[0]) * 1024
+    missing = [name for name in (whole, free) if name not in fields]
+    if missing:
+        raise OSError(f"{_MEMINFO} has no {' or '.join(missing)}")
+    return fields[whole] - fields[free]
+
+
+def _read_meminfo() -> str:
+    with open(_MEMINFO, encoding="ascii") as handle:
+        return handle.read()
+
+
+def _read_used_memory() -> int:
+    if _ON_DARWIN:
+        return _read_darwin_used()
+    return _meminfo_difference(_read_meminfo(), "MemTotal", "MemAvailable")
+
+
+def _read_swap() -> int:
+    if _ON_DARWIN:
+        return _read_darwin_swap()
+    return _meminfo_difference(_read_meminfo(), "SwapTotal", "SwapFree")
+
+
+def read_host_memory(
+    *,
+    read_total: MemoryReader = _read_physical_memory,
+    read_used: MemoryReader = _read_used_memory,
+    read_swap: MemoryReader = _read_swap,
+) -> HostMemory:
+    """Measure memory now, for the board. A few system calls; nothing is spawned.
+
+    Zero swap is an answer. Zero memory, total or used, is not: no running
+    machine has it, so it is reported as a failed read.
+    """
+    errors: list[str] = []
+
+    def measure(name: str, read: MemoryReader, *, least: int) -> int | None:
+        try:
+            value = read()
+        except (OSError, ValueError, IndexError) as exc:
+            errors.append(f"could not read {name}: {exc}")
+            return None
+        if value < least:
+            errors.append(f"{name} read as {value} bytes")
+            return None
+        return value
+
+    total = measure("physical memory", read_total, least=1)
+    used = measure("memory in use", read_used, least=1)
+    swap_used = measure("swap in use", read_swap, least=0)
+    error = "; ".join(errors)
+    if error:
+        logger.warning("Host memory probe failed: %s", error)
+    return HostMemory(total=total, used=used, swap_used=swap_used, error=error)
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 /* The machine as one garden from above: raised beds for jobs, tilled ground
    where there is room, flagstones where there is not, a water channel for
-   memory, and the potting bench along the edge (WaitingBench.css). */
+   memory (MemoryBar.css), and the potting bench along the edge (WaitingBench.css). */
 
 .capacity-scene {
   container-type: inline-size;
@@ -210,29 +210,4 @@ span.plot-bed {
 
 .plot-sign > b {
   display: block;
-}
-
-.plots-memory {
-  display: flex;
-  align-items: center;
-  gap: 4px 10px;
-  padding: 0 12px 11px;
-  font-size: var(--fs-micro);
-  color: var(--txm);
-}
-
-.plots-memory-bar {
-  flex: 1 1 60px;
-  height: 10px;
-  border-radius: 5px;
-  overflow: hidden;
-  background: var(--soil);
-  box-shadow: inset 0 2px 3px color-mix(in srgb, var(--bg0) 80%, transparent);
-}
-
-.plots-memory-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 5px;
-  background: linear-gradient(var(--bll), color-mix(in srgb, var(--bll) 62%, var(--bg1)));
 }
