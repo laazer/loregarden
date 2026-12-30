@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { OrchestrationProfileView } from "../../../api/gateTypes";
 import type { StudioWorkflow, WorkflowUsageStats, WorkspaceSummary } from "../../../api/types";
-import { gateStudioPath } from "../../../lib/appNavigation";
+import { gateStudioPath, studioPath } from "../../../lib/appNavigation";
 import { useIndexSort, type IndexColumn } from "../../../lib/indexSort";
 import { formatRelativeAge } from "../../../lib/timestamps";
 import { matchesWorkflowFilter } from "../../../lib/workflowIndex";
@@ -19,6 +19,8 @@ import {
 } from "../StudioIndex";
 import { StudioWorkspacePicker } from "../StudioWorkspacePicker";
 import { foldsAway, gateIndexRows, sortGateRows, type GateIndexRow, type GateSortKey } from "./gateIndex";
+import { NothingYet } from "../../garden/GardenState";
+import { usePolledReadFailure } from "../../../hooks/usePolledReadFailure";
 
 const COLUMNS: IndexColumn<GateSortKey>[] = [
   { key: "name", label: "Workflow", numeric: false, first: "ascending" },
@@ -51,6 +53,7 @@ export function GateStudioIndex({
   usage: IndexQuery<WorkflowUsageStats[]>;
 }) {
   const [query, setQuery] = useState("");
+  const failure = usePolledReadFailure(workflows, workspace?.slug ?? "", Boolean(workflows.data)).blocking;
   const [unusedOpen, setUnusedOpen] = useState(false);
   const { sort, onSort } = useIndexSort<GateSortKey>({ key: "tickets", dir: "descending" });
 
@@ -91,11 +94,13 @@ export function GateStudioIndex({
     </StudioIndexFrame>
   );
 
-  if (workflows.isPending) return frame(<PaneSkeleton variant="list" label="Loading workflows…" />, workspace.slug);
-  if (workflows.isError || !workflows.data) {
-    return frame(<IndexLoadError what={`workflows for ${workspace.slug}`} query={workflows} />, workspace.slug);
+  if (failure) {
+    return frame(
+      <IndexLoadError what={`Workflows for ${workspace.slug}`} error={failure.error} query={workflows} />,
+      workspace.slug,
+    );
   }
-
+  if (!workflows.data) return frame(<PaneSkeleton variant="list" label="Loading workflows…" />, workspace.slug);
   const usageReady = Boolean(usage.data);
   const allRows = gateIndexRows(workflows.data, usage.data ?? [], workspace);
   const rows = sortGateRows(
@@ -112,7 +117,14 @@ export function GateStudioIndex({
     <>
       <IndexStatsWarning query={usage}>Ticket counts did not load</IndexStatsWarning>
       {allRows.length === 0 ? (
-        <p className="studio-index-empty">No workflows yet — create one in Workflow Studio.</p>
+        <NothingYet
+          title="No workflows yet"
+          action={
+            <Link className="btn-primary" to={studioPath("workflows")}>
+              Create one in Workflow Studio
+            </Link>
+          }
+        />
       ) : rows.length === 0 ? (
         <NoMatch noun="workflow" query={query} onClear={() => setQuery("")} />
       ) : (

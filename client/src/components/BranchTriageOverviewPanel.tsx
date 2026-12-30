@@ -20,6 +20,8 @@ import { TriageModelModal } from "./TriageModelModal";
 import { Button } from "./ui/Button";
 import { runtimeSummaryLabel } from "./WorkspaceRuntimeFields";
 import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 
 /** Coarse "2m ago" for a commit timestamp; precision past the day is noise here. */
 function commitAgo(iso: string): string {
@@ -110,7 +112,13 @@ export function BranchTriageOverviewPanel({
     queryKey: ["branch-triage-activity", workspaceSlug, branch],
     queryFn: () => fetchBranchActivity(workspaceSlug, branch),
     enabled: Boolean(workspaceSlug && branch),
+    meta: { suppressErrorToast: true },
   });
+  const activityFailure = usePolledReadFailure(
+    activity,
+    `${workspaceSlug} ${branch}`,
+    Boolean(activity.data),
+  ).blocking;
 
   // Bound for the runtime it carries, not to render turns — the dock owns those.
   const session = useBranchChatSession(workspaceSlug, branch);
@@ -276,16 +284,12 @@ export function BranchTriageOverviewPanel({
               <span className="branch-triage-activity-count">{commits.length}</span>
             ) : null}
           </div>
-          {activity.isLoading ? (
+          {activityFailure ? (
+            <LoadFailed line what="Recent commits" error={activityFailure.error} onRetry={activity.refetch} />
+          ) : activity.isLoading ? (
             <div className="branch-triage-empty">Reading history…</div>
-          ) : activity.error ? (
-            <div className="branch-triage-empty">
-              {activity.error instanceof Error
-                ? activity.error.message
-                : "Failed to load branch history"}
-            </div>
           ) : commits.length === 0 ? (
-            <div className="branch-triage-empty">No commits on this branch yet.</div>
+            <NothingYet line title="No commits on this branch yet" action={null} />
           ) : (
             <ul className="branch-triage-activity-list">
               {commits.map((commit) => (

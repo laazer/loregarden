@@ -223,7 +223,7 @@ it("shows Docker's own pool only while a container holds part of it", async () =
 
   await renderPanel(capacityStatus({ in_use: { cpus: 0, memory_mb: 0, leases: 0 } }));
   expect(screen.queryByRole("meter", { name: "Docker CPU" })).toBeNull();
-  expect(screen.getByText(/none is waiting for it/)).toBeInTheDocument();
+  expect(screen.getByText("No job is using the machine or waiting for it")).toBeInTheDocument();
 });
 
 it("says the ledger is off rather than drawing an empty machine", async () => {

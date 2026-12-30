@@ -4,6 +4,7 @@ import { runTime, type RecentRun } from "../../lib/homeNeedsYou";
 import { runStatusChip } from "../../lib/ticketStates";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** A feed is read at a glance; the rest is on the ticket. */
 const FEED_ROWS = 10;
@@ -23,13 +24,16 @@ export function HomeActivity({
   runs,
   now,
   loading,
-  error,
+  failure,
+  onRetry,
   onOpenTicket,
 }: {
   runs: readonly RecentRun[];
   now: Date;
   loading: boolean;
-  error: string | null;
+  /** The read failed with no runs to show. */
+  failure: { error: unknown } | null;
+  onRetry: () => Promise<unknown>;
   onOpenTicket: (ticketId: string) => void;
 }) {
   const shown = runs.slice(0, FEED_ROWS);
@@ -41,14 +45,18 @@ export function HomeActivity({
           Console →
         </Link>
       </div>
-      {error ? (
-        <p className="home-empty home-empty--error" role="status">
-          Couldn&apos;t load recent runs: {error}
-        </p>
+      {failure ? (
+        <LoadFailed line what="Recent runs" error={failure.error} onRetry={onRetry} />
       ) : !loading && shown.length === 0 ? (
-        <p className="home-empty">
-          No runs yet. A ticket's agent runs show up here as they finish.
-        </p>
+        <NothingYet
+          line
+          title="No runs yet"
+          action={
+            <Link className="btn-secondary btn-compact" to="/work-items">
+              Pick a ticket to run
+            </Link>
+          }
+        />
       ) : (
         <ul className="home-feed">
           {shown.map((run) => {

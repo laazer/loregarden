@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { duration } from "../../lib/duration";
-import { describeError, endSentence } from "../../state/toastStore";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** How a request was resolved, in the operator's words rather than the enum's. */
 const DECISION_LABELS: Record<string, string> = {
@@ -63,26 +63,25 @@ export function McpActivityFeed({ server }: { server?: string }) {
     return <div className="mcp-empty">Loading activity…</div>;
   }
   if (failure.blocking) {
-    // Today's copy said only "Could not load activity." — nothing the operator
-    // can act on. The reason is the whole value of this pane.
-    return (
-      <div className="mcp-empty" role="alert">
-        Could not load activity:{" "}
-        {endSentence(describeError(failure.blocking.error, "The telemetry endpoint did not answer."))}
-      </div>
-    );
+    return <LoadFailed line what="Activity" error={failure.blocking.error} onRetry={telemetry.refetch} />;
   }
 
   // Unreachable on a failure now, because the branch above took it: "No tool
   // calls recorded yet" over a failing read is a health claim about the
   // permission bridge that this surface cannot make.
   if (servers.length === 0 && recent.length === 0) {
+    // Only permission requests are recorded, so the title claims no more than that:
+    // an agent running with permissions bypassed calls tools and leaves nothing here.
     return (
-      <div className="mcp-empty">
-        {server ? `No calls to ${server} recorded yet.` : "No tool calls recorded yet."} Calls
-        are recorded when an agent asks permission, so runs with permissions bypassed do not
-        appear.
-      </div>
+      <NothingYet
+        line
+        title={
+          server
+            ? `No agent has asked permission to use ${server} yet`
+            : "No agent has asked permission to use a tool yet"
+        }
+        action={null}
+      />
     );
   }
 

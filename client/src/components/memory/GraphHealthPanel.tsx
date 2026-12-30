@@ -13,8 +13,10 @@ import { api } from "../../api/client";
 import { HEALTH_SHARES, type GraphHealthReport } from "../../api/memoryApi";
 import { HEALTH_SHARE_LABELS } from "../../lib/memoryHealth";
 import { formatLocalTimestamp } from "../../lib/timestamps";
-import { describeError, pushToast } from "../../state/toastStore";
+import { pushToast } from "../../state/toastStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 
 function Shares({ report }: { report: GraphHealthReport }) {
   const { current, previous, watch } = report;
@@ -54,8 +56,9 @@ export function GraphHealthPanel({ workspaceSlug }: { workspaceSlug: string }) {
   const report = useQuery({
     queryKey: ["memory-graph-health", workspaceSlug],
     queryFn: () => api.memoryGraphHealth(workspaceSlug),
-    meta: { errorTitle: "Load graph health" },
+    meta: { suppressErrorToast: true },
   });
+  const failure = usePolledReadFailure(report, workspaceSlug, Boolean(report.data)).blocking;
   const record = useMutation({
     meta: { errorTitle: "Record graph snapshot" },
     mutationFn: () => api.recordMemoryGraphHealth(workspaceSlug),
@@ -66,20 +69,12 @@ export function GraphHealthPanel({ workspaceSlug }: { workspaceSlug: string }) {
   });
 
   let body;
-  if (report.isLoading) {
-    body = <PaneSkeleton variant="list" rows={5} label="Measuring the graph…" />;
+  if (failure) {
+    body = <LoadFailed line what="Graph health" error={failure.error} onRetry={report.refetch} />;
   } else if (!report.data) {
-    body = (
-      <p className="memory-error" role="alert">
-        Could not measure the graph: {describeError(report.error, "the request failed")}.
-      </p>
-    );
+    body = <PaneSkeleton variant="list" rows={5} label="Measuring the graph…" />;
   } else if (report.data.current.figures.learnings === 0) {
-    body = (
-      <p className="memory-empty">
-        No live learnings in {workspaceSlug} yet, so there is no shape to measure.
-      </p>
-    );
+    body = <NothingYet line title={`No live learnings in ${workspaceSlug} yet`} action={null} />;
   } else {
     const { current, previous, notes } = report.data;
     body = (

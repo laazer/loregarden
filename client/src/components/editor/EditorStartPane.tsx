@@ -1,11 +1,11 @@
 import { useId, useState } from "react";
 
 import type { EditorChange, EditorChangesResponse } from "../../api/types";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { CHANGE_MARK } from "./editorChangeMarks";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 
 import "./EditorStartPane.css";
 
@@ -60,28 +60,31 @@ function ChangeRow({ change, onOpenFile }: { change: EditorChange; onOpenFile: (
 function ChangedFiles({
   changes,
   loading,
-  error,
+  failure,
+  onRetry,
   onOpenFile,
 }: {
   changes: EditorChangesResponse | undefined;
   loading: boolean;
-  error: unknown;
+  failure: { error: unknown } | null;
+  onRetry: () => Promise<unknown>;
   onOpenFile: (path: string) => void;
 }) {
   const headingId = useId();
   const [filter, setFilter] = useState("");
 
   let body;
-  if (loading) {
+  if (failure) {
+    body = <LoadFailed line what="This branch’s changes" error={failure.error} onRetry={onRetry} />;
+  } else if (loading) {
     body = <PaneSkeleton variant="list" label="Reading what this branch changed…" />;
-  } else if (error) {
-    body = <p className="editor-start-error">{describeError(error, "Couldn't read what this branch changed")}</p>;
   } else if (!changes || changes.files.length === 0) {
     body = (
-      <p className="editor-start-hint">
-        Nothing changed on {changes?.branch ?? "this branch"} since it left {changes?.base ?? "its base"}. Files you
-        edit here, saved or not yet committed, show up in this list.
-      </p>
+      <NothingYet
+        line
+        title={`Nothing changed on ${changes?.branch ?? "this branch"} since it left ${changes?.base ?? "its base"}`}
+        action={null}
+      />
     );
   } else {
     const needle = filter.trim().toLowerCase();
@@ -98,7 +101,7 @@ function ChangedFiles({
           />
         ) : null}
         {shown.length === 0 ? (
-          <p className="editor-start-hint">No changed file matches “{filter}”.</p>
+          <NoMatches line title={`No changed file matches “${filter}”`} onClear={() => setFilter("")} />
         ) : (
           <ul className="editor-start-list">
             {shown.map((change) => (
@@ -140,7 +143,7 @@ function RecentFiles({ recent, onOpenFile }: { recent: string[]; onOpenFile: (pa
         Recent
       </h2>
       {recent.length === 0 ? (
-        <p className="editor-start-hint">Files you open here appear in this list, newest first.</p>
+        <NothingYet line title="No files opened yet" action={null} />
       ) : (
         <ul className="editor-start-list">
           {recent.map((path) => {
@@ -170,19 +173,21 @@ function RecentFiles({ recent, onOpenFile }: { recent: string[]; onOpenFile: (pa
 export function EditorStartPane({
   changes,
   changesLoading,
-  changesError,
+  changesFailure,
+  onRetryChanges,
   recent,
   onOpenFile,
 }: {
   changes: EditorChangesResponse | undefined;
   changesLoading: boolean;
-  changesError: unknown;
+  changesFailure: { error: unknown } | null;
+  onRetryChanges: () => Promise<unknown>;
   recent: string[];
   onOpenFile: (path: string) => void;
 }) {
   return (
     <div className="editor-start">
-      <ChangedFiles changes={changes} loading={changesLoading} error={changesError} onOpenFile={onOpenFile} />
+      <ChangedFiles changes={changes} loading={changesLoading} failure={changesFailure} onRetry={onRetryChanges} onOpenFile={onOpenFile} />
       <RecentFiles recent={recent} onOpenFile={onOpenFile} />
     </div>
   );

@@ -281,13 +281,13 @@ describe("HomePage", () => {
       expect(within(section).getAllByRole("listitem")).toHaveLength(2);
     });
 
-    it("says what would be here when nothing needs you", async () => {
+    it("says when nothing needs you", async () => {
       renderHome();
 
       const section = await screen.findByRole("region", { name: "Needs you" });
       expect(
         await within(section).findByText(
-          "Nothing needs you. Approvals, runs that failed today, tickets waiting on a person, and finished tickets whose ship is not green show up here.",
+          "Nothing needs you",
         ),
       ).toBeInTheDocument();
     });
@@ -521,7 +521,7 @@ describe("HomePage", () => {
       renderHome();
 
       const section = await screen.findByRole("region", { name: "Needs you" });
-      expect(await within(section).findByText(/Couldn't load ships: network down/)).toBeInTheDocument();
+      expect(await within(section).findByText("Ships didn’t load")).toBeInTheDocument();
       expect(within(section).queryByText(/Nothing needs you/)).not.toBeInTheDocument();
     });
 
@@ -600,7 +600,9 @@ describe("HomePage", () => {
       renderHome();
 
       const section = await screen.findByRole("region", { name: "Needs you" });
-      expect(await within(section).findByText(/Couldn't load approvals/)).toBeInTheDocument();
+      expect(await within(section).findByText("Approvals didn’t load")).toBeInTheDocument();
+      // The headline count is unknown, not zero.
+      expect(screen.getByText("need you").nextElementSibling).toHaveTextContent("—");
       expect(within(section).queryByText(/Nothing needs you/)).not.toBeInTheDocument();
     });
   });
@@ -610,7 +612,7 @@ describe("HomePage", () => {
       renderHome();
 
       const section = await screen.findByRole("region", { name: "Running now" });
-      expect(within(section).getByText(/Nothing running; 3 lanes free/)).toBeInTheDocument();
+      expect(within(section).getByText("Nothing is running; 3 lanes are free")).toBeInTheDocument();
     });
   });
 
@@ -771,6 +773,6 @@ describe("HomePage", () => {
     renderHome();
 
     const panel = await screen.findByLabelText("Machine capacity");
-    expect(await within(panel).findByText(/ledger down/)).toBeInTheDocument();
+    expect(await within(panel).findByText("Machine capacity didn’t load")).toBeInTheDocument();
   });
 });

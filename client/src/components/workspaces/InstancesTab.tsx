@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { localInstancesApi } from "../../api/localInstancesApi";
@@ -10,6 +10,9 @@ import { LocalInstanceLaunchForm } from "../LocalInstanceLaunchForm";
 import { LocalInstanceRow } from "../LocalInstanceRow";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../ui/StaleReadNotice";
 
 const ALL = "";
 const STATES: LocalInstanceState[] = ["starting", "ready", "stalled", "exited"];
@@ -34,6 +37,9 @@ export function InstancesTab() {
   const [workspace, setWorkspace] = useState(ALL);
   const [state, setState] = useState<LocalInstanceState | typeof ALL>(ALL);
   const { instances, templates, launch, stop, stopping, targetName } = useLocalInstances(true);
+  const failure = usePolledReadFailure(instances, "instances", Boolean(instances.data?.instances.length));
+  const templatesFailure = usePolledReadFailure(templates, "templates", Boolean(templates.data)).blocking;
+  const launchTitle = useRef<HTMLHeadingElement>(null);
   const workspaces = useQuery({
     queryKey: WORKSPACE_TEMPLATES_KEY,
     queryFn: localInstancesApi.workspaceTemplates,
@@ -86,7 +92,7 @@ export function InstancesTab() {
       <section className="instances-running" aria-labelledby="instances-running-title" aria-busy={instances.isPending}>
         <header className="instances-running-head">
           <h2 id="instances-running-title">
-            Running <span className="instances-count">{running}</span>
+            Running {instances.data ? <span className="instances-count">{running}</span> : null}
           </h2>
           <div className="instances-filters">
             <label className="visually-hidden" htmlFor={workspaceFilterId}>
@@ -118,30 +124,47 @@ export function InstancesTab() {
             </Select>
           </div>
         </header>
-        {instances.error && (
-          <p className="instances-error" role="alert">
-            Could not load instances: {instances.error.message}
-            {instances.data ? " — showing the last list that loaded." : ""}
-          </p>
-        )}
+        {failure.stale ? (
+          <StaleReadNotice
+            lead="This list may be out of date: the last refresh failed."
+            error={failure.stale.error}
+            fallback="The server did not answer."
+          />
+        ) : null}
         {instances.data?.unreadable.map((bad) => (
           <p key={bad.path} className="instances-error">
             Unreadable registry record {bad.path}: {bad.error}
           </p>
         ))}
-        {instances.isPending && !instances.error ? (
+        {failure.blocking ? (
+          <LoadFailed line what="Instances" error={failure.blocking.error} onRetry={instances.refetch} />
+        ) : instances.isPending ? (
           <div className="local-instances-list" aria-label="Loading instances">
             <div className="local-instances-skeleton" />
             <div className="local-instances-skeleton" />
           </div>
         ) : live.length === 0 && instances.data ? (
-          <p className="modal-hint">
-            {total === 0 || (exited.length > 0 && state === ALL)
-              ? "Nothing is running. Main servers appear once started with `task server`; launch anything else with “Launch an instance”."
-              : exited.length > 0
-                ? "Only exited instances match, below."
-                : "No instance matches these filters."}
-          </p>
+          total === 0 || (exited.length > 0 && state === ALL) ? (
+            <NothingYet
+              line
+              title="Nothing is running"
+              action={
+                <Button variant="secondary" compact onClick={() => launchTitle.current?.focus()}>
+                  Launch an instance
+                </Button>
+              }
+            />
+          ) : (
+            <NoMatches
+              line
+              title={exited.length > 0 ? "Only exited instances match, below" : "No instance matches these filters"}
+              clearLabel="Clear the filters"
+              onClear={() => {
+                setWorkspace(ALL);
+                setState(ALL);
+              }}
+            />
+          )
         ) : (
           list(live)
         )}
@@ -165,18 +188,21 @@ export function InstancesTab() {
       </section>
 
       <section className="instances-launch" aria-labelledby="instances-launch-title">
-        <h2 id="instances-launch-title">Launch an instance</h2>
-        {templates.error ? (
-          <p className="instances-error" role="alert">
-            Could not load templates: {templates.error.message}
-          </p>
+        <h2 id="instances-launch-title" ref={launchTitle} tabIndex={-1}>Launch an instance</h2>
+        {templatesFailure ? (
+          <LoadFailed line what="Templates" error={templatesFailure.error} onRetry={templates.refetch} />
         ) : !templates.data ? (
           <div className="local-instances-skeleton" aria-label="Loading templates" />
         ) : launchable.length === 0 ? (
-          <p className="modal-hint">
-            {workspace === ALL ? "No workspace has" : `${selected?.name ?? workspace} has`} a launchable template yet.{" "}
-            <Link to={workspacesPath("workspaces")}>Add one on the Workspaces tab.</Link>
-          </p>
+          <NothingYet
+            line
+            title={`${workspace === ALL ? "No workspace has" : `${selected?.name ?? workspace} has no`} ${workspace === ALL ? "a launchable" : "launchable"} template yet`}
+            action={
+              <Link className="btn-secondary btn-compact" to={workspacesPath("workspaces")}>
+                Add one
+              </Link>
+            }
+          />
         ) : (
           <LocalInstanceLaunchForm
             key={workspace}

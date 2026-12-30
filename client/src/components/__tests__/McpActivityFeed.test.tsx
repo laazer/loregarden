@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { api } from "../../api/client";
 import { ApiError } from "../../api/http";
@@ -52,14 +52,14 @@ function renderPollingFeed(server?: string) {
 
 beforeEach(() => jest.clearAllMocks());
 
-it("explains why an empty feed may not mean no activity", async () => {
+it("claims no more than it knows when the feed is empty", async () => {
   // Bypassed runs have no permission bridge, so they record nothing. Saying
-  // "no calls" without that caveat would be a misleading zero.
+  // "no calls" would be a misleading zero; only permission requests are counted.
   mockApi.mcpTelemetry.mockResolvedValue(mcpTelemetry());
 
   renderFeed();
   expect(
-    await screen.findByText(/runs with permissions bypassed do not appear/i),
+    await screen.findByText("No agent has asked permission to use a tool yet"),
   ).toBeInTheDocument();
 });
 
@@ -124,7 +124,7 @@ it("reports a failure rather than showing an empty feed", async () => {
   mockApi.mcpTelemetry.mockRejectedValue(new Error("boom"));
 
   renderFeed();
-  expect(await screen.findByText(/could not load activity/i)).toBeInTheDocument();
+  expect(await screen.findByText("Activity didn’t load")).toBeInTheDocument();
 });
 
 /**
@@ -199,8 +199,8 @@ describe("a failed 5s poll over a feed already on screen", () => {
 
     await poll();
 
-    expect(screen.queryByText(/No tool calls recorded yet/)).toBeNull();
-    expect(screen.queryByText(/runs with permissions bypassed do not appear/)).toBeNull();
+    expect(screen.queryByText(/No agent has asked permission/)).toBeNull();
+    expect(screen.queryByText("No agent has asked permission to use a tool yet")).toBeNull();
   });
 
   it("R3-6 — leaves focus where it was across the failed poll (UX3(d))", async () => {
@@ -250,18 +250,18 @@ describe("a feed read that had nothing to lose", () => {
     mockApi.mcpTelemetry.mockResolvedValue(mcpTelemetry());
 
     const { poll } = renderPollingFeed();
-    await screen.findByText(/runs with permissions bypassed do not appear/);
+    await screen.findByText("No agent has asked permission to use a tool yet");
 
     failNextTelemetryRead();
 
     await poll();
 
-    expect(screen.getByRole("alert")).toHaveTextContent(FEED_REASON);
-    expect(screen.queryByText(/No tool calls recorded yet/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Activity didn’t load");
+    expect(screen.queryByText(/No agent has asked permission/)).toBeNull();
     expect(screen.queryByTestId("mcp-refresh-failed")).toBeNull();
   });
 
-  it("R3-3 — a first-load failure names the reason, not a bare 'Could not load activity.'", async () => {
+  it("R3-3 — a first-load failure keeps the reason a click away", async () => {
     // AC2: today's copy says nothing the operator can act on. The reason comes
     // from `endSentence(describeError(error, fallback))`, so a rejection with
     // no message of its own still names the endpoint.
@@ -270,18 +270,19 @@ describe("a feed read that had nothing to lose", () => {
     renderPollingFeed();
 
     const pane = await screen.findByRole("alert");
-    expect(pane).toHaveTextContent("Could not load activity");
-    expect(pane).toHaveTextContent(`${FEED_REASON}.`);
+    expect(pane).toHaveTextContent("Activity didn’t load");
+    fireEvent.click(within(pane).getByRole("button", { name: /^See the error/ }));
+    expect(screen.getByText(FEED_REASON)).toBeInTheDocument();
   });
 
-  it("R3-3 — a first-load failure with no message falls back to naming the endpoint", async () => {
+  it("R3-3 — a first-load failure with no message says that no reason was given", async () => {
     mockApi.mcpTelemetry.mockRejectedValue(null);
 
     renderPollingFeed();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The telemetry endpoint did not answer.",
-    );
+    const pane = await screen.findByRole("alert");
+    fireEvent.click(within(pane).getByRole("button", { name: /^See the error/ }));
+    expect(screen.getByText("The request failed without saying why.")).toBeInTheDocument();
   });
 
   it("R3-5 — a successful empty read is still the empty state, with no alert and no notice", async () => {
@@ -291,7 +292,7 @@ describe("a feed read that had nothing to lose", () => {
 
     renderPollingFeed();
 
-    await screen.findByText(/runs with permissions bypassed do not appear/);
+    await screen.findByText("No agent has asked permission to use a tool yet");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
   });
