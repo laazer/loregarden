@@ -51,7 +51,8 @@ export interface WaitingRow {
   text: string;
   /** Only on a parked ticket's own wait: the row the actions change. */
   wait?: WaitDetail;
-  block_kind?: string;
+  /** On a blocked ticket; null when nothing classified the block. */
+  block_kind?: string | null;
   approval_id?: string;
   /** On a blocking ticket: how many open tickets wait for it. */
   held_count?: number;
