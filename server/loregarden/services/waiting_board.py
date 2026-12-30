@@ -9,10 +9,16 @@ Five sources hold that answer, and each one lands in exactly one place:
 | an open `person` wait                      | -                   | you           |
 | an open `ticket` wait                      | -                   | ticket        |
 | an open `external` wait                    | -                   | outside       |
-| a blocked ticket, `human_action`/`decision`| -                   | you           |
+| a blocked ticket only a person can clear   | -                   | you           |
 | an open operator question                  | -                   | you           |
 | a blocked ticket, `tickets`                | -                   | ticket        |
 | unmet dependency edges                     | -                   | ticket        |
+
+Whether a block is a person's is `blocked_on`'s answer, not a list of kinds kept
+here: one that named `human_action` and `decision` left ten live tickets off the
+page on 2026-12-30 (`conflict`, and `work` with no re-run left). Two blocks are
+left to the row that already carries them: `answers`, by its open question, and
+an agent's block held by a prerequisite, by its blocker.
 
 Dependency edges are counted per blocking ticket: on 2026-12-22 the live
 loregarden workspace held 582 open edges from 263 blockers, so one row per
@@ -27,15 +33,17 @@ west of Greenwich.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Container
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
 from loregarden.models.domain import Ticket, TicketDependency, TicketState, Workspace, utcnow
-from loregarden.models.domain.block_kinds import BlockKind
+from loregarden.models.domain.block_kinds import BlockedOn, BlockKind
 from loregarden.models.domain.enums import comparable_utc
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.wait_tables import AwaitedPullRequestState, TicketWait, WaitKind
+from loregarden.services.blocked_on import blocked_on_map
 from loregarden.services.operator_questions import (
     open_workspace_questions,
     question_meta,
@@ -69,12 +77,6 @@ _UNDATED_GROUP = {
     WaitKind.EXTERNAL: WaitingGroup.OUTSIDE,
     # A date wait always has a wake date, so it is never undated; kept total.
     WaitKind.DATE: WaitingGroup.YOU,
-}
-
-_BLOCK_GROUP = {
-    BlockKind.HUMAN_ACTION: WaitingGroup.YOU,
-    BlockKind.DECISION: WaitingGroup.YOU,
-    BlockKind.TICKETS: WaitingGroup.TICKET,
 }
 
 
@@ -149,16 +151,48 @@ def open_waits(session: Session, workspace_id: str) -> list[tuple[TicketWait, Ti
     return [(wait, ticket) for wait, ticket in rows]
 
 
-def _blocked(session: Session, workspace_id: str) -> list[Ticket]:
-    return list(
+def _block_group(ticket: Ticket, answer: BlockedOn | None, asked: bool) -> WaitingGroup | None:
+    """Where a blocked ticket goes; None when no one owes it or another row carries it."""
+    if ticket.block_kind is BlockKind.TICKETS:
+        return WaitingGroup.TICKET
+    if ticket.block_kind is BlockKind.ANSWERS and asked:
+        return None
+    return WaitingGroup.YOU if answer is BlockedOn.PERSON else None
+
+
+def _blocked_rows(
+    session: Session, workspace_id: str, asked: Container[str]
+) -> list[tuple[WaitingGroup, dict]]:
+    """A row per blocked ticket the page lists; ``asked`` holds tickets with an open question."""
+    tickets = list(
         session.exec(
             select(Ticket).where(
-                Ticket.workspace_id == workspace_id,
-                Ticket.state == TicketState.BLOCKED,
-                col(Ticket.block_kind).in_(list(_BLOCK_GROUP)),
+                Ticket.workspace_id == workspace_id, Ticket.state == TicketState.BLOCKED
             )
         ).all()
     )
+    answers = blocked_on_map(session, tickets)
+    rows: list[tuple[WaitingGroup, dict]] = []
+    for ticket in tickets:
+        group = _block_group(ticket, answers.get(ticket.id), ticket.id in asked)
+        if group is None:
+            continue
+        kind = ticket.block_kind.value if ticket.block_kind else None
+        rows.append(
+            (
+                group,
+                {
+                    "key": f"blocked-{ticket.id}",
+                    "source": WaitSource.BLOCKED.value,
+                    "ticket": _ref(ticket),
+                    "text": _first_line(ticket.blocking_issues)
+                    or kind
+                    or "Blocked, with no reason recorded",
+                    "block_kind": kind,
+                },
+            )
+        )
+    return rows
 
 
 def _blockers(session: Session, workspace_id: str) -> list[tuple[Ticket, int]]:
@@ -207,19 +241,6 @@ def waiting_board(
         else:
             groups[_undated_group(wait)].append(row)
 
-    for ticket in _blocked(session, workspace.id):
-        if ticket.block_kind is None:  # the query selects only _BLOCK_GROUP's kinds
-            continue
-        groups[_BLOCK_GROUP[ticket.block_kind]].append(
-            {
-                "key": f"blocked-{ticket.id}",
-                "source": WaitSource.BLOCKED.value,
-                "ticket": _ref(ticket),
-                "text": _first_line(ticket.blocking_issues) or ticket.block_kind.value,
-                "block_kind": ticket.block_kind.value,
-            }
-        )
-
     questions = open_workspace_questions(session, workspace.id)
     asked = {
         t.id: t
@@ -227,6 +248,8 @@ def waiting_board(
             select(Ticket).where(col(Ticket.id).in_({q.ticket_id for q in questions}))
         ).all()
     }
+    for group, row in _blocked_rows(session, workspace.id, asked):
+        groups[group].append(row)
     for question in questions:
         if question.ticket_id not in asked:
             continue

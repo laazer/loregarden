@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import pytest
 from loregarden.models.domain import (
+    BlockedOn,
+    StageStatus,
     Ticket,
     TicketDependency,
     TicketState,
@@ -21,6 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.models.domain.wait_tables import TicketWait, WaitKind, WaitSettlement
+from loregarden.services.blocked_on import blocked_on_map
 from loregarden.services.operator_questions import ask_operator
 from loregarden.services.waiting_board import waiting_board
 from sqlmodel import Session
@@ -30,6 +33,10 @@ from tests.test_operator_questions import (
 )
 
 _NOW = datetime(2027, 1, 18, 9, 0, tzinfo=timezone.utc)
+
+
+#: A blocked stage a re-run could still clear; without one a work block is a person's.
+_RETRYABLE = {"workflow_stage_key": "implement", "workflow_stage_status": StageStatus.BLOCKED}
 
 
 def _make(session: Session, workspace_id: str, name: str, state: TicketState, **fields) -> Ticket:
@@ -109,8 +116,8 @@ def seeded(db_session: Session, ticket: Ticket) -> dict[str, Ticket]:
     )
     t["decision"] = _make(db_session, ws, "decision", blocked, block_kind=BlockKind.DECISION)
     t["on_tickets"] = _make(db_session, ws, "on-tickets", blocked, block_kind=BlockKind.TICKETS)
-    # Blocked on its own work: an agent's to fix, not waiting on anyone.
-    t["work"] = _make(db_session, ws, "work", blocked, block_kind=BlockKind.WORK)
+    # Blocked on its own work with a re-run left: an agent's to fix, not waiting on anyone.
+    t["work"] = _make(db_session, ws, "work", blocked, block_kind=BlockKind.WORK, **_RETRYABLE)
     # One blocker holding two open dependents and a closed one; a second holding one.
     t["blocker"] = _make(db_session, ws, "blocker", TicketState.IN_PROGRESS)
     t["small_blocker"] = _make(db_session, ws, "small-blocker", TicketState.BACKLOG)
@@ -222,6 +229,48 @@ def test_a_blocked_row_reads_the_first_line_of_its_block(db_session, seeded):
     [human] = [r for r in board["groups"]["you"] if r["ticket"]["id"] == seeded["human"].id]
     assert human["text"] == "Rotate the deploy key"
     assert human["block_kind"] == "human_action"
+
+
+@pytest.mark.parametrize("retryable", [False, True])
+@pytest.mark.parametrize("kind", [None, *BlockKind])
+def test_every_block_on_a_person_is_listed_once_under_you(db_session, ticket, kind, retryable):
+    """The page kept its own list of a person's kinds, so `conflict` and spent work
+    blocks were on nobody's list. Enumerated, so a new kind is covered on arrival."""
+    fields = _RETRYABLE if retryable else {}
+    blocked = _make(
+        db_session, ticket.workspace_id, "b", TicketState.BLOCKED, block_kind=kind, **fields
+    )
+    answer = blocked_on_map(db_session, [blocked])[blocked.id]
+
+    board = waiting_board(db_session, db_session.get(Workspace, ticket.workspace_id), now=_NOW)
+
+    expected = {BlockedOn.PERSON: ["you"], BlockedOn.TICKETS: ["ticket"], BlockedOn.AGENT: []}
+    assert _where(board, blocked, "blocked") == expected[answer]
+    assert all(row["text"] for row in board["groups"]["you"])
+
+
+def test_a_block_waiting_for_answers_is_listed_by_its_question_alone(db_session, ticket):
+    ask_operator(db_session, ticket, _request())
+    ticket.state, ticket.block_kind = TicketState.BLOCKED, BlockKind.ANSWERS
+    db_session.add(ticket)
+    db_session.commit()
+
+    board = waiting_board(db_session, db_session.get(Workspace, ticket.workspace_id), now=_NOW)
+
+    assert [r["source"] for r in board["groups"]["you"]] == ["question"]
+
+
+def test_a_block_held_by_a_prerequisite_is_listed_by_its_blocker_alone(db_session, ticket):
+    ws = ticket.workspace_id
+    blocker = _make(db_session, ws, "blocker", TicketState.IN_PROGRESS)
+    held = _make(db_session, ws, "held", TicketState.BLOCKED, block_kind=BlockKind.WORK)
+    db_session.add(TicketDependency(ticket_id=held.id, depends_on_ticket_id=blocker.id))
+    db_session.commit()
+
+    board = waiting_board(db_session, db_session.get(Workspace, ws), now=_NOW)
+
+    assert _places_of_ticket(board, held) == []
+    assert _where(board, blocker, "prerequisite") == ["ticket"]
 
 
 def test_the_endpoint_serves_the_board_and_refuses_an_unknown_workspace(client):
