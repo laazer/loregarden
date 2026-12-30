@@ -87,5 +87,5 @@ test("a search with nothing to add says so", async () => {
   mockApi.initiativeMemberCandidates.mockResolvedValue([]);
   renderPanel();
   await userEvent.type(await screen.findByLabelText("Track a ticket"), "zz");
-  expect(await screen.findByText(/Nothing matches “zz”/)).toBeInTheDocument();
+  expect(await screen.findByText(/matches “zz”/)).toBeInTheDocument();
 });

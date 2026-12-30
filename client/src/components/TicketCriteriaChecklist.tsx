@@ -7,6 +7,7 @@ import {
   newCriterionDraft,
   type CriterionDraft,
 } from '../lib/criterionDrafts';
+import { NothingYet } from "./garden/GardenState";
 
 function progressLabel(done: number, total: number): string {
   return `${done} of ${total} done`;
@@ -37,7 +38,7 @@ export function TicketCriteriaView({ criteria, checked, onToggle, disabled = fal
       </div>
       {lockedHint && <p className="modal-hint">{lockedHint}</p>}
       {criteria.length === 0 ? (
-        !lockedHint && <p className="modal-hint ticket-empty-hint">No acceptance criteria yet. Edit the ticket to add some.</p>
+        !lockedHint && <NothingYet line title="No acceptance criteria on this ticket yet" action={null} />
       ) : (
         <ul className="ticket-ac-list" aria-label="Acceptance criteria">
           {criteria.map((criterion, index) => {
@@ -143,7 +144,7 @@ export function TicketCriteriaEditor({ rows, onChange, disabled = false, lockedH
       </div>
       {lockedHint && <p className="modal-hint">{lockedHint}</p>}
       {rows.length === 0 ? (
-        <p className="modal-hint ticket-empty-hint">No acceptance criteria yet.</p>
+        <NothingYet line title="No acceptance criteria yet" action={null} />
       ) : (
         <ul className="ticket-ac-list" aria-label="Acceptance criteria">
           {rows.map((row, index) => (

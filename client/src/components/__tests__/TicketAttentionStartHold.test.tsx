@@ -334,8 +334,8 @@ describe("where Add criteria lands", () => {
  * action actually uses.
  */
 
-const EDITOR_EMPTY = "No acceptance criteria yet.";
-const READ_MODE_EMPTY = "No acceptance criteria yet. Edit the ticket to add some.";
+const EDITOR_EMPTY = "No acceptance criteria yet";
+const READ_MODE_EMPTY = "No acceptance criteria on this ticket yet";
 const EDITOR_HINT = "Enter adds a criterion below; Backspace on an empty one removes it.";
 
 function heldTicket(over: Partial<TicketDetail> = {}): TicketDetail {
@@ -452,7 +452,6 @@ describe("AC2 — the empty state of an editor opened on a piece with no criteri
     await clickAddCriteria();
 
     const empty = await screen.findByText(EDITOR_EMPTY);
-    expect(empty).toHaveClass("modal-hint", "ticket-empty-hint");
     expect(empty.getAttribute("style") ?? "").not.toContain("--red");
     expect(empty.closest('[role="alert"]')).toBeNull();
   });

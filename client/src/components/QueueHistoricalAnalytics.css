@@ -83,21 +83,6 @@
   font-size: var(--fs-small);
 }
 
-.analytics-empty {
-  padding: 32px;
-  text-align: center;
-}
-
-.analytics-empty p {
-  margin: 8px 0;
-  color: var(--txl);
-  font-size: var(--fs-small);
-}
-
-.empty-hint {
-  font-size: var(--fs-micro);
-}
-
 .analytics-grid {
   display: grid;
   grid-template-columns: 1fr;

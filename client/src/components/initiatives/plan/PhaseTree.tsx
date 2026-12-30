@@ -5,6 +5,7 @@ import type { TicketSummary } from "../../../api/types";
 import { ticketStateLabel } from "../../../lib/ticketStates";
 import { peekTicket } from "../../../state/ticketPeekStore";
 import { Button } from "../../ui/Button";
+import { NothingYet } from "../../garden/GardenState";
 
 /** Children drawn per level before "Show all", as the board caps its columns: a phase can hold eighty tickets. */
 const SHOWN = 12;
@@ -117,9 +118,9 @@ export function PhaseTree({
   const kids = childrenOf.get(root.id) ?? [];
   if (kids.length === 0) {
     return (
-      <p className="plan-muted" id={id}>
-        Nothing under {root.external_id} yet.
-      </p>
+      <div id={id}>
+        <NothingYet line title={`Nothing under ${root.external_id} yet`} action={null} />
+      </div>
     );
   }
   return (

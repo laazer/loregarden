@@ -92,11 +92,6 @@
   text-align: center;
 }
 
-.ap-state--inline {
-  min-height: 0;
-  padding: 28px 16px;
-}
-
 .ap-state-title {
   font-family: var(--ui);
   font-size: var(--fs-body);

@@ -50,7 +50,7 @@ it("lists a split with links to the ticket it happened on and the ticket it made
 
 it("on a tree root, says what would be listed when nothing has been decided", async () => {
   renderPanel([], true);
-  expect(await screen.findByText(/Nothing yet\./)).toBeInTheDocument();
+  expect(await screen.findByText("Nothing decided without you yet")).toBeInTheDocument();
 });
 
 it("elsewhere, renders nothing when nothing has been decided", async () => {
@@ -73,7 +73,7 @@ it("elsewhere, renders nothing when nothing has been decided", async () => {
 
 it("names the failure instead of showing an empty list", async () => {
   renderPanel(new ApiError(500, "boom"), true);
-  expect(await screen.findByRole("status")).toHaveTextContent(/Could not load the decisions/);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Decisions made without you didn’t load");
 });
 
 it.each([

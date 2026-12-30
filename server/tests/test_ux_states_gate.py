@@ -884,3 +884,76 @@ def test_machine_text_already_on_an_untouched_line_does_not_block_the_change(rep
     _git(repo, "commit", "-qm", "before the rule")
     _write(repo, "A.tsx", body + "export const B = 1;\n")
     assert _run(repo).returncode == 0
+
+
+# --------------------------------------------------------------------------- #
+# 11. an empty or failed read uses the shared states
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def garden_repo(repo: Path) -> Path:
+    """The same workspace, with the shared states a finding would send its reader to."""
+    states = repo / "client" / "src" / "components" / "garden"
+    states.mkdir(parents=True)
+    (states / "GardenState.tsx").write_text("export const LoadFailed = () => null;\n")
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("markup", "use"),
+    [
+        ("<p>Could not load the sessions: {reason}</p>", "LoadFailed"),
+        ("<div>Couldn&apos;t read this folder.</div>", "LoadFailed"),
+        ("<p>No sessions yet. Ask something.</p>", "NothingYet"),
+        ("<p>\n    Nothing has run for this ticket\n    yet.\n  </p>", "NothingYet"),
+        ("<p>No session matches “{query}”.</p>", "NoMatches"),
+        ('<p>{query ? `No chats match ${query}` : "All of them"}</p>', "NoMatches"),
+        ('<p>{message ?? "No messages yet."}</p>', "NothingYet"),
+    ],
+    ids=["failed", "failed-entity", "empty", "empty-wrapped", "filtered", "ternary", "fallback"],
+)
+def test_a_state_worded_by_hand_is_reported_with_its_replacement(
+    garden_repo: Path, markup: str, use: str
+):
+    _write(garden_repo, "A.tsx", f"export const A = () => (\n  {markup}\n);\n")
+    result = _run(garden_repo)
+    assert result.returncode == 1
+    assert f"<{use}>" in _findings(result)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<NothingYet title="No sessions yet" action={null} />',
+        "<p>Could not save the settings.</p>",
+        "<td>No milestone</td>",
+        '<option value="">No branches yet</option>',
+        '<p title="No sessions yet">Sessions</p>',
+        "<p>Not checked yet</p>",
+        "<div>no run history yet</div>",
+    ],
+    ids=["shared", "failed-action", "value", "option", "attribute", "other-yet", "caption"],
+)
+def test_a_shared_state_or_a_plain_value_passes(garden_repo: Path, markup: str):
+    _write(garden_repo, "A.tsx", f"export const A = () => {markup};\n")
+    result = _run(garden_repo)
+    assert result.returncode == 0, _findings(result)
+
+
+def test_a_workspace_without_the_shared_states_is_not_asked_for_them(repo: Path):
+    _write(repo, "A.tsx", "export const A = () => <p>No sessions yet.</p>;\n")
+    assert _run(repo).returncode == 0
+
+
+def test_a_note_beside_other_content_can_be_waived_with_a_reason(garden_repo: Path):
+    _write(
+        garden_repo,
+        "A.tsx",
+        "export const A = () => (\n"
+        "  // ux-ok: one cell of a row; the table around it still has every other column\n"
+        "  <span>No runs yet</span>\n"
+        ");\n",
+    )
+    result = _run(garden_repo)
+    assert result.returncode == 0, _findings(result)

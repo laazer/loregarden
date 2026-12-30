@@ -9,12 +9,12 @@ import "./LogsPanel.css";
 import { ModalShell } from "./ui/ModalShell";
 import {
   LOG_FEED_EMPTY,
-  LOG_FEED_ERROR,
   LOG_FEED_LOADING,
   LOG_FEED_RECONNECTING,
   detachedEmptyText,
   logFeedState,
 } from "../lib/logFeedState";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
 
 const ACTIVE_STATUSES = new Set(["running", "awaiting_permission"]);
 
@@ -91,9 +91,9 @@ export function RunLogModal({ runId, onClose }: { runId: string | null; onClose:
         {feed === "loading" ? (
           <div className="log-feed-empty">{LOG_FEED_LOADING}</div>
         ) : feed === "error" ? (
-          <div className="log-feed-empty">{LOG_FEED_ERROR}</div>
+          <LoadFailed line what="This run’s log" error={log.error} onRetry={log.refetch} />
         ) : feed === "empty" ? (
-          <div className="log-feed-empty">{LOG_FEED_EMPTY}</div>
+          <NothingYet line title={LOG_FEED_EMPTY} action={null} />
         ) : feed === "empty-detached" ? (
           <div className="log-feed-empty">{detachedEmptyText(transport)}</div>
         ) : (

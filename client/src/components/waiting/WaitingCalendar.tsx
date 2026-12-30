@@ -5,6 +5,7 @@ import { addMonths, monthGridDays, parseDate, sameDay, startOfMonth } from "../.
 import { MonthGrid } from "../calendar/MonthGrid";
 import { Button } from "../ui/Button";
 import { WaitRow } from "./WaitRow";
+import { NothingYet } from "../garden/GardenState";
 
 function rowDay(row: WaitingRow): Date | null {
   return row.wait ? parseDate(waitDay(row.wait)) : null;
@@ -82,7 +83,7 @@ export function WaitingCalendar({
             {openDay.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}
           </h3>
           {dayRows.length === 0 ? (
-            <p className="waiting-empty-note">Nothing wakes on this day.</p>
+            <NothingYet line title="Nothing wakes on this day" action={null} />
           ) : (
             <ul className="waiting-list">
               {dayRows.map((row) => (

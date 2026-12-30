@@ -14,7 +14,6 @@ import { TRIAGE_AGENT_NAME } from "../../lib/triageAgent";
 import { placeRunSteps } from "../../lib/ticketChatSteps";
 import type { TimelineVisit } from "../../lib/ticketTimeline";
 import { navigateToReview } from "../../lib/useAppNavigation";
-import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { BaxterHero, BaxterWelcomeIntro } from "../chat/BaxterWelcome";
 import { ChatPromptRow } from "../chat/ChatPromptRow";
@@ -25,6 +24,7 @@ import { PendingApprovalsSection } from "../PendingApprovalsSection";
 import { StudioChatComposer, StudioChatMessages } from "../studio/StudioChat";
 import { Button } from "../ui/Button";
 import { TicketSideCards } from "./TicketSideCards";
+import { LoadFailed } from "../garden/GardenState";
 import "./TicketChatView.css";
 
 type SubTicketParent = { id: string; title: string; work_item_type: WorkItemType; workspace_slug?: string };
@@ -166,14 +166,7 @@ export function TicketChatView({
             </p>
           ) : null}
           {ledger.isError ? (
-            <div className="ticket-chat-note ticket-chat-note--row" role="alert">
-              <span>
-                The stages that ran could not be loaded: {describeError(ledger.error, "The request failed.")}
-              </span>
-              <Button variant="secondary" compact onClick={() => void ledger.refetch()} disabled={ledger.isFetching}>
-                Try again
-              </Button>
-            </div>
+            <LoadFailed line what="The stages that ran" error={ledger.error} onRetry={ledger.refetch} />
           ) : null}
           {empty ? (
             <div className="baxter-chat-welcome">

@@ -1084,34 +1084,6 @@ textarea::placeholder {
   padding: 2px 8px;
   font-size: var(--fs-small);
 }
-.studio-version-list {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.studio-version-item {
-  border: 1px solid var(--border, #2a2d34);
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-.studio-version-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.studio-version-tag {
-  font-weight: 600;
-  font-size: var(--fs-small);
-}
-.studio-version-actions {
-  margin-left: auto;
-  display: flex;
-  gap: 6px;
-}
 .studio-version-note {
   margin: 6px 0 0;
   font-size: var(--fs-small);
@@ -3522,9 +3494,7 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txm);
 }
 
-.auto-decisions-empty,
-.auto-decisions-more,
-.auto-decisions-error {
+.auto-decisions-more {
   margin: 4px 0 0;
   font-size: var(--fs-small);
   color: var(--txm);
@@ -4639,12 +4609,6 @@ button.send-leaf:hover:not(:disabled) {
   border: 1px solid color-mix(in srgb, var(--rdl) 25%, transparent);
 }
 
-.inbox-empty-hint {
-  font-size: var(--fs-small);
-  color: var(--txm);
-  padding: 8px 2px 4px;
-}
-
 .inbox-clear-btn {
   font-size: var(--fs-micro);
   padding: 2px 8px;
@@ -4771,12 +4735,6 @@ button.send-leaf:hover:not(:disabled) {
   min-height: 0;
 }
 
-.approvals-view-empty {
-  padding: 40px;
-  color: var(--txl);
-  text-align: center;
-}
-
 .approvals-view-note {
   font-size: var(--fs-small);
   color: var(--txm);
@@ -4834,29 +4792,6 @@ button.send-leaf:hover:not(:disabled) {
 
 .approvals-view-criteria-block[open] > .approvals-view-note {
   margin-top: 8px;
-}
-
-.approvals-view-status {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  background: var(--bg2);
-}
-
-.approvals-view-status-title {
-  font-size: var(--fs-body);
-  font-weight: 600;
-  color: var(--tx);
-}
-
-.approvals-view-status-body {
-  font-size: var(--fs-small);
-  line-height: 1.5;
-  color: var(--txm);
 }
 
 .approvals-view-criterion.markdown-preview > :first-child {

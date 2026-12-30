@@ -9,10 +9,9 @@ import type {
 } from "../../api/usageTypes";
 import { useTokenTrend } from "../../hooks/useTokenTrend";
 import { formatTokens } from "../../lib/formatTokens";
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { Select } from "../ui/Select";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 import "./TokenTrendView.css";
 
 const METRIC_LABELS: Record<TokenTrendMetric, string> = {
@@ -267,27 +266,19 @@ export function TokenTrendView() {
     );
   } else if (trend.isError && !data) {
     body = (
-      <div className="token-trend-message" role="alert">
-        <p>{describeError(trend.error, "The token trend did not load.")}</p>
-        <Button
-          variant="secondary"
-          compact
-          onClick={() => void trend.refetch()}
-        >
-          Retry
-        </Button>
-      </div>
+      <LoadFailed what="The token trend" error={trend.error} onRetry={trend.refetch} />
     );
   } else if (!data || data.weeks.every((week) => week.runs === 0)) {
-    body = (
-      <div className="token-trend-message">
-        <p>
-          No finished agent runs match in the last {data?.weeks.length ?? 12}{" "}
-          weeks. A run records its tokens when it finishes; clear a filter, or
-          start a ticket to see one here.
-        </p>
-      </div>
-    );
+    body =
+      query.model !== null || query.stage_key !== null ? (
+        <NoMatches
+          title={`No runs in the last ${data?.weeks.length ?? 12} weeks match these filters`}
+          clearLabel="Clear the filters"
+          onClear={() => setQuery({ ...query, model: null, stage_key: null })}
+        />
+      ) : (
+        <NothingYet title={`No runs finished in the last ${data?.weeks.length ?? 12} weeks`} action={null} />
+      );
   } else {
     const mixed = query.model === null && data.models.length > 1;
     body = (

@@ -17,6 +17,7 @@ import {
   placeLabel,
   unknownActivity,
 } from "./hiveMapText";
+import { NothingYet } from "../../garden/GardenState";
 
 const EMPTY_LINES: readonly LogLine[] = [];
 /** The ledger prefix every act's motion anchor is filed under, as flyers use `flyer:`. */
@@ -460,9 +461,7 @@ function FeedRow({ act, onOpen }: { act: ToolAct; onOpen: () => void }) {
 function FeedEmpty({ unknownAdapters, allUnknown }: { unknownAdapters: readonly string[]; allUnknown: boolean }) {
   if (!allUnknown) {
     return (
-      <p className="hive-map__empty">
-        No tool calls logged yet. Runs from before tool calls were logged show results only.
-      </p>
+      <NothingYet line title="No tool calls logged yet" action={null} />
     );
   }
   const named = [...new Set(unknownAdapters.filter(Boolean))];

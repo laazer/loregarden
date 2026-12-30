@@ -11,6 +11,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { api, type StudioAgent, type StudioWorkflow } from "../../api/client";
 import { useRuntimeOptionsQuery } from "../../hooks/useRuntimeOptionsQuery";
@@ -33,6 +34,8 @@ import { agentUpdateBody, draftFromAgent, EMPTY_AGENT, type AgentDraft } from ".
 import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
 import { AgentPreviewContent } from "./AgentPreviewContent";
+import { AgentPromptSaveDialog } from "./AgentPromptSaveDialog";
+import { refreshAgent, roleFileTag } from "./roleFile";
 import { RecordTag, StudioEditorShell, type EditorTab } from "./StudioEditorShell";
 
 const EXISTING_TABS: EditorTab<AgentTab>[] = [
@@ -43,6 +46,13 @@ const EXISTING_TABS: EditorTab<AgentTab>[] = [
 ];
 /** A duplicate not yet saved has no runs to show. */
 const NEW_TABS = EXISTING_TABS.filter((tab) => tab.id !== "overview");
+
+/** The tab the URL names; a saved agent opens on its Overview, a duplicate on what to change. */
+function tabFromSearch(slug: string | null, params: URLSearchParams): AgentTab {
+  if (!slug) return "instructions";
+  const requested = EXISTING_TABS.find((tab) => tab.id === params.get("tab"));
+  return requested?.id ?? "overview";
+}
 
 interface Props {
   /** The agent the route names, or null for an unsaved duplicate. */
@@ -59,7 +69,20 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
   const readOnly = Boolean(agent?.read_only);
 
   const [draft, setDraft] = useState<AgentDraft>({ ...EMPTY_AGENT });
-  const [tab, setTab] = useState<AgentTab>(slug ? "overview" : "instructions");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [newTab, setNewTab] = useState<AgentTab>("instructions");
+  const tab = slug ? tabFromSearch(slug, searchParams) : newTab;
+  const comparing = searchParams.get("view") === "compare";
+  const openTab = (next: AgentTab, compare = false) => {
+    if (!slug) return setNewTab(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === "overview") params.delete("tab");
+    else params.set("tab", next);
+    if (compare) params.set("view", "compare");
+    else params.delete("view");
+    setSearchParams(params, { replace: true });
+  };
+  const [askReason, setAskReason] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // Set the moment the operator confirms, not when the mutation reports itself
   // pending: react-query flips `isPending` a microtask later, and an Escape
@@ -91,9 +114,9 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     if (agentRef.current) setDraft(draftFromAgent(agentRef.current));
   }, [savedVersion]);
 
-  // A different agent opens on its Overview; a duplicate opens on what to change.
   useEffect(() => {
-    setTab(slug ? "overview" : "instructions");
+    setNewTab("instructions");
+    setAskReason(false);
     setDeleteRefusal(null);
     setConfirmDelete(false);
   }, [slug]);
@@ -123,21 +146,29 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     return JSON.stringify(agentUpdateBody(draft)) !== JSON.stringify(agentUpdateBody(draftFromAgent(agent)));
   }, [agent, draft]);
 
+  const promptChanged = Boolean(agent) && draft.role_body.trim() !== agent!.role_body.trim();
+
   const save = useMutation({
     meta: { errorTitle: "Save agent" },
-    mutationFn: async () => {
-      // Editing an existing agent updates it in place and records a version;
-      // only a new slug creates. The update body carries no `slug` (fixed after
-      // creation, and the schema forbids extra keys).
-      const writable = agentUpdateBody(draft);
-      if (agent) return api.updateStudioAgent(agent.slug, writable);
-      return api.createStudioAgent({ ...writable, name: draft.name, slug: draft.slug || draft.name });
-    },
-    onSuccess: (saved) => {
-      qc.invalidateQueries({ queryKey: ["studio-agents"] });
-      navigateToStudioAgent(saved.slug, true);
-    },
+    mutationFn: () => write(),
+    onSuccess: onSaved,
   });
+
+  /** Saves the draft; `reason` is why the prompt changed, when it did. */
+  async function write(reason?: string) {
+    // Editing an existing agent updates it in place and records a version;
+    // only a new slug creates. The update body carries no `slug` (fixed after
+    // creation, and the schema forbids extra keys).
+    const writable = agentUpdateBody(draft);
+    if (agent) return api.updateStudioAgent(agent.slug, reason ? { ...writable, change_note: reason } : writable);
+    return api.createStudioAgent({ ...writable, name: draft.name, slug: draft.slug || draft.name });
+  }
+
+  function onSaved(saved: StudioAgent) {
+    void refreshAgent(qc, saved.slug);
+    // An agent saved in place is already on its page, and on the tab it was saved from.
+    if (!agent) navigateToStudioAgent(saved.slug, true);
+  }
 
   const remove = useMutation({
     meta: { errorTitle: "Delete agent" },
@@ -180,6 +211,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     )
   ) : null;
 
+  const fileTag = agent ? roleFileTag(agent) : null;
   const canSave = !readOnly && Boolean(draft.name.trim()) && dirty && !save.isPending;
 
   return (
@@ -191,6 +223,17 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       tags={
         <>
           {agent ? <RecordTag>{agent.built_in ? "built-in" : "custom"}</RecordTag> : null}
+          {agent && fileTag ? (
+            <Button
+              variant="plain"
+              className="studio-record-tag role-file-tag"
+              data-state={agent.role_file_state}
+              aria-label={`${fileTag}: compare with its file`}
+              onClick={() => openTab("instructions", true)}
+            >
+              {fileTag}
+            </Button>
+          ) : null}
           {agent && dirty ? <RecordTag tone="warn">unsaved changes</RecordTag> : null}
         </>
       }
@@ -225,7 +268,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
             </Button>
           ) : null}
           {!readOnly ? (
-            <Button variant="primary" className="btn-cta" disabled={!canSave} onClick={() => save.mutate()}>
+            <Button variant="primary" className="btn-cta" disabled={!canSave} onClick={() => (promptChanged ? setAskReason(true) : save.mutate())}>
               {save.isPending ? "Saving…" : agent ? "Save agent" : "Create agent"}
             </Button>
           ) : null}
@@ -233,7 +276,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       }
       tabs={slug ? EXISTING_TABS : NEW_TABS}
       activeTab={tab}
-      onTab={setTab}
+      onTab={(next) => openTab(next)}
     >
       <AgentDeleteRefusalNotice
         refusal={deleteRefusal}
@@ -242,9 +285,17 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
         resolveWorkflowSlug={(kind, id) => resolveWorkflowDestination(kind, id, workflows)}
       />
 
-      {tab === "overview" && agent ? <AgentOverview agent={agent} record={record} onEdit={setTab} /> : null}
+      {tab === "overview" && agent ? <AgentOverview agent={agent} record={record} dirty={dirty} onEdit={(next) => openTab(next)} /> : null}
       {tab === "instructions" ? (
-        <AgentInstructionsTab draft={draft} setDraft={setDraft} readOnly={readOnly} slugFixed={Boolean(agent)} />
+        <AgentInstructionsTab
+          draft={draft}
+          setDraft={setDraft}
+          readOnly={readOnly}
+          agent={agent}
+          dirty={dirty}
+          comparing={comparing}
+          onCompare={(compare) => openTab("instructions", compare)}
+        />
       ) : null}
       {tab === "runtime" ? (
         <AgentRuntimeTab
@@ -263,6 +314,17 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
         <AgentPreviewContent preview={preview.data} loading={preview.isFetching} slug={draft.slug || undefined} />
       ) : null}
 
+      {agent ? (
+        <AgentPromptSaveDialog
+          key={agent.slug}
+          open={askReason}
+          agent={agent}
+          nextPrompt={draft.role_body}
+          onSave={async (reason) => onSaved(await write(reason))}
+          onSaved={() => setAskReason(false)}
+          onClose={() => setAskReason(false)}
+        />
+      ) : null}
       {agent ? (
         <AgentDeleteConfirm
           open={confirmDelete}

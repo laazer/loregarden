@@ -4,8 +4,9 @@ import { useState } from "react";
 import { localInstancesApi } from "../api/localInstancesApi";
 import type { LocalInstance, LocalInstanceState } from "../api/localInstancesTypes";
 import { formatRelativeAge } from "../lib/timestamps";
-import { describeError } from "../state/toastStore";
 import { LocalInstanceMenu } from "./LocalInstanceMenu";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { LoadFailed } from "./garden/GardenState";
 
 const STATE_LABEL: Record<LocalInstanceState, string> = {
   starting: "Starting",
@@ -23,14 +24,14 @@ interface LocalInstanceRowProps {
 }
 
 function LogTail({ id, name, kind }: { id: string; name: string; kind: LocalInstance["kind"] }) {
-  const logs = useQuery({ queryKey: ["local-instances", "logs", id], queryFn: () => localInstancesApi.logs(id) });
-  if (logs.error) {
-    return (
-      <p className="local-instances-error" role="alert">
-        {describeError(logs.error, "Could not load the log")}
-      </p>
-    );
-  }
+  const logs = useQuery({
+    queryKey: ["local-instances", "logs", id],
+    queryFn: () => localInstancesApi.logs(id),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
+  });
+  const failure = usePolledReadFailure(logs, id, logs.data !== undefined).blocking;
+  if (failure) return <LoadFailed line what="The log" error={failure.error} onRetry={logs.refetch} />;
   if (!logs.data) return <p className="modal-hint">Loading log…</p>;
   if (logs.data.lines.length === 0) {
     return <p className="modal-hint">The log is empty — the process has written nothing yet.</p>;

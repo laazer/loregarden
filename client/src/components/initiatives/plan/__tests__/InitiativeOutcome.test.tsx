@@ -50,10 +50,7 @@ const mockApi = api as jest.Mocked<typeof api>;
 const ROWS_PER_GROUP = 12;
 
 /** AC11, verbatim. A paraphrase here would let the copy drift silently. */
-const EMPTY =
-  "No wrong result has been recorded under this initiative yet. An agent records one during " +
-  "any run, against a ticket the pipeline already completed; recording one never reopens that " +
-  "ticket. Records appear here grouped by the workspace that owns the fix.";
+const EMPTY = "No wrong result has been recorded under this initiative yet";
 
 function row(overrides: Partial<WrongResultRow> = {}): WrongResultRow {
   return {

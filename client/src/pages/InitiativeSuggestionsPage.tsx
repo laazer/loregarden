@@ -21,6 +21,7 @@ import { Button } from "../components/ui/Button";
 import { Select } from "../components/ui/Select";
 import { navigateToInitiative, navigateToPage } from "../lib/useAppNavigation";
 import { describeError, pushToast } from "../state/toastStore";
+import { LoadFailed } from "../components/garden/GardenState";
 import "../components/initiatives/Initiatives.css";
 
 const SPRINT_WEEKS = [1, 2, 3, 4] as const;
@@ -169,7 +170,7 @@ export function InitiativeSuggestionsPage() {
   const draft = useQuery({
     queryKey: suggestionsQueryKey(days),
     queryFn: () => api.initiativeSuggestions(days),
-    meta: { errorTitle: "Load suggestions" },
+    meta: { suppressErrorToast: true },
   });
 
   const regroup = useMutation({
@@ -310,14 +311,7 @@ export function InitiativeSuggestionsPage() {
           <div className="initiative-skeleton" />
         </div>
       ) : draft.isError && !shown ? (
-        <div className="queue-page-empty" role="alert">
-          <div>
-            <p>Suggestions could not be drawn up: {describeError(draft.error)}</p>
-            <Button variant="secondary" onClick={() => void draft.refetch()}>
-              Retry
-            </Button>
-          </div>
-        </div>
+        <LoadFailed what="Suggestions" error={draft.error} onRetry={draft.refetch} />
       ) : shown && review && shown.suggestions.length === 0 && shown.ungrouped.length === 0 ? (
         <>
           <p className="initiative-intro">

@@ -6,8 +6,9 @@ import {
   type GithubSyncSettings,
   type GithubSyncSettingsUpdate,
 } from "../api/githubIssueApi";
-import { describeError } from "../state/toastStore";
 import { Select } from "./ui/Select";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { LoadFailed } from "./garden/GardenState";
 
 const INTERVALS = [5, 15, 30, 60, 180, 720, 1440];
 
@@ -37,6 +38,7 @@ export function GithubBackgroundSync({
   const intervalId = useId();
   const pushId = useId();
   const saved = settings.data;
+  const failure = usePolledReadFailure(settings, workspaceSlug, saved !== undefined).blocking;
   const [enabled, setEnabled] = useState(false);
   const [interval, setIntervalMinutes] = useState(15);
   const [pushOnEdit, setPushOnEdit] = useState(false);
@@ -54,14 +56,8 @@ export function GithubBackgroundSync({
     onSuccess: (next) => qc.setQueryData(["github-sync-settings", workspaceSlug], next),
   });
 
-  if (settings.isPending) return <p className="modal-hint">Loading background sync settings…</p>;
-  if (settings.isError) {
-    return (
-      <p className="modal-hint" role="alert" style={{ color: "var(--red)" }}>
-        Could not load background sync settings: {describeError(settings.error, "request failed")}
-      </p>
-    );
-  }
+  if (failure) return <LoadFailed line what="Background sync settings" error={failure.error} onRetry={settings.refetch} />;
+  if (!saved) return <p className="modal-hint">Loading background sync settings…</p>;
 
   const dirty =
     !saved ||

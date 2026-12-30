@@ -5,7 +5,6 @@ import { api } from "../../api/client";
 import type { TicketArtifactItem } from "../../api/types";
 import { placeOutputs } from "../../lib/ticketTimeline";
 import { formatLocalTimestamp, parseTimestamp } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { DocumentFreshnessChip } from "../ui/DocumentFreshnessChip";
 import { Input } from "../ui/Input";
@@ -19,6 +18,7 @@ import {
   partialTagLabel,
 } from "../../lib/ticketOutputs";
 import { KindTag, VerdictPill } from "./outputParts";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 import "./ArtifactPane.css";
 
 type SortKey = "time" | "kind" | "title" | "stage" | "size";
@@ -119,23 +119,12 @@ export function TicketOutputs({ ticketId, isActive }: { ticketId: string; isActi
   if (feed.isPending) return <PaneSkeleton variant="list" rows={8} label="Loading outputs…" />;
   if (feed.isError) {
     return (
-      <div className="ap-state" role="alert">
-        <div className="ap-state-title">Could not load this ticket&rsquo;s outputs</div>
-        <div className="ap-state-body">{describeError(feed.error, "The artifact feed request failed.")}</div>
-        <Button variant="secondary" compact onClick={() => void feed.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="This ticket’s outputs" error={feed.error} onRetry={feed.refetch} />
     );
   }
   if (items.length === 0) {
     return (
-      <div className="ap-state">
-        <div className="ap-state-title">No outputs yet</div>
-        <div className="ap-state-body">
-          Plans, stage reports, handoffs, test results and evidence appear here as agents attach them.
-        </div>
-      </div>
+      <NothingYet title="No outputs yet" action={null} />
     );
   }
 
@@ -184,9 +173,7 @@ export function TicketOutputs({ ticketId, isActive }: { ticketId: string; isActi
       </div>
 
       {ledger.isError ? (
-        <div className="out-note" role="status">
-          Stages unavailable — the run ledger did not load ({describeError(ledger.error, "request failed")}).
-        </div>
+        <LoadFailed line what="The stage names" error={ledger.error} onRetry={ledger.refetch} />
       ) : null}
 
       {searching && shortenedShown > 0 ? (
@@ -197,23 +184,19 @@ export function TicketOutputs({ ticketId, isActive }: { ticketId: string; isActi
       ) : null}
 
       {rows.length === 0 ? (
-        <div className="ap-state ap-state--inline">
-          <div className="ap-state-body">
-            {visible.length === 0 ? "Every row on this ticket is a system record." : "No outputs match these filters."}
-          </div>
-          {filtering ? (
-            <Button
-              variant="secondary"
-              compact
-              onClick={() => {
-                setKind("all");
-                setSearch("");
-              }}
-            >
-              Clear filters
-            </Button>
-          ) : null}
-        </div>
+        filtering ? (
+          <NoMatches
+            line
+            title="No outputs match these filters"
+            clearLabel="Clear filters"
+            onClear={() => {
+              setKind("all");
+              setSearch("");
+            }}
+          />
+        ) : (
+          <NothingYet line title="Only system records on this ticket so far" action={null} />
+        )
       ) : (
         <table
           className={`out-table${shortenedShown > 0 ? " out-table--partial" : ""}`}

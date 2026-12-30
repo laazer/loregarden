@@ -6,11 +6,11 @@ import { chatWaitApi, chatWaitKeys, type ChatWaitLog } from "../../api/chatWaitA
 import type { ChatWait } from "../../lib/chatWait";
 import { waitCommandOneLine } from "../../lib/chatWait";
 import { formatBytes } from "../../lib/ticketOutputs";
-import { describeError } from "../../state/toastStore";
 import { IconCloseButton } from "../IconCloseButton";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./ChatWaitLogDialog.css";
 
 /** The command is still writing, so the modal re-reads while it is open. */
@@ -21,9 +21,7 @@ const FOLLOW_SLACK_PX = 24;
 function LogBody({ log }: { log: ChatWaitLog }) {
   if (!log.exists) {
     return (
-      <p className="lg-chat-wait-log-empty">
-        Nothing written yet. The log file appears when the command starts writing.
-      </p>
+      <NothingYet line title="Nothing written yet" action={null} />
     );
   }
   if (!log.text.trim()) {
@@ -67,6 +65,8 @@ export function ChatWaitLogDialog({
     enabled: open,
     // A settled wait's log stops growing; one read is the whole story.
     refetchInterval: (q) => (q.state.data && q.state.data.status !== "outstanding" ? false : LOG_REFETCH_MS),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const log = query.data;
   const failure = usePolledReadFailure(query, wait.id, Boolean(log));
@@ -98,38 +98,41 @@ export function ChatWaitLogDialog({
         </div>
         <IconCloseButton onClick={onClose} />
       </div>
-      <div
-        ref={bodyRef}
-        className="modal-body lg-chat-wait-log-body scroll-focus-ring"
-        role="group"
-        aria-label="The waited command's log"
-        tabIndex={0}
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX;
-        }}
-      >
-        {failure.blocking ? (
-          <p className="lg-chat-wait-log-error" role="alert">
-            {describeError(failure.blocking.error, "Could not read the log.")}
-          </p>
-        ) : !log ? (
-          <p className="lg-chat-wait-log-empty" role="status">
-            Reading the log…
-          </p>
-        ) : (
-          <>
-            {failure.stale ? (
-              <StaleReadNotice
-                lead="This log may be out of date — the last re-read failed."
-                error={failure.stale.error}
-                fallback="The log could not be re-read."
-              />
-            ) : null}
-            <LogBody log={log} />
-          </>
-        )}
-      </div>
+      {failure.blocking ? (
+        // Outside the scroll region: its own buttons are the tab stops.
+        <div className="modal-body">
+          <LoadFailed line what="The log" error={failure.blocking.error} onRetry={query.refetch} />
+        </div>
+      ) : (
+        <div
+          ref={bodyRef}
+          className="modal-body lg-chat-wait-log-body scroll-focus-ring"
+          role="group"
+          aria-label="The waited command's log"
+          tabIndex={0}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX;
+          }}
+        >
+          {!log ? (
+            <p className="lg-chat-wait-log-empty" role="status">
+              Reading the log…
+            </p>
+          ) : (
+            <>
+              {failure.stale ? (
+                <StaleReadNotice
+                  lead="This log may be out of date — the last re-read failed."
+                  error={failure.stale.error}
+                  fallback="The log could not be re-read."
+                />
+              ) : null}
+              <LogBody log={log} />
+            </>
+          )}
+        </div>
+      )}
       <div className="modal-footer lg-chat-wait-log-footer">
         <span className="lg-chat-wait-log-path" title={wait.log_path}>
           {wait.log_path}

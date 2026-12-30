@@ -281,7 +281,7 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
     ),
     _dispatcher(
         "ts_ux_states_check.cjs",
-        "empty and error states, reachable controls, forms in a `ModalShell`, "
+        "empty and error states (the shared ones), reachable controls, forms in a `ModalShell`, "
         "no log or raw failure text on the page",
         _WAIVER_BLIND,
         (VIS,),

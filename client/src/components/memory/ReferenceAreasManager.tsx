@@ -11,6 +11,7 @@ import { Select } from "../ui/Select";
 import { Textarea } from "../ui/Textarea";
 import { IconCloseButton } from "../IconCloseButton";
 import { AREAS_QUERY_KEY } from "./useAreas";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./ReferenceAreas.css";
 
 const ALL_AREAS_KEY = [...AREAS_QUERY_KEY, "with-archived"] as const;
@@ -41,7 +42,12 @@ export function ReferenceAreasManager({ workspace, onClose }: { workspace: strin
   const titleId = useId();
   const [editing, setEditing] = useState<AreaView | "new" | null>(null);
   const queryClient = useQueryClient();
-  const areas = useQuery({ queryKey: ALL_AREAS_KEY, queryFn: () => api.referenceAreas(true) });
+  const areas = useQuery({
+    queryKey: ALL_AREAS_KEY,
+    queryFn: () => api.referenceAreas(true),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
+  });
 
   const archive = useMutation({
     mutationFn: (area: AreaView) => api.updateReferenceArea(area.id, { archived: !area.archived }),
@@ -83,17 +89,9 @@ export function ReferenceAreasManager({ workspace, onClose }: { workspace: strin
             {areas.isPending ? (
               <p className="rl-muted">Loading areas…</p>
             ) : areas.isError ? (
-              <p className="rl-warn" role="alert">
-                Areas did not load: {describeError(areas.error, "the request failed")}.{" "}
-                <Button variant="secondary" compact onClick={() => void areas.refetch()}>
-                  Try again
-                </Button>
-              </p>
+              <LoadFailed line what="Project areas" error={areas.error} onRetry={areas.refetch} />
             ) : order.length === 0 ? (
-              <p className="rl-muted">
-                No project areas yet. Add one for each part of a product you collect references for, such as
-                loremaker's stratos or blobert's enemy generator.
-              </p>
+              <NothingYet line title="No project areas yet" action={null} />
             ) : (
               <table className="rl-areas-table" aria-label="Project areas">
                 <thead>

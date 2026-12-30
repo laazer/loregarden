@@ -46,7 +46,7 @@ jest.mock("../../../lib/useAppNavigation", () => ({
 const mockToast = pushToast as jest.MockedFunction<typeof pushToast>;
 const mockNavigate = navigateToTicket as jest.MockedFunction<typeof navigateToTicket>;
 
-const EMPTY_SENTENCE = "No agents are running. Start a ticket from Lanes to staff the floor.";
+const EMPTY_SENTENCE = "No agents are running";
 
 function squash(text: string): string {
   return text.replace(/\s+/g, " ").trim();

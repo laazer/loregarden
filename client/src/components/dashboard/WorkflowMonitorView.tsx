@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -17,16 +17,15 @@ import {
   type FindingLine,
   type TicketFindings,
 } from "../../lib/monitorFindings";
+import { focusIfIdle } from "../../lib/focusIntent";
 import { useHeldFailure } from "../../hooks/useHeldFailure";
-import { useOperatorRefetch } from "../../hooks/useOperatorRefetch";
-import { useRestoreFocusOnSettle } from "../../hooks/useRestoreFocusOnSettle";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError, endSentence } from "../../state/toastStore";
 import "./WorkflowMonitorView.css";
 import { TicketLink } from "../TicketLink";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
+import { AllClear, LoadFailed, NoMatches } from "../garden/GardenState";
 
 /**
  * Every current workflow-monitor finding, arranged around the question a
@@ -219,6 +218,7 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
     queryKey: ["monitor-findings", "all"],
     queryFn: () => api.monitorFindings(),
     refetchInterval: 30_000,
+    meta: { suppressErrorToast: true },
   });
 
   // The hold that makes the failure branch below outlive its own Retry click:
@@ -232,33 +232,6 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
   // and execution would fall through to `!all.length`: the monitor reporting
   // health it never asked about.
   const failure = useHeldFailure(findings, "all");
-  // Native `disabled` blurs a focused <button> in a real browser, so a keyboard
-  // operator who pressed Enter on Retry is dumped on <body> for the length of
-  // the read, and nothing puts them back.
-  //
-  // The trigger is the operator's *activation*, not the `isFetching`
-  // transition. `refetchInterval: 30_000` produces the identical true → false
-  // transition with the failure still held, and query-core gates the tick on
-  // `focusManager.isFocused()` — so a transition-keyed restore moved focus on
-  // its own every 30 seconds for the length of an outage, precisely when the
-  // window was focused and the theft felt. On a freshly loaded page nobody has
-  // clicked, `<body>` is already active, so the guard that protects moved focus
-  // cannot see the difference; only the click can say it happened.
-  //
-  // `useRestoreFocusOnSettle` is that mechanism: armed from the Retry
-  // `onClick`, cleared unconditionally on every settle, and declining on a
-  // detached node — which is how "the failure cleared" is answered without the
-  // focus path reading the held failure at all, since a successful retry
-  // unmounts this branch before the effect can focus anything.
-  //
-  // What it is fed is `retry.pending`, not `findings.isFetching`, and that is
-  // the same distinction one layer further in: the poll shares the query's
-  // fetching flag, so `isFetching` here restored focus for a read nobody
-  // started, and a poll landing on top of the operator's own settle left the
-  // keyboard operator on `<body>` for the rest of the outage. One flag drives
-  // all three bindings below — `disabled`, the label, and this `pending` — so
-  // the disabled window and the restore cannot drift apart.
-  const retry = useOperatorRefetch(findings.refetch);
   // Where the operator lands when their retry *works*. The pane holding Retry
   // is gone by then, so this is read at the settle rather than at the press,
   // and it answers for whichever of the three shapes a successful read mounted:
@@ -275,7 +248,17 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
     () => emptyPaneRef.current ?? scopeRef.current?.querySelector("button") ?? null,
     [],
   );
-  const rememberRetry = useRestoreFocusOnSettle(retry.pending, landing);
+  // `LoadFailed` keeps focus on its own button while a read is in flight, so the
+  // only move owed is this one, once, after the operator's own retry brings the
+  // findings back. A poll that recovers never arms it.
+  const landAfterRetry = useRef(false);
+  const [settled, setSettled] = useState(0);
+  const recovered = !failure;
+  useEffect(() => {
+    if (!landAfterRetry.current) return;
+    landAfterRetry.current = false;
+    if (recovered) focusIfIdle(landing());
+  }, [settled, recovered, landing]);
 
   const all = useMemo(() => findings.data ?? [], [findings.data]);
   const live = useMemo(() => all.filter(isLiveFinding), [all]);
@@ -301,36 +284,15 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
   // "Nothing to report" would be a health claim the monitor cannot make.
   if (failure && !all.length) {
     return (
-      <Centred role="alert">
-        <div className="wm-error-title">Could not load monitor findings</div>
-        {/* The reason stands alone: it is the server's own text, and a
-            non-JSON proxy page reaches `request()`'s `message = text` fallback
-            at thousands of characters. Bounded and left-aligned by
-            `.wm-error-reason` so it cannot push Retry off the viewport. */}
-        <div
-          className="wm-muted wm-narrow wm-error-reason scroll-focus-ring"
-          role="group"
-          aria-label="Reason the monitor could not be read"
-          tabIndex={0}
-        >
-          {endSentence(describeError(failure.error, "The monitor endpoint did not answer."))}
-        </div>
-        <div className="wm-muted wm-narrow">
-          Nothing is known about the pipeline&rsquo;s health until this succeeds — this is not the same as having
-          nothing to report.
-        </div>
-        <Button
-          variant="plain"
-          className="tab-btn"
-          onClick={(event) => {
-            rememberRetry(event.currentTarget);
-            retry.start();
-          }}
-          disabled={retry.pending}
-        >
-          {retry.pending ? "Retrying…" : "Retry"}
-        </Button>
-      </Centred>
+      <LoadFailed
+        what="The monitor’s findings"
+        error={failure.error}
+        onRetry={async () => {
+          await findings.refetch();
+          landAfterRetry.current = true;
+          setSettled((count) => count + 1);
+        }}
+      />
     );
   }
 
@@ -349,7 +311,7 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
     // retry that succeeded with nothing to report: it has no scope control and
     // no findings list, so the container itself is the target. Named, and
     // `tabIndex={-1}` so it is focusable programmatically without acquiring a
-    // Tab stop that answers nothing — the pattern the error reason above uses.
+    // Tab stop that answers nothing.
     return (
       <div
         className="wm-centred"
@@ -358,12 +320,7 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
         aria-label="Monitor findings"
         tabIndex={-1}
       >
-        <div className="wm-empty-title">Nothing to report</div>
-        <div className="wm-muted wm-narrow">
-          The workflow monitor runs on the reconcile timer and records what it notices — a stage attempted far more
-          than its baseline, a run still going long past what that stage has ever taken, a ticket cursor pointing at
-          a stage its workflow does not have. Findings appear here as they are written.
-        </div>
+        <AllClear title="Nothing to report" />
       </div>
     );
   }
@@ -431,29 +388,25 @@ export function WorkflowMonitorView({ ticketId = null }: { ticketId?: string | n
       )}
 
       {nothingShown && (
-        <Centred>
-          <div className="wm-empty-title">Nothing on live tickets</div>
-          <div className="wm-muted wm-narrow">
-            Every current finding is on a ticket that has already finished ({finished} of them). Switch to
-            &ldquo;Everything&rdquo; to review them.
-          </div>
-        </Centred>
+        <AllClear
+          title="Nothing on live tickets"
+          onward={
+            <Button variant="secondary" onClick={() => setScope("all")}>
+              See {finished} on finished tickets
+            </Button>
+          }
+        />
       )}
 
       {nothingMatches && (
-        <div className="wm-centred" role="status">
-          <div className="wm-empty-title">No findings match &ldquo;{filter.trim()}&rdquo;</div>
-          <Button
-            variant="plain"
-            className="tab-btn"
-            onClick={() => {
-              setFilter("");
-              filterRef.current?.focus();
-            }}
-          >
-            Clear filter
-          </Button>
-        </div>
+        <NoMatches
+          title={`No findings match “${filter.trim()}”`}
+          clearLabel="Clear filter"
+          onClear={() => {
+            setFilter("");
+            filterRef.current?.focus();
+          }}
+        />
       )}
 
       {view.current && (

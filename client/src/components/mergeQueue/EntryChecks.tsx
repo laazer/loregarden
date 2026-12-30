@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 
 import { mergeQueueApi, mergeQueueKeys, type MergeQueueCheck, type MergeQueueEntry } from "../../api/mergeQueueApi";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
-import { describeError } from "../../state/toastStore";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { QUEUE_REFETCH_MS, isStopped } from "./mergeQueueLabels";
+import { LoadFailed } from "../garden/GardenState";
 
 /** Names shown before the rest are counted; the leaves still show every check. */
 const NAMED = 4;
@@ -52,6 +52,8 @@ export function EntryChecks({ entry, live = true }: { entry: MergeQueueEntry; li
     queryKey: mergeQueueKeys.entry(entry.id, live),
     queryFn: () => mergeQueueApi.entry(entry.id, live),
     refetchInterval: QUEUE_REFETCH_MS,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   // This query sets no `staleTime` or `placeholderData`, and
   // `createQueryClient()` defaults only `retry`, so a failed RE-READ
@@ -64,9 +66,7 @@ export function EntryChecks({ entry, live = true }: { entry: MergeQueueEntry; li
   if (detail.isPending) return <p className="mq-note">Reading its checks…</p>;
   if (failure.blocking) {
     return (
-      <p className="mq-note mq-danger" role="alert">
-        Could not read its checks: {describeError(failure.blocking.error)}
-      </p>
+      <LoadFailed line what="Its checks" error={failure.blocking.error} onRetry={detail.refetch} />
     );
   }
   // `?? []` because the branch above no longer narrows `data` for TypeScript.

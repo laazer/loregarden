@@ -247,10 +247,3 @@
   border-color: var(--red);
   color: var(--rdl);
 }
-
-.controls-empty {
-  text-align: center;
-  padding: 20px;
-  color: var(--txl);
-  font-size: var(--fs-small);
-}

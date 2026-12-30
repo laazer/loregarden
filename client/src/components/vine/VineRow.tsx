@@ -1,8 +1,45 @@
 import type { WorkflowStageView } from "../../api/types";
-import { rowStemPath, vineMark } from "../../lib/vine";
+import { rowStemPath, vineMark, type VineMark } from "../../lib/vine";
 import { MarkShape } from "./VineNode";
 
 import "./VineRow.css";
+
+/**
+ * One node of a vine lying on its side: the stem up to it, and its mark. The first of a
+ * row that starts at its own mark has no stem (`first`).
+ */
+export function VineRowNode({
+  index,
+  mark,
+  first = false,
+  rerun = false,
+  title,
+}: {
+  index: number;
+  mark: VineMark;
+  first?: boolean;
+  rerun?: boolean;
+  title?: string;
+}) {
+  return (
+    <span
+      className="vine-row-node"
+      data-mark={mark}
+      data-side={index % 2 === 0 ? "up" : "down"}
+      data-rerun={rerun || undefined}
+      title={title}
+    >
+      {first ? null : (
+        <svg className="vine-row-stem" viewBox="0 0 100 34" preserveAspectRatio="none">
+          <path d={rowStemPath(index)} vectorEffect="non-scaling-stroke" />
+        </svg>
+      )}
+      <svg className="vine-row-mark" viewBox="0 0 14 14">
+        <MarkShape mark={mark} />
+      </svg>
+    </span>
+  );
+}
 
 /**
  * A run's stages as a vine growing across its card: a leaf for each one done, a
@@ -24,26 +61,15 @@ export function VineRow({
 }) {
   return (
     <span className="vine-row" data-quiet={quiet || undefined} aria-hidden>
-      {stages.map((stage, index) => {
-        const mark = vineMark(stage.status, false);
-        return (
-          <span
-            key={stage.key}
-            className="vine-row-node"
-            data-mark={mark}
-            data-side={index % 2 === 0 ? "up" : "down"}
-            data-rerun={rerun.has(stage.key) || undefined}
-            title={stage.name}
-          >
-            <svg className="vine-row-stem" viewBox="0 0 100 34" preserveAspectRatio="none">
-              <path d={rowStemPath(index)} vectorEffect="non-scaling-stroke" />
-            </svg>
-            <svg className="vine-row-mark" viewBox="0 0 14 14">
-              <MarkShape mark={mark} />
-            </svg>
-          </span>
-        );
-      })}
+      {stages.map((stage, index) => (
+        <VineRowNode
+          key={stage.key}
+          index={index}
+          mark={vineMark(stage.status, false)}
+          rerun={rerun.has(stage.key)}
+          title={stage.name}
+        />
+      ))}
     </span>
   );
 }

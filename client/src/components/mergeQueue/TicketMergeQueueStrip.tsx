@@ -5,14 +5,13 @@ import { mergeQueueApi, mergeQueueKeys, type MergeQueueEntry } from "../../api/m
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { ticketPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { EntryChecks } from "./EntryChecks";
 import { MergeQueueEntryActions } from "./MergeQueueCard";
 import { WhyStopped } from "./WhyStopped";
 import { QUEUE_REFETCH_MS, WAIT_LABELS, entryHeadline, isStopped } from "./mergeQueueLabels";
 import { useMergeQueueActions } from "./useMergeQueueActions";
+import { LoadFailed } from "../garden/GardenState";
 import "./MergeQueue.css";
 
 /** What the strip leads with, by where the entry is. */
@@ -44,6 +43,8 @@ export function TicketMergeQueueStrip({ ticketId }: { ticketId: string }) {
     queryKey: mergeQueueKeys.ticket(ticketId),
     queryFn: () => mergeQueueApi.forTicket(ticketId),
     refetchInterval: QUEUE_REFETCH_MS,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const entry = read.data?.entry ?? null;
   const failure = usePolledReadFailure(read, ticketId, entry !== null);
@@ -51,14 +52,7 @@ export function TicketMergeQueueStrip({ ticketId }: { ticketId: string }) {
 
   if (failure.blocking) {
     return (
-      <div className="mq-strip mq-strip--error" role="alert">
-        <span>
-          Could not read where this ticket stands in the merge queue: {describeError(failure.blocking.error)}
-        </span>
-        <Button variant="secondary" compact disabled={read.isFetching} onClick={() => void read.refetch()}>
-          {read.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
+      <LoadFailed line what="Its place in the merge queue" error={failure.blocking.error} onRetry={read.refetch} />
     );
   }
   if (!read.data || !entry) return null;

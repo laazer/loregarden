@@ -12,9 +12,9 @@ import type {
 } from "../../api/ticketEdgeApi";
 import { ticketPath } from "../../lib/appNavigation";
 import { ticketStateChip } from "../../lib/ticketStates";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { AllClear, LoadFailed, NothingYet } from "../garden/GardenState";
 
 import "./TicketLinksCard.css";
 import "./SharedFilesCard.css";
@@ -86,12 +86,7 @@ export function SharedFilesCard({ ticket }: { ticket: TicketDetail }) {
         {unordered > 0 ? <span className="tlk-holding">{unordered} not ordered</span> : null}
       </div>
       {claims.isError ? (
-        <div className="tlk-empty sfc-error" role="alert">
-          {describeError(claims.error, "Could not check which siblings share this ticket's files")}.{" "}
-          <Button variant="plain" className="tlk-more sfc-retry" onClick={() => void claims.refetch()}>
-            Try again
-          </Button>
-        </div>
+        <LoadFailed line what="Shared files" error={claims.error} onRetry={claims.refetch} />
       ) : claims.data.outcome === "unavailable" ? (
         /* A typed unavailable is a successful 200 whose answer is unknown, so it
            is role="status" and not the error branch's role="alert" — and it is
@@ -118,14 +113,9 @@ export function SharedFilesCard({ ticket }: { ticket: TicketDetail }) {
           </Button>
         </div>
       ) : claims.data.claimed_paths === 0 ? (
-        <p className="tlk-empty">
-          Claims no files yet. Once its plan names the files it will change, open siblings in the same tree that
-          claim any of them are listed here.
-        </p>
+        <NothingYet line title="Claims no files yet" action={null} />
       ) : claims.data.siblings.length === 0 ? (
-        <p className="tlk-empty">
-          No open sibling claims any of the {claims.data.claimed_paths} files this ticket claims.
-        </p>
+        <AllClear line title={`No open sibling shares its ${claims.data.claimed_paths} files`} />
       ) : (
         <ul className="tlk-list">
           {claims.data.siblings.map((sibling) => (

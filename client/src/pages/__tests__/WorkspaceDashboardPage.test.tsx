@@ -289,10 +289,10 @@ describe("WorkspaceDashboardPage", () => {
     renderDashboard();
 
     const alert = await screen.findByRole("alert", { name: "" });
-    expect(alert).toHaveTextContent(/HTTP 401/);
+    expect(alert).toHaveTextContent("Pull requests didn’t load");
     expect(await screen.findByRole("link", { name: /blob-run-1/ })).toBeInTheDocument();
 
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("table", { name: /pull requests/i })).toBeInTheDocument();
     expect(mockDashboard.pullRequests).toHaveBeenCalledTimes(2);
   });
@@ -305,7 +305,7 @@ describe("WorkspaceDashboardPage", () => {
     });
     renderDashboard();
 
-    expect(await screen.findByText(/No open pull requests\./)).toBeInTheDocument();
+    expect(await screen.findByText("No open pull requests")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -374,10 +374,7 @@ describe("WorkspaceDashboardPage", () => {
     expect(screen.getByText("Loading tickets waiting on other tickets…")).toBeInTheDocument();
 
     act(() => failHeld(new ApiError(500, "database is locked")));
-    expect(await screen.findByText(/Could not load tickets waiting on other tickets: .*locked/)).toHaveAttribute(
-      "role",
-      "alert",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tickets waiting on other tickets didn’t load");
     expect(list).toBeInTheDocument();
   });
 

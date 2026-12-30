@@ -3,6 +3,7 @@ import { McpActivityFeed } from "./McpActivityFeed";
 import { McpHealthBadge } from "./McpHealthBadge";
 import { initials } from "./mcpRouting";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 
 function StatCard({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
@@ -121,9 +122,7 @@ export function McpServerDetail({
 
       <div className="state-label">Agents that have called it · {agents.length}</div>
       {agents.length === 0 ? (
-        <div className="mcp-empty">
-          No recorded calls. Every MCP-enabled agent can reach this server; none has yet.
-        </div>
+        <NothingYet line title="No agent has called this server yet" action={null} />
       ) : (
         <div className="mcp-agent-chips">
           {agents.map((agent) => (

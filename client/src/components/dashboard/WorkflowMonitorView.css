@@ -24,34 +24,6 @@
   color: var(--txl);
 }
 
-.wm-narrow {
-  max-width: 380px;
-}
-
-.wm-error-title,
-.wm-empty-title {
-  font-family: var(--ui);
-  font-size: var(--fs-body);
-  color: var(--txm);
-  font-weight: 600;
-}
-
-.wm-error-title {
-  color: var(--rdl);
-}
-
-/* The reason is foreign text of unknown length — centred text is unreadable
-   past two lines, and an unbounded gateway error page pushes Retry off the
-   viewport. */
-.wm-error-reason {
-  text-align: left;
-  max-height: 9em;
-  overflow: auto;
-}
-
-/* The focus ring is `.scroll-focus-ring` in `index.css`, shared with every
-   other bounded scrolling region that carries its own tab stop. */
-
 .wm-header {
   display: flex;
   align-items: center;

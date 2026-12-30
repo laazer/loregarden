@@ -7,6 +7,7 @@ import type { AttachedImage, ChatArtifactItem } from "./chatVisuals";
 import { replyFor } from "./primitives/replyBinding";
 import type { ThreadPrimitiveSubmit } from "./primitives/types";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 
 import "./ChatArtifactsList.css";
 
@@ -33,7 +34,7 @@ export function ChatArtifactsList({
   onSubmit: ThreadPrimitiveSubmit;
 }) {
   if (items.length === 0) {
-    return <p className="chat-artifacts-empty">{emptyText}</p>;
+    return <NothingYet line title={emptyText} action={null} />;
   }
   return (
     <ol className="chat-artifacts" aria-label={`${items.length} artifacts in this chat`}>

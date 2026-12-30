@@ -6,11 +6,11 @@ import type { AutopilotTicketRef, SubtreeAutopilot, WorkItemType } from "../api/
 import type { AutopilotChange } from "../api/initiativeApi";
 import { AUTOPILOT_ACTION_LABEL, formatWhen } from "../lib/scheduleFormat";
 import { workItemTypeLabel } from "../lib/workItemHierarchy";
-import { describeError } from "../state/toastStore";
 import { AutopilotControls } from "./autopilot/AutopilotControls";
 import { ticketAutopilotKey } from "./autopilot/ticketAutopilotKey";
 import { AutopilotTimingSummary } from "./autopilot/AutopilotTiming";
 import { Button } from "./ui/Button";
+import { LoadFailed } from "./garden/GardenState";
 import "./SubtreeAutopilotCard.css";
 
 /** Past this many, a list says "+N more" — a milestone can hold ~90 items. */
@@ -111,14 +111,7 @@ export function SubtreeAutopilotCard({
           Autopilot
         </h3>
         {query.isError ? (
-          <div className="subtree-autopilot-row">
-            <p className="subtree-autopilot-alert" role="alert">
-              Could not load the autopilot: {describeError(query.error, "the request failed")}
-            </p>
-            <Button variant="secondary" compact onClick={() => void query.refetch()}>
-              Retry
-            </Button>
-          </div>
+          <LoadFailed line what="The autopilot" error={query.error} onRetry={query.refetch} />
         ) : (
           <div className="subtree-autopilot-skeleton" aria-hidden />
         )}

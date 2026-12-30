@@ -6,7 +6,6 @@ import {
   deferred,
   dropFocus,
   finding,
-  reasonElement,
   renderView,
 } from "./workflowMonitorFixtures";
 
@@ -41,7 +40,7 @@ beforeEach(() => monitorFindings.mockReset());
  * control the pane offers.
  *
  * lg-milestone-that-1464 landed the four tests below with
- * `await waitFor(() => expect(getByRole("button", { name: /retrying/i })).toBeDisabled())`
+ * `await waitFor(() => expect(getByRole("button", { name: "Trying…" })).toBeDisabled())`
  * as this barrier, which asserts the exact state lg-milestone-that-2196 AC1
  * forbids: a read the operator never asked for must not disable or relabel
  * Retry. That barrier was the only thing in those tests that read the control's
@@ -69,8 +68,8 @@ async function pollInFlight(
   // and the call count is satisfied synchronously by `startPoll` itself, so
   // without this the assertions below would run a tick earlier than they did.
   await act(async () => {});
-  expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
-  expect(screen.queryByRole("button", { name: /retrying/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false");
+  expect(screen.queryByRole("button", { name: "Trying…" })).toBeNull();
   return { started };
 }
 
@@ -81,7 +80,7 @@ async function pollInFlight(
  * at the bottom of the file start from the same pane.
  */
 async function coldFailedPane() {
-  const retry = await screen.findByRole("button", { name: "Retry" });
+  const retry = await screen.findByRole("button", { name: "Try again" });
   // `!all.length` holds: no read has succeeded, so this is the only pane the
   // component can be showing, and query-core has no `data` to cancel against.
   expect(screen.getByRole("alert")).toContainElement(retry);
@@ -91,35 +90,29 @@ async function coldFailedPane() {
 }
 
 /**
- * lg-milestone-that-1435 AC10 — focus, which native `disabled` takes away.
- *
- * Disabling a focused <button> blurs it in a real browser, so a keyboard
- * operator who pressed Enter on Retry is dumped on <body> for the length of the
- * read. jsdom does not do that, so the first test blurs explicitly: the blur is
- * standing in for the browser, not inventing a case.
+ * Focus around the retry. `LoadFailed` marks its button `aria-disabled` while a
+ * read is in flight, so the operator who pressed it is never blurred.
  */
 describe("focus around the retry", () => {
-  it("returns focus to Retry when a retry settles with the failure still held", async () => {
+  it("keeps focus on the retry when a retry settles with the failure still held", async () => {
     const second = deferred<MonitorFinding[]>();
     monitorFindings
       .mockRejectedValueOnce(new Error("monitor endpoint is down"))
       .mockReturnValueOnce(second.promise);
 
     renderView();
-    const retry = await screen.findByRole("button", { name: /retry/i });
+    const retry = await screen.findByRole("button", { name: "Try again" });
     await userEvent.click(retry);
-    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
 
-    dropFocus();
-    expect(document.activeElement).toBe(document.body);
 
     second.reject(new Error("monitor endpoint is down"));
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /retry/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: /retry/i }),
+      screen.getByRole("button", { name: "Try again" }),
     );
   });
 
@@ -130,7 +123,7 @@ describe("focus around the retry", () => {
       .mockReturnValueOnce(second.promise);
 
     renderView(null, <a href="#elsewhere">Elsewhere</a>);
-    const retry = await screen.findByRole("button", { name: /retry/i });
+    const retry = await screen.findByRole("button", { name: "Try again" });
     await userEvent.click(retry);
 
     const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
@@ -140,7 +133,7 @@ describe("focus around the retry", () => {
     second.reject(new Error("monitor endpoint is down"));
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /retry/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     expect(document.activeElement).toBe(elsewhere);
   });
@@ -153,7 +146,7 @@ describe("focus around the retry", () => {
 
     renderView();
 
-    await screen.findByText(/could not load monitor findings/i);
+    await screen.findByText("The monitor’s findings didn’t load");
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -170,7 +163,7 @@ describe("focus around the retry", () => {
       .mockReturnValueOnce(poll.promise);
 
     const { startPoll } = renderView();
-    await screen.findByText(/could not load monitor findings/i);
+    await screen.findByText("The monitor’s findings didn’t load");
     // Nobody has clicked, so <body> is active by default — which is exactly
     // why the <body> guard cannot distinguish this case on its own.
     expect(document.activeElement).toBe(document.body);
@@ -185,7 +178,7 @@ describe("focus around the retry", () => {
       await started;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
     expect(document.activeElement).toBe(document.body);
@@ -204,7 +197,7 @@ describe("focus around the retry", () => {
       .mockReturnValueOnce(polls[1].promise);
 
     const { startPoll } = renderView();
-    await screen.findByText(/could not load monitor findings/i);
+    await screen.findByText("The monitor’s findings didn’t load");
 
     for (const [index, poll] of polls.entries()) {
       const { started } = await pollInFlight(startPoll, index + 2);
@@ -214,18 +207,15 @@ describe("focus around the retry", () => {
         await started;
       });
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+        expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
       );
 
       expect(document.activeElement).toBe(document.body);
-      // Nothing accrues per poll: one alert container, one reason node, one
-      // control — not an appended reason or a second announcement.
+      // Nothing accrues per poll: one alert container and one
+      // retry — not an appended reason or a second announcement.
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(
-        screen.getByRole("alert").querySelectorAll(".wm-error-reason"),
-      ).toHaveLength(1);
-      expect(
-        screen.getAllByRole("button", { name: /^retry$/i }),
+        screen.getAllByRole("button", { name: "Try again" }),
       ).toHaveLength(1);
     }
   });
@@ -268,17 +258,16 @@ describe("the arming, adversarially", () => {
 
     const { startPoll } = renderView();
     await userEvent.click(
-      await screen.findByRole("button", { name: /retry/i }),
+      await screen.findByRole("button", { name: "Try again" }),
     );
-    dropFocus();
     own.reject(new Error("monitor endpoint is down"));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     // The operator's own retry still gets focus back — asserted here so this
     // test cannot pass by the restore having been removed altogether.
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: /^retry$/i }),
+      screen.getByRole("button", { name: "Try again" }),
     );
 
     // The browser blurs the control it disables, so the poll starts from the
@@ -292,7 +281,7 @@ describe("the arming, adversarially", () => {
       await started;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
     expect(document.activeElement).toBe(document.body);
@@ -312,13 +301,13 @@ describe("the arming, adversarially", () => {
 
     const { startPoll } = renderView(null, <a href="#elsewhere">Elsewhere</a>);
     await userEvent.click(
-      await screen.findByRole("button", { name: /retry/i }),
+      await screen.findByRole("button", { name: "Try again" }),
     );
     const elsewhere = screen.getByRole("link", { name: "Elsewhere" });
     elsewhere.focus();
     own.reject(new Error("monitor endpoint is down"));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     expect(document.activeElement).toBe(elsewhere);
 
@@ -333,7 +322,7 @@ describe("the arming, adversarially", () => {
       await started;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^retry$/i })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
     expect(document.activeElement).toBe(document.body);
@@ -386,9 +375,9 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
     // read is still outstanding across both of these flushes, because nothing
     // has settled `poll` yet.
     for (let flush = 0; flush < 2; flush += 1) {
-      expect(retry).toBeEnabled();
-      expect(retry).toHaveAccessibleName("Retry");
-      expect(screen.queryByRole("button", { name: /retrying/i })).toBeNull();
+      expect(retry).toHaveAttribute("aria-disabled", "false");
+      expect(retry).toHaveAccessibleName("Try again");
+      expect(screen.queryByRole("button", { name: "Trying…" })).toBeNull();
       await act(async () => {});
     }
 
@@ -398,9 +387,9 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
     });
 
     // And afterwards: the same node, never disabled, never relabelled.
-    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
-    expect(retry).toBeEnabled();
-    expect(retry).toHaveAccessibleName("Retry");
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(retry);
+    expect(retry).toHaveAttribute("aria-disabled", "false");
+    expect(retry).toHaveAccessibleName("Try again");
   });
 
   it("lets an interleaved background poll neither arm nor disarm the operator's own flag", async () => {
@@ -426,8 +415,8 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
     const retry = await coldFailedPane();
 
     await userEvent.click(retry);
-    expect(retry).toBeDisabled();
-    expect(retry).toHaveTextContent("Retrying…");
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveTextContent("Trying…");
     expect(monitorFindings).toHaveBeenCalledTimes(2);
 
     // A poll fires while the operator's retry is still outstanding.
@@ -438,15 +427,15 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
     expect(monitorFindings).toHaveBeenCalledTimes(2);
     // (b) Nothing the operator did not start can disarm their flag: the
     // control stays theirs until their own promise settles.
-    expect(retry).toBeDisabled();
-    expect(retry).toHaveTextContent("Retrying…");
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveTextContent("Trying…");
 
     await act(async () => {
       own.reject(new Error("monitor endpoint is down"));
       await polled;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
     // (c) The reachable converse: a poll starting *after* that settle cannot
@@ -458,7 +447,7 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
       after.reject(new Error("the gateway refused the connection"));
       await started;
     });
-    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false");
   });
 
   it("drives the disabled attribute, the label and the focus restore from one flag", async () => {
@@ -481,21 +470,17 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
 
     // The operator's own read: all three fire.
     await userEvent.click(retry);
-    expect(retry).toBeDisabled();
-    expect(retry).toHaveTextContent("Retrying…");
-    // The browser blurs the control it disables; jsdom does not, so this
-    // stands in for it rather than inventing a case.
-    dropFocus();
-    expect(document.activeElement).toBe(document.body);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveTextContent("Trying…");
 
     await act(async () => {
       own.reject(new Error("monitor endpoint is down"));
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Retry" }),
+      screen.getByRole("button", { name: "Try again" }),
     );
 
     // A read nobody asked for: none of the three.
@@ -509,12 +494,7 @@ describe("the operator's pending flag, and the poll that must not wear it", () =
       poll.reject(new Error("the gateway refused the connection"));
       await started;
     });
-    await waitFor(() =>
-      expect(reasonElement().textContent).toBe(
-        "the gateway refused the connection.",
-      ),
-    );
-    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false");
     expect(document.activeElement).toBe(document.body);
   });
 });
@@ -552,7 +532,7 @@ describe("the activation that lands mid-poll", () => {
   /** The pane, failed cold, with a background read outstanding. */
   async function pollOutstanding(startPoll: () => Promise<unknown>, reads: number) {
     const { started } = await pollInFlight(startPoll, reads);
-    return { started, retry: screen.getByRole("button", { name: "Retry" }) };
+    return { started, retry: screen.getByRole("button", { name: "Try again" }) };
   }
 
   it("latches the operator's flag on a retry pressed while a background poll is in flight", async () => {
@@ -577,36 +557,33 @@ describe("the activation that lands mid-poll", () => {
 
     // Deduped: one fetch, so the flag is the whole of the acknowledgement.
     expect(monitorFindings).toHaveBeenCalledTimes(2);
-    expect(retry).toBeDisabled();
-    expect(retry).toHaveTextContent("Retrying…");
-    // AC2's guard is still the native attribute, in this order too.
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveTextContent("Trying…");
+    // A second press is swallowed, in this order too.
     await userEvent.click(retry);
     expect(monitorFindings).toHaveBeenCalledTimes(2);
 
-    // The browser blurs the control it disables.
-    dropFocus();
-    expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
       poll.reject(new Error("the gateway refused the connection"));
       await started;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     // Their own activation's window closed on their own promise's settle, and
     // the restore fired — so the disabled window and the restore window were
     // one window, which is what AC10 asks for.
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Retry" }),
+      screen.getByRole("button", { name: "Try again" }),
     );
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveAccessibleName(
-      "Retry",
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAccessibleName(
+      "Try again",
     );
   });
 
   it("keeps the pane's tab order invariant across a background poll", async () => {
-    // AC9(e), verbatim: the path is the reason region, then Retry, and a read
+    // AC9(e), verbatim: the path is Try again, then See the error, and a read
     // nobody asked for may not change it. `disabled` does not grey a control
     // out, it removes it from the tab order — so a keyboard operator mid-Tab
     // traverse has Retry vanish from under them once every 30 seconds, and the
@@ -619,39 +596,35 @@ describe("the activation that lands mid-poll", () => {
     const { startPoll } = renderView();
     await coldFailedPane();
     const { started } = await pollOutstanding(startPoll, 2);
-    const region = screen.getByRole("group", {
-      name: "Reason the monitor could not be read",
-    });
-    const retry = screen.getByRole("button", { name: "Retry" });
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const reason = screen.getByRole("button", { name: /^See the error/ });
 
     dropFocus();
     expect(document.activeElement).toBe(document.body);
 
     // Mid-poll, with the read still outstanding.
     await userEvent.tab();
-    expect(document.activeElement).toBe(region);
-    await userEvent.tab();
     expect(document.activeElement).toBe(retry);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(reason);
     await userEvent.tab({ shift: true });
-    expect(document.activeElement).toBe(region);
+    expect(document.activeElement).toBe(retry);
 
     await act(async () => {
       poll.reject(new Error("the gateway refused the connection"));
       await started;
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
     // And after it: the same two stops in the same order, so the traverse is
     // invariant in the number of polls rather than merely correct between them.
     dropFocus();
     await userEvent.tab();
-    expect(document.activeElement).toBe(region);
+    expect(document.activeElement).toBe(retry);
     await userEvent.tab();
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Retry" }),
-    );
+    expect(document.activeElement).toBe(reason);
   });
 
   it("starts a retry from Enter, and from Space, with a background poll in flight", async () => {
@@ -679,22 +652,21 @@ describe("the activation that lands mid-poll", () => {
       // The activation landed: deduped onto the outstanding read, so again the
       // flag is the only thing that can say so.
       expect(monitorFindings).toHaveBeenCalledTimes(index + 2);
-      expect(retry).toBeDisabled();
-      expect(retry).toHaveTextContent("Retrying…");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveTextContent("Trying…");
 
-      dropFocus();
       await act(async () => {
         polls[index]!.reject(new Error("the gateway refused the connection"));
         await started;
       });
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+        expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
       );
       // Enter on Retry started a retry *and* the operator is still on the
       // control, which is the whole point of restoring focus to a keyboard
       // operator rather than leaving them on <body>.
       expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "Retry" }),
+        screen.getByRole("button", { name: "Try again" }),
       );
     }
   });
@@ -732,11 +704,7 @@ describe("the operator's settle that a poll lands on top of", () => {
     const retry = await coldFailedPane();
 
     await userEvent.click(retry);
-    expect(retry).toBeDisabled();
-    // The browser blurs the control it disables; this is the operator who
-    // pressed Enter and is now on <body>, waiting to be put back.
-    dropFocus();
-    expect(document.activeElement).toBe(document.body);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
 
     // Their read ends and the pane's own timer fires on top of it, inside one
     // flush: no render between the two in which nothing is fetching.
@@ -752,23 +720,23 @@ describe("the operator's settle that a poll lands on top of", () => {
     });
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
     // The poll is still outstanding, and still wears nothing of theirs.
     expect(monitorFindings).toHaveBeenCalledTimes(3);
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveAccessibleName(
-      "Retry",
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAccessibleName(
+      "Try again",
     );
     // And they are back on the control they activated, not on <body>.
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Retry" }),
+      screen.getByRole("button", { name: "Try again" }),
     );
 
     await act(async () => {
       poll.reject(new Error("the gateway refused the connection"));
       await started;
     });
-    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false");
   });
 });
 
@@ -809,19 +777,15 @@ describe("the landing after a retry that succeeds", () => {
   /**
    * A keyboard operator on the cold failed pane, mid-retry.
    *
-   * Enter on the focused control, then the blur a real browser performs when
-   * the native `disabled` attribute goes on — jsdom does neither, so
-   * `dropFocus()` stands in for the browser rather than inventing a case. The
-   * returned promise is the read the caller settles.
+   * `aria-disabled` keeps focus on the pressed control; it drops to <body> only
+   * when a successful read unmounts the pane.
    */
   async function retryFromTheKeyboard() {
     const retry = await coldFailedPane();
     retry.focus();
     expect(document.activeElement).toBe(retry);
     await userEvent.keyboard("{Enter}");
-    expect(retry).toBeDisabled();
-    dropFocus();
-    expect(document.activeElement).toBe(document.body);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
     return retry;
   }
 
@@ -983,7 +947,6 @@ describe("the restored surface, from the landing", () => {
     renderView();
     const retry = await coldFailedPane();
     await userEvent.click(retry);
-    dropFocus();
 
     await act(async () => {
       second.resolve([finding()]);
@@ -1023,7 +986,6 @@ describe("the restored surface, from the landing", () => {
     renderView(null, <a href="#chrome">Chrome</a>);
     const retry = await coldFailedPane();
     await userEvent.click(retry);
-    dropFocus();
 
     await act(async () => {
       second.resolve([]);
@@ -1073,14 +1035,13 @@ describe("the landing, adversarially", () => {
     renderView();
     const first = await coldFailedPane();
     await userEvent.click(first);
-    dropFocus();
 
     await act(async () => {
       second.reject(new Error("the gateway refused the connection"));
     });
     const again = await waitFor(() => {
-      const control = screen.getByRole("button", { name: "Retry" });
-      expect(control).toBeEnabled();
+      const control = screen.getByRole("button", { name: "Try again" });
+      expect(control).toHaveAttribute("aria-disabled", "false");
       return control;
     });
     // The failed settle is lg-milestone-that-1464's, unchanged: the pane is
@@ -1088,8 +1049,7 @@ describe("the landing, adversarially", () => {
     expect(document.activeElement).toBe(again);
 
     await userEvent.click(again);
-    expect(again).toBeDisabled();
-    dropFocus();
+    expect(again).toHaveAttribute("aria-disabled", "true");
 
     await act(async () => {
       third.resolve([finding()]);
@@ -1118,7 +1078,7 @@ describe("the landing, adversarially", () => {
     const retry = await coldFailedPane();
     await userEvent.click(retry);
 
-    const reason = reasonElement() as HTMLElement;
+    const reason = screen.getByRole("button", { name: /^See the error/ });
     reason.focus();
     expect(document.activeElement).toBe(reason);
 
@@ -1150,7 +1110,6 @@ describe("the landing, adversarially", () => {
     const { startPoll } = renderView();
     const retry = await coldFailedPane();
     await userEvent.click(retry);
-    dropFocus();
 
     await act(async () => {
       second.resolve([finding()]);

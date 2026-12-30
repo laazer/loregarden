@@ -568,7 +568,7 @@ describe("workspace setup", () => {
     mockApi.integration.mockRejectedValue(new Error("server unreachable"));
     renderPage();
     const panel = await setupPanel();
-    expect(await within(panel).findByRole("alert")).toHaveTextContent("server unreachable");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("The setup check didn’t load");
     expect(within(panel).queryByText("Not installed")).not.toBeInTheDocument();
   });
 
@@ -720,7 +720,7 @@ describe("toolchain gates in setup", () => {
     mockClient.gatePresetsForWorkspace.mockRejectedValue(new Error("server unreachable"));
     renderPage();
     const panel = await gatesPanel();
-    expect(await within(panel).findByRole("alert")).toHaveTextContent("server unreachable");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("Shop’s gates didn’t load");
   });
 });
 

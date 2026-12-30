@@ -123,7 +123,7 @@ describe.each(SURFACES)("$name at the archive's cap", ({ render: renderSurface }
 
     expect(
       await screen.findByText(
-        "No conversations yet. Ask Baxter something and it will be saved here.",
+        "No conversations yet",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(CAP_NOTE)).not.toBeInTheDocument();

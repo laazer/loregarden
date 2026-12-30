@@ -98,6 +98,6 @@ describe("ChatWaitStatus log modal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open log" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The log didn’t load");
   });
 });

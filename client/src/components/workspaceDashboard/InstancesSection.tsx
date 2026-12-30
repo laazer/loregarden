@@ -5,6 +5,7 @@ import { useLocalInstances } from "../../hooks/useLocalInstances";
 import { workspacesPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 
 const STATE_LABELS: Record<LocalInstanceState, string> = {
@@ -33,14 +34,18 @@ export function InstancesSection({ workspaceSlug, now }: InstancesSectionProps) 
       title="Running instances"
       count={instances.data ? String(mine.length) : undefined}
       queries={[instances]}
-      errorTitle="Could not list running instances"
+      what="Running instances"
       empty={mine.length === 0}
-      emptyMessage={
-        <>
-          Nothing is running from {workspaceSlug}.{" "}
-          <Link to={workspacesPath("instances")}>Launch one from Instances</Link>
-          {exited > 0 ? `, which also keeps ${exited} exited.` : "."}
-        </>
+      emptyState={
+        <NothingYet
+          line
+          title={`Nothing is running from ${workspaceSlug}`}
+          action={
+            <Link className="btn-secondary" to={workspacesPath("instances")}>
+              {exited > 0 ? `Launch one, or see ${exited} exited` : "Launch one"}
+            </Link>
+          }
+        />
       }
       skeletonRows={2}
     >

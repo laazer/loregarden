@@ -18,6 +18,7 @@ import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { ModalShell } from "./ui/ModalShell";
+import { AllClear } from "./garden/GardenState";
 
 interface BranchCleanupFailure {
   branch: string;
@@ -295,10 +296,7 @@ function BranchCleanupModalBody({
         <BranchRefusalBlock notices={refusals} pluralNoun="branch(es)" />
 
         {candidates.length === 0 ? (
-          <p className="branch-cleanup-empty">
-            Nothing to clean up. Every branch in this workspace is either {baseBranch} or the
-            one you have checked out, and neither can be deleted from here.
-          </p>
+          <AllClear line title="Nothing to clean up" />
         ) : (
           <>
             <div className="branch-cleanup-section">

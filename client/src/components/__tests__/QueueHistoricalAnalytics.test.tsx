@@ -455,7 +455,7 @@ describe("with nothing to show", () => {
   it("says there is no history when there is none, in words the dash does not use", async () => {
     fetchMock.mockResolvedValue(ok([]));
     render(<QueueHistoricalAnalytics />);
-    expect(await screen.findByText("No run history available yet")).toBeInTheDocument();
+    expect(await screen.findByText("No runs have finished yet")).toBeInTheDocument();
     noSummary();
 
     // Criterion 10 state 2: zero cards means nothing ran; a card with a dash
@@ -468,12 +468,12 @@ describe("with nothing to show", () => {
     fetchMock.mockResolvedValue(refused("Could not retrieve analytics: disk I/O error"));
     render(<QueueHistoricalAnalytics />);
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not retrieve analytics: disk I/O error");
-    expect(screen.queryByText("No run history available yet")).not.toBeInTheDocument();
+    expect(alert).toHaveTextContent("Run history didn’t load");
+    expect(screen.queryByText("No runs have finished yet")).not.toBeInTheDocument();
     expect(screen.queryByTestId("analytics-card-skeleton")).not.toBeInTheDocument();
 
     fetchMock.mockResolvedValue(ok([metric()]));
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("feature")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -484,7 +484,7 @@ describe("with nothing to show", () => {
     fetchMock.mockRejectedValue(new Error("Failed to fetch"));
 
     await userEvent.click(screen.getByRole("button", { name: "Last 90 days" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Run history didn’t load");
     await waitFor(noSummary);
     expect(screen.queryByText("feature")).not.toBeInTheDocument();
   });

@@ -140,7 +140,7 @@ it("draws the records, marks the discredited one, and states the legend", async 
 it("says no memories exist, distinctly from not configured and from an error", async () => {
   mockApi.memoryGraph.mockResolvedValue(graph({ nodes: [], relations: [] }));
   renderAt();
-  const state = await screen.findByRole("heading", { name: /no memories recorded yet/i });
+  const state = await screen.findByText("No memories recorded yet");
   expect(state).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -172,8 +172,7 @@ it("names a filter that matched nothing and clears it", async () => {
       includeDiscredited: false,
     }),
   );
-  const heading = await screen.findByRole("heading", { name: /zebra/ });
-  expect(heading).toBeInTheDocument();
+  expect(await screen.findByText(/No records match .*zebra/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /clear filter/i }));
   expect(screen.getByRole("searchbox", { name: /find in records/i })).toHaveValue("");
 });
@@ -182,7 +181,7 @@ it("shows a failed load as an error with a retry, not as empty", async () => {
   mockApi.memoryGraph.mockRejectedValue(new Error("server down"));
   renderAt();
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("server down");
+  expect(alert).toHaveTextContent("The memory map didn’t load");
   mockApi.memoryGraph.mockResolvedValue(graph());
   fireEvent.click(within(alert).getByRole("button", { name: /try again/i }));
   expect(await screen.findByTestId("knowledge-canvas")).toBeInTheDocument();

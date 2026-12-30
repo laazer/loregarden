@@ -3,6 +3,7 @@ import { CopyValueButton } from "../../CopyValueButton";
 import { relativeTime } from "../relativeTime";
 import { ChangesBranchState } from "./ChangesBranchState";
 import { WorkbenchCard } from "./WorkbenchCard";
+import { NothingYet } from "../../garden/GardenState";
 
 const LIVE = new Set(["queued", "running", "awaiting_permission"]);
 
@@ -35,9 +36,7 @@ export function ChangesCard({
         <ChangesBranchState branch={branch} />
         </>
       ) : (
-        <p className="chat-side-card-empty">
-          No branch yet. The first turn that changes files gets its own.
-        </p>
+        <NothingYet line title="No branch yet" action={null} />
       )}
       {runs.length ? (
         <ul className="chat-wb-rows" aria-label="Feature runs">
@@ -57,7 +56,7 @@ export function ChangesCard({
           ))}
         </ul>
       ) : hasLoop ? (
-        <p className="chat-side-card-empty">No runs yet. A round starts when you accept criteria.</p>
+        <NothingYet line title="No runs yet" action={null} />
       ) : null}
     </WorkbenchCard>
   );

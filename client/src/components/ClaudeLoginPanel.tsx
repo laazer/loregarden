@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { claudeLoginApi, type ClaudeLoginResponse } from "../api/claudeLoginApi";
-import { describeError, pushToast } from "../state/toastStore";
+import { pushToast } from "../state/toastStore";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { LoadFailed } from "./garden/GardenState";
 
 const QUERY_KEY = ["claude-login"];
 const WAITING_POLL_MS = 2000;
@@ -65,7 +66,8 @@ export function ClaudeLoginPanel({ onClose }: { onClose: () => void }) {
         <LoginBody
           data={login.data}
           loading={login.isPending}
-          loadError={login.isError ? describeError(login.error, "request failed") : null}
+          loadError={login.error}
+          onRetry={login.refetch}
         />
 
         {phase === "waiting" && login.data && (
@@ -146,17 +148,17 @@ function LoginBody({
   data,
   loading,
   loadError,
+  onRetry,
 }: {
   data: ClaudeLoginResponse | undefined;
   loading: boolean;
-  loadError: string | null;
+  loadError: unknown;
+  onRetry: () => Promise<unknown>;
 }) {
   if (loading) return <p className="modal-hint">Checking Claude login…</p>;
   if (loadError || !data) {
     return (
-      <p className="modal-hint" role="alert" style={{ color: "var(--red)" }}>
-        Could not check the Claude login: {loadError ?? "no response"}
-      </p>
+      <LoadFailed line what="The Claude login" error={loadError} onRetry={onRetry} />
     );
   }
   const { status, session } = data;

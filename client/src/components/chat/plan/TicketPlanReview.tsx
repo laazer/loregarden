@@ -65,6 +65,7 @@ import type {
   TicketPlanDraftItem,
   TicketPlanDocument,
 } from "../../../api/types";
+import { NoMatches, NothingYet } from "../../garden/GardenState";
 
 import "./TicketPlanReview.css";
 
@@ -475,23 +476,20 @@ export function TicketPlanReview({
       {showSkeleton && <PaneSkeleton variant="list" rows={8} label="Loading the draft plan…" />}
 
       {showEmptyDraft && (
-        <div className="plan-review-empty">
-          <p>{emptyCopy}</p>
-          {onScope && (
-            <Button variant="secondary" onClick={onScope}>
-              Scope the brief
-            </Button>
-          )}
-        </div>
+        <NothingYet
+          title={emptyCopy}
+          action={
+            onScope ? (
+              <Button variant="secondary" onClick={onScope}>
+                Scope the brief
+              </Button>
+            ) : null
+          }
+        />
       )}
 
       {showNoMatch && (
-        <div className="plan-review-empty">
-          <p>{noMatchCopy(items.length)}</p>
-          <Button variant="secondary" onClick={clearFilters}>
-            Clear filters
-          </Button>
-        </div>
+        <NoMatches title={noMatchCopy(items.length)} clearLabel="Clear filters" onClear={clearFilters} />
       )}
 
       {!showSkeleton && !showEmptyDraft && !showNoMatch && (

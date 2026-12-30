@@ -39,12 +39,6 @@
   font-size: var(--fs-body);
 }
 
-.lg-chat-wait-log-error {
-  margin: 0;
-  color: var(--rdl);
-  font-size: var(--fs-body);
-}
-
 .lg-chat-wait-log-footer {
   gap: 12px;
 }

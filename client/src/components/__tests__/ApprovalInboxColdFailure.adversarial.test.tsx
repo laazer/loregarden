@@ -47,8 +47,8 @@ jest.mock("../../api/client");
 
 const mockApi = api as jest.Mocked<typeof api>;
 
-const INBOX_ZERO = "Inbox zero — nothing needs your attention";
-const ERROR_LINE = "Could not load approvals";
+const INBOX_ZERO = "Nothing needs you";
+const ERROR_LINE = "Approvals didn’t load";
 
 /**
  * Long enough that an oscillating drawer runs hundreds of fetches through it
@@ -84,7 +84,7 @@ function newClient(): QueryClient {
 }
 
 function errorLines(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll(".inbox-error-line")).map(
+  return Array.from(container.querySelectorAll("[role='alert'] .garden-state-title")).map(
     (n) => n.textContent ?? "",
   );
 }

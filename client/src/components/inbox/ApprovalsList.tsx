@@ -44,11 +44,11 @@ import type { ApprovalResolutionAction } from "../../api/chatTypes";
 import { api, type Approval } from "../../api/client";
 import { groupApprovalsByWorkspace, inWorkspaceScope } from "../../lib/approvals";
 import { duplicateApprovalIds } from "../../lib/ignoreReason";
-import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { ApprovalCard, type ApprovalResolvePayload } from "../ApprovalCard";
 import { ApprovalDetailModal } from "../ApprovalDetailModal";
 import { InboxSection } from "./InboxSection";
+import { AllClear, LoadFailed } from "../garden/GardenState";
 
 export interface ApprovalsListProps {
   /**
@@ -249,9 +249,7 @@ export function ApprovalsList({
       {coldFailure && (
         /* Where the cards would be, and instead of the empty hint: before this
            branch existed, a server that was down read as "nothing is waiting". */
-        <div className="inbox-error-line">
-          {describeError(approvals.error, "Could not load approvals")}
-        </div>
+        <LoadFailed line what="Approvals" error={approvals.error} onRetry={approvals.refetch} />
       )}
       {grouped
         ? groups.map((group) => (
@@ -273,14 +271,10 @@ export function ApprovalsList({
           ))
         : groups.flatMap((group) => group.approvals.map(renderCard))}
       {showEmptyHint ? (
-        <div className="inbox-empty-hint">
-          {/* Two empties, kept apart: nothing is waiting anywhere, versus
-              nothing is waiting *here*. The second reads as a broken filter
-              unless it names the workspace it filtered to. */}
-          {workspaceSlug === ""
-            ? "No pending approvals"
-            : `No pending approvals in ${workspaceSlug}`}
-        </div>
+        /* Two empties, kept apart: nothing is waiting anywhere, versus nothing is
+           waiting *here*. The second reads as a broken filter unless it names the
+           workspace it filtered to. */
+        <AllClear line title={workspaceSlug === "" ? "No pending approvals" : `No pending approvals in ${workspaceSlug}`} />
       ) : null}
       <ApprovalDetailModal
         open={!!expandedApproval}

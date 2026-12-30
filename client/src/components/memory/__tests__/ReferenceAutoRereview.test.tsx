@@ -134,10 +134,10 @@ it("says the settings did not load and retries them", async () => {
   mockApi.autoRereviewSettings.mockRejectedValue(new Error("server down"));
   renderAt(memoryAutoRereviewPath());
   const dialog = await screen.findByRole("form", { name: "Auto re-review" });
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("The settings did not load: server down");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("The re-review settings didn’t load");
   expect(screen.getByRole("button", { name: "Auto re-review: unknown" })).toBeInTheDocument();
   mockApi.autoRereviewSettings.mockResolvedValue(OFF);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
   expect(await within(dialog).findByRole("checkbox", { name: /Review a reference again/ })).not.toBeChecked();
 });
 

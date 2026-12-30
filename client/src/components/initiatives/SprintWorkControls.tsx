@@ -4,11 +4,11 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import type { InitiativeMilestone, InitiativeView } from "../../api/client";
 import { useDebounced } from "../../hooks/useDebounced";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { SuggestedItemText } from "./suggest/SuggestedItemParts";
+import { LoadFailed, NoMatches } from "../garden/GardenState";
 
 /**
  * A feature or bug in a sprint-style initiative cannot be detached — it needs
@@ -100,11 +100,9 @@ export function AddSprintWork({
           Searching…
         </p>
       ) : results.isError ? (
-        <p className="initiative-hint" role="alert">
-          Search failed: {describeError(results.error)}
-        </p>
+        <LoadFailed line what="The search results" error={results.error} onRetry={results.refetch} />
       ) : rows.length === 0 ? (
-        <p className="initiative-hint">No open feature or bug matches “{search}”.</p>
+        <NoMatches line title={`No open feature or bug matches “${search}”`} clearLabel="Clear the search" onClear={() => setText("")} />
       ) : (
         <ul className="initiative-pick-list" aria-label="Matching features and bugs">
           {rows.map((t) => (

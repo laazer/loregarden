@@ -64,15 +64,6 @@
   color: var(--txm);
 }
 
-.versions-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--red);
-  font-size: var(--fs-small);
-}
-
 @media (max-width: 480px) {
   .versions-dl {
     grid-template-columns: 1fr;

@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { StatusChip } from "../ui/StatusChip";
 import { MoveToMilestone } from "./SprintWorkControls";
+import { AllClear, NoMatches } from "../garden/GardenState";
 
 /** Past this many rows a card groups them under their milestone, with counts; past this many
  * groups, the quiet ones wait behind a "Show more". */
@@ -230,26 +231,17 @@ function GroupedRows({ title, rows, actions }: { title: string; rows: Initiative
           {needle ? `${visible.length} of ${rows.length} match` : `${groups.length} ${groups.length === 1 ? "group" : "groups"}`}
         </span>
       </div>
-      {groups.length === 0 ? (
-        <p className="initiative-hint">
-          {needle ? (
-            <>
-              Nothing here matches “{filter.trim()}”.{" "}
-              <Button
-                variant="plain"
-                className="initiative-link-btn"
-                onClick={() => {
-                  setFilter("");
-                  setToggled(new Map());
-                }}
-              >
-                Clear the filter
-              </Button>
-            </>
-          ) : (
-            `All ${resolvedCount} are resolved.`
-          )}
-        </p>
+      {groups.length === 0 && needle ? (
+        <NoMatches
+          line
+          title={`Nothing here matches “${filter.trim()}”`}
+          onClear={() => {
+            setFilter("");
+            setToggled(new Map());
+          }}
+        />
+      ) : groups.length === 0 ? (
+        <AllClear line title={`All ${resolvedCount} are resolved`} />
       ) : (
         <ul className="initiative-milestones" aria-label={`${title} by milestone`}>
           {shown.map((group) => (

@@ -610,12 +610,11 @@ test("a failed evidence read stays on the row, keeps the counts' authority, and 
   await user.click(toggle);
 
   const notice = await screen.findByRole("alert");
-  expect(notice).toHaveTextContent("This loop's evidence could not be loaded: the database is locked.");
-  expect(notice).toHaveTextContent("The counts above are still accurate.");
+  expect(notice).toHaveTextContent("This loop’s evidence didn’t load");
   expect(within(notice).queryByRole("button", { name: /dismiss|close/i })).not.toBeInTheDocument();
 
   frictionEvidence.mockResolvedValueOnce(evidenceList(rollup().groups[0].loops[0].loop_key, BIGGEST, 1));
-  await user.click(within(notice).getByRole("button", { name: "Retry" }));
+  await user.click(within(notice).getByRole("button", { name: "Try again" }));
 
   await waitFor(() => expect(frictionEvidence).toHaveBeenCalledTimes(2));
   expect(await screen.findByRole("link", { name: /lg-carry-product-800/ })).toBeInTheDocument();
@@ -661,9 +660,8 @@ test("records that are not actionable are one line above the groups, naming what
 // AC10 — empty, and the page's own error
 // ======================================================================== //
 
-test("with nothing filed the tab says how a record gets here, and renders no filter", async () => {
-  // AC10. The empty state must not look like the error state: it names the act
-  // that fills it, every control above the tabs stays live, and there is
+test("with nothing filed the tab says so, and renders no filter", async () => {
+  // AC10. The empty state must not look like the error state: every control above the tabs stays live, and there is
   // nothing to filter so there is no filter box.
   mockApi.initiativePlan.mockResolvedValue(
     plan({ groups: [], incomplete: [], total_loops: 0 }),
@@ -672,8 +670,7 @@ test("with nothing filed the tab says how a record gets here, and renders no fil
 
   expect(
     screen.getByText(
-      "No friction has been filed under this initiative yet. An agent files one during any run " +
-        "without creating a ticket; records appear here grouped by the workspace that owns the fix.",
+      "No friction has been filed under this initiative yet",
     ),
   ).toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: /filter/i })).not.toBeInTheDocument();

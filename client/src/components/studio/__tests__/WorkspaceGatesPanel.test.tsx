@@ -222,7 +222,7 @@ describe("WorkspaceGatesPanel", () => {
     api.orchestrationProfile.mockRejectedValueOnce(new Error("boom"));
     renderPanel();
 
-    expect(await screen.findByText(/Couldn't load the gate settings.*boom/)).toBeInTheDocument();
+    expect(await screen.findByText("This workspace’s gate settings didn’t load")).toBeInTheDocument();
     api.orchestrationProfile.mockResolvedValue(profile());
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByDisplayValue(LEFTHOOK)).toBeInTheDocument();

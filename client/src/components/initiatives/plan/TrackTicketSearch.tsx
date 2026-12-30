@@ -5,9 +5,9 @@ import { api } from "../../../api/client";
 import type { InitiativeMilestone } from "../../../api/initiativeApi";
 import { useDebounced } from "../../../hooks/useDebounced";
 import { peekTicket } from "../../../state/ticketPeekStore";
-import { describeError } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { LoadFailed, NoMatches } from "../../garden/GardenState";
 
 /** Where a ticket lives: its milestone (if any) and its workspace. */
 function whereItLives(item: InitiativeMilestone): string {
@@ -73,13 +73,9 @@ export function TrackTicketSearch({ initiativeId, onChanged }: { initiativeId: s
           Searching…
         </p>
       ) : candidates.isError ? (
-        <p className="plan-hint" role="alert">
-          Search failed: {describeError(candidates.error)}
-        </p>
+        <LoadFailed line what="The search results" error={candidates.error} onRetry={candidates.refetch} />
       ) : rows.length === 0 ? (
-        <p className="plan-hint">
-          Nothing matches “{search}” that this initiative does not already cover. Initiatives cannot be added.
-        </p>
+        <NoMatches line title={`Nothing new to this initiative matches “${search}”`} clearLabel="Clear the search" onClear={() => setText("")} />
       ) : (
         <ul className="plan-list" aria-label="Tickets to add">
           {rows.map((t) => (

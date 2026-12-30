@@ -188,10 +188,6 @@ a.mq-id:focus-visible {
   color: var(--txm);
 }
 
-.mq-danger {
-  color: var(--rdl);
-}
-
 .mq-landed > summary {
   padding: 8px 0;
   font-size: var(--fs-small);
@@ -278,13 +274,6 @@ a.mq-id:focus-visible {
 .mq-strip--withdrawn .mq-strip-lead {
   color: var(--aml);
   background: color-mix(in srgb, var(--amb) 14%, transparent);
-}
-
-.mq-strip--error {
-  flex-direction: row;
-  align-items: baseline;
-  justify-content: space-between;
-  color: var(--rdl);
 }
 
 .mq-strip-line {

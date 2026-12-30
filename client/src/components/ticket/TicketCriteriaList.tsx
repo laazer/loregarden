@@ -4,8 +4,8 @@ import { useId, useState } from "react";
 import { api } from "../../api/client";
 import type { ReviewCriterion } from "../../api/reviewApi";
 import { ticketCriteriaKey } from "../../api/ticketCriteriaApi";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./TicketCriteria.css";
 
 /** Stable across frames: the page, the chat's side card and its primitive share one read. */
@@ -55,20 +55,13 @@ export function TicketCriteriaList({ ticketId }: { ticketId: string }) {
   if (read.isPending) return <p className="ticket-criteria-note">Reading the criteria…</p>;
   if (read.isError) {
     return (
-      <p className="ticket-criteria-warn" role="alert">
-        {describeError(read.error, "the criteria did not load")}{" "}
-        <Button variant="plain" className="ticket-criteria-link" onClick={() => void read.refetch()}>
-          Retry
-        </Button>
-      </p>
+      <LoadFailed line what="The criteria" error={read.error} onRetry={read.refetch} />
     );
   }
   const criteria = read.data.criteria;
   if (!criteria.length) {
     return (
-      <p className="ticket-criteria-note">
-        No acceptance criteria written. Add them in Details, or ask Baxter to draft them.
-      </p>
+      <NothingYet line title="No acceptance criteria yet" action={null} />
     );
   }
   const counts = criteriaCounts(criteria);

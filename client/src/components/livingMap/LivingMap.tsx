@@ -16,12 +16,12 @@ import {
 } from "../../lib/livingMap";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { primitiveKindLabel } from "../chat/primitiveHistory";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { VineNode } from "../vine/VineNode";
 import { CardMarkIcon } from "./CardMarkIcon";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 
 import "./LivingMap.css";
 
@@ -30,11 +30,7 @@ const FILTER_THRESHOLD = 50;
 /** The tendril gutter's width, right of the rows. */
 const GUTTER_PX = 14;
 
-const EMPTY_TEXT: Record<MapScope, string> = {
-  chat: "Nothing on this map yet. Plans, questions and topics, and the tickets, boards and diffs Baxter sends, appear here as they happen. Open the gallery to see every kind of card.",
-  ticket:
-    "Nothing on this map yet. Questions, sign-offs, agent runs and the assumptions they record appear here as the ticket runs.",
-};
+const EMPTY_TEXT = "Nothing on this map yet";
 
 const KIND_LABEL: Record<MapItem["kind"], string> = {
   topic: "Topic",
@@ -79,6 +75,8 @@ export function LivingMap({
     queryFn: () => livingMapApi.refresh(scope, scopeRef),
     enabled: Boolean(scopeRef),
     refetchInterval: 15_000,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const [lens, setLens] = useState<MapLens>("all");
   const [filter, setFilter] = useState("");
@@ -117,12 +115,7 @@ export function LivingMap({
   if (map.isLoading) return <PaneSkeleton variant="list" label="Reading this map…" />;
   if (map.error) {
     return (
-      <div className="living-map-failed" role="alert">
-        <p>{describeError(map.error, "Couldn't load this map")}</p>
-        <Button variant="secondary" compact disabled={map.isFetching} onClick={() => void map.refetch()}>
-          {map.isFetching ? "Trying…" : "Try again"}
-        </Button>
-      </div>
+      <LoadFailed what="This map" error={map.error} onRetry={map.refetch} />
     );
   }
 
@@ -143,7 +136,7 @@ export function LivingMap({
   return (
     <section className="living-map" aria-label={`Living map: ${map.data?.title ?? ""}`} onKeyDown={onKeyDown}>
       {items.length === 0 ? (
-        <p className="living-map-empty">{EMPTY_TEXT[scope]}</p>
+        <NothingYet title={EMPTY_TEXT} action={null} />
       ) : (
         <>
           <div className="living-map-tools">
@@ -178,9 +171,14 @@ export function LivingMap({
           </div>
 
           {rows.length === 0 ? (
-            <p className="living-map-empty">
-              {needle ? `Nothing here matches “${filter}”.` : `Nothing here: ${lenses.find((l) => l.key === lens)?.question.toLowerCase()}.`}
-            </p>
+            <NoMatches
+              title={needle ? `Nothing here matches “${filter}”` : `Nothing here: ${lenses.find((l) => l.key === lens)?.question.toLowerCase()}`}
+              clearLabel="Show everything"
+              onClear={() => {
+                setFilter("");
+                setLens("all");
+              }}
+            />
           ) : (
             <div className="living-map-vine" style={{ height: vineHeight }}>
               <ol

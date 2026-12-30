@@ -39,6 +39,7 @@ from loregarden.services.operations.ticket_lists import ArtifactNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
 from loregarden.services.runs.run_resolution import RunNotFound
+from loregarden.services.studio_role_file import RoleFileUnreadable
 from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
 from loregarden.services.tickets.ticket_growth_guard import SizeCapError
 from loregarden.services.tickets.ticket_ids import TicketNotFound
@@ -113,6 +114,8 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     ChatSessionNotFound: _Status(404),
     UnknownCursorError: _Status(404),
     WaitLogUnreadable: _Status(500),
+    # The checkout lacks a file its own registry names.
+    RoleFileUnreadable: _Status(500),
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),
     MergeFailed: _Status(502),

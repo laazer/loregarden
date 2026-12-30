@@ -1,6 +1,5 @@
 import {
   LOG_FEED_EMPTY,
-  LOG_FEED_ERROR,
   LOG_FEED_LOADING,
   LOG_FEED_RECONNECTING,
   detachedEmptyText,
@@ -43,7 +42,6 @@ it("never shows anything loading-shaped on a later poll", () => {
 
 it("errors to a blank pane only when there is nothing on screen", () => {
   expect(logFeedState(input({ isError: true }))).toBe("error");
-  expect(LOG_FEED_ERROR).toBe("Could not load this run’s log.");
 });
 
 it("keeps the last-known feed when a refetch fails with lines present", () => {
@@ -65,7 +63,7 @@ it("treats a live partial line as content worth keeping on an error", () => {
 it("says a finished run recorded nothing", () => {
   // AC32. 1,346 of 2,285 runs have no log lines at all.
   expect(logFeedState(input({ isRunning: false }))).toBe("empty");
-  expect(LOG_FEED_EMPTY).toBe("No log recorded for this run.");
+  expect(LOG_FEED_EMPTY).toBe("No log recorded for this run");
 });
 
 it("says a running detached run has not spoken yet", () => {

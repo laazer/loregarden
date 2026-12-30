@@ -447,7 +447,7 @@ test("the Gantt filters by id or title, opening the phases it finds work in", as
 
   await user.clear(screen.getByRole("searchbox", { name: "Filter the chart by id or title" }));
   await user.type(screen.getByRole("searchbox", { name: "Filter the chart by id or title" }), "zzz");
-  expect(screen.getByText("Nothing matches “zzz”.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing matches “zzz”")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Show everything" }));
   expect(screen.getByRole("list", { name: "Phases and their work" })).toBeInTheDocument();
 });
@@ -740,7 +740,7 @@ test("with no milestones there is nothing to plan, and the page says how to get 
   );
   renderPage();
 
-  expect(await screen.findByText(/has no milestones yet/)).toBeInTheDocument();
+  expect(await screen.findByText("No milestones in this initiative yet")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Draft schedule" })).toBeDisabled();
 });
 

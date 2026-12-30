@@ -37,13 +37,14 @@ import { ReferenceResearchButton } from "./ReferenceResearch";
 import { ReferencePasteForm } from "./ReferencePasteForm";
 import { ReferenceSourceForm } from "./ReferenceSourceForm";
 import { ReferenceSourceDetail } from "./ReferenceSourceDetail";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 import "./ReferenceLibrary.css";
 
 const EMPTY_VIEW_COPY: Record<LibraryView, string> = {
-  queue: "Nothing is waiting to be surveyed.",
-  surveyed: "No source has been surveyed for this workspace yet.",
-  refused: "No source has been refused.",
-  all: "",
+  queue: "Nothing is waiting to be surveyed",
+  surveyed: "No source has been surveyed for this workspace yet",
+  refused: "No source has been refused",
+  all: "No sources to show",
 };
 
 /**
@@ -84,17 +85,20 @@ export function ReferenceLibraryTab({ slug }: { slug: string }) {
     queryKey: ["reference-library", slug],
     queryFn: () => api.referenceLibrary(slug),
     refetchInterval: 60_000,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
+  const refreshFailed = library.isError && library.data !== undefined;
   useEffect(() => {
-    if (library.isError) {
+    if (refreshFailed) {
       pushToast({
         tone: "error",
-        title: "Reference library did not load",
+        title: "Reference library did not refresh",
         message: describeError(library.error, "the reference library request failed"),
       });
     }
-  }, [library.isError, library.error]);
+  }, [refreshFailed, library.error]);
 
   const view: LibraryView =
     parseView(searchParams.get("view")) ?? (library.data ? defaultView(library.data) : "queue");
@@ -120,37 +124,29 @@ export function ReferenceLibraryTab({ slug }: { slug: string }) {
     list = <PaneSkeleton variant="list" rows={10} label="Loading the reference library…" />;
   } else if (library.isError && !library.data) {
     list = (
-      <div className="rl-state" role="alert">
-        <p>The reference library did not load: {describeError(library.error, "the request failed")}.</p>
-        <Button variant="secondary" compact disabled={library.isFetching} onClick={() => void library.refetch()}>
-          {library.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
+      <LoadFailed what="The reference library" error={library.error} onRetry={library.refetch} />
     );
   } else if (library.data && library.data.sources.length === 0) {
     list = (
-      <div className="rl-state">
-        <p>
-          No repositories or sites are in the reference library for this workspace yet. Add one
-          with <strong>Add a reference</strong> or <strong>Paste a list</strong> above (agents use <code>loregarden_survey_queue</code>);
-          it joins the review queue at once.
-        </p>
-      </div>
+      <NothingYet title="No repositories or sites in this library yet" action={null} />
     );
   } else if (rows.length === 0) {
     list = (
-      <div className="rl-state">
-        <p>{searching ? `No source in ${view === "all" ? "the library" : `“${view}”`} matches “${search.trim()}”.` : EMPTY_VIEW_COPY[view]}</p>
-        {searching ? (
-          <Button variant="secondary" compact onClick={() => setSearch("")}>
-            Clear search
-          </Button>
-        ) : view !== "all" ? (
-          <Button variant="secondary" compact onClick={() => setView("all")}>
-            Show all {counts?.all ?? 0} sources
-          </Button>
-        ) : null}
-      </div>
+      searching ? (
+        <NoMatches
+          title={`No source in ${view === "all" ? "the library" : `“${view}”`} matches “${search.trim()}”`}
+          clearLabel="Clear search"
+          onClear={() => setSearch("")}
+        />
+      ) : view === "all" ? (
+        <NothingYet title={EMPTY_VIEW_COPY[view]} action={null} />
+      ) : (
+        <NoMatches
+          title={EMPTY_VIEW_COPY[view]}
+          clearLabel={`Show all ${counts?.all ?? 0} sources`}
+          onClear={() => setView("all")}
+        />
+      )
     );
   } else {
     list = (
