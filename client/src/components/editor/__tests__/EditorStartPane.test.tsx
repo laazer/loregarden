@@ -24,7 +24,8 @@ function renderPane(props: Partial<Parameters<typeof EditorStartPane>[0]> = {}) 
     <EditorStartPane
       changes={undefined}
       changesLoading={false}
-      changesError={null}
+      changesFailure={null}
+      onRetryChanges={() => Promise.resolve()}
       recent={[]}
       onOpenFile={onOpenFile}
       {...props}
@@ -67,8 +68,10 @@ describe("EditorStartPane", () => {
   });
 
   it("names the failure instead of claiming nothing changed", () => {
-    renderPane({ changesError: new Error("No base branch to compare with") });
+    renderPane({ changesFailure: { error: new Error("No base branch to compare with") } });
 
+    expect(screen.getByRole("alert")).toHaveTextContent("This branch’s changes didn’t load");
+    fireEvent.click(screen.getByRole("button", { name: /See the error/ }));
     expect(screen.getByText("No base branch to compare with")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing changed/)).not.toBeInTheDocument();
   });
@@ -93,8 +96,8 @@ describe("EditorStartPane", () => {
     expect(onOpenFile).toHaveBeenCalledWith("b/two.ts");
   });
 
-  it("explains an empty recent list", () => {
+  it("says so when no file has been opened", () => {
     renderPane();
-    expect(screen.getByText(/Files you open here appear in this list/)).toBeInTheDocument();
+    expect(screen.getByText("No files opened yet")).toBeInTheDocument();
   });
 });

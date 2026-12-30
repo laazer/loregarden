@@ -22,7 +22,9 @@ it.each([
   [new ApiError(503, "x"), "The server isn’t ready yet."],
   [new ApiError(500, "x"), "The server hit an error."],
   [new ApiError(422, "x"), "The server refused the request."],
-  [new Error("x"), "Something went wrong while reading it."],
+  [new Error("x"), "Something went wrong."],
+  // A crash in the page is a TypeError too; it is not the server's silence.
+  [new TypeError("Cannot read properties of undefined"), "Something went wrong."],
 ])("%s is told in a sentence", (error, sentence) => {
   expect(failureReason(error)).toBe(sentence);
 });

@@ -27,7 +27,7 @@ const AGENTS = agentsFixture as unknown as StudioAgent[];
 const STATS = statsFixture as unknown as AgentRunStats[];
 
 function ok<T>(data: T) {
-  return { data, isPending: false, isError: false, error: null, refetch: jest.fn() };
+  return { data, isPending: false, isError: false, isFetching: false, error: null, refetch: jest.fn() };
 }
 
 function renderIndex() {

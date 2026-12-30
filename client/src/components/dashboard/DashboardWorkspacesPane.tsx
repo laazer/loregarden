@@ -5,8 +5,8 @@ import { api, type WorkflowTemplateSummary, type WorkspaceSummary } from "../../
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
 import { workspaceDashboardPath, workspacesPath } from "../../lib/appNavigation";
 import { PaneHideButton } from "./PaneHideButton";
-import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 interface DashboardWorkspacesPaneProps {
   /** Active workspaces only; archived ones are counted, not listed. */
@@ -61,9 +61,7 @@ export function DashboardWorkspacesPane({
 
   // The cold-cache toast already names the action (api/queryClient.ts:40); this
   // is the in-pane way back, and a failed refetch returns the query to 'error'.
-  const retryWorkspaces = () => {
-    void qc.refetchQueries({ queryKey: ["workspaces"] });
-  };
+  const retryWorkspaces = () => qc.refetchQueries({ queryKey: ["workspaces"] });
 
   // Offered only while the selector is: a workspace is selected and the
   // templates have loaded — the same conditions that render the <select>.
@@ -149,17 +147,12 @@ export function DashboardWorkspacesPane({
           loadState === "pending" ? (
             <div className="empty-tree" aria-busy="true">Loading workspaces…</div>
           ) : loadState === "error" ? (
-            <>
-              <div className="empty-tree">Could not load workspaces.</div>
-              <Button variant="secondary" compact onClick={retryWorkspaces}>
-                Try again
-              </Button>
-            </>
+            <LoadFailed line what="Workspaces" error={qc.getQueryState(["workspaces"])?.error} onRetry={retryWorkspaces} />
           ) : archivedCount > 0 ? (
             // Not "no workspaces yet": they exist, they are archived, and the link below is the way back.
-            <div className="empty-tree">Every workspace is archived. Restore one on the Workspaces page, or add another.</div>
+            <NothingYet line title="Every workspace is archived" action={null} />
           ) : (
-            <div className="empty-tree">No workspaces yet. Add one to point loregarden at a repo.</div>
+            <NothingYet line title="No workspaces yet" action={null} />
           )
         ) : null}
         {archivedCount > 0 && (

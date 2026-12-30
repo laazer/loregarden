@@ -4,6 +4,7 @@ import type { WaitingGroup, WaitingRow } from "../../api/waitingApi";
 import { Input } from "../ui/Input";
 import { Button } from "../ui/Button";
 import { WaitRow } from "./WaitRow";
+import { AllClear, NoMatches } from "../garden/GardenState";
 
 /** Rows a group shows before "Show all": over a dozen near-identical rows is a wall. */
 export const GROUP_PREVIEW = 10;
@@ -11,9 +12,9 @@ export const GROUP_PREVIEW = 10;
 const FILTER_FROM = 50;
 
 const TITLES: Record<WaitingGroup, { title: string; empty: string }> = {
-  you: { title: "Waiting on you", empty: "Nothing is waiting on you." },
-  ticket: { title: "Waiting on another ticket", empty: "No ticket is held by another." },
-  outside: { title: "Waiting outside", empty: "Nothing waits on anyone outside." },
+  you: { title: "Waiting on you", empty: "Nothing is waiting on you" },
+  ticket: { title: "Waiting on another ticket", empty: "No ticket is held by another" },
+  outside: { title: "Waiting outside", empty: "Nothing waits on anyone outside" },
 };
 
 function matches(row: WaitingRow, needle: string): boolean {
@@ -58,9 +59,9 @@ function Group({
         ) : null}
       </header>
       {rows.length === 0 ? (
-        <p className="waiting-empty-note">{empty}</p>
+        <AllClear line title={empty} />
       ) : filtered.length === 0 ? (
-        <p className="waiting-empty-note">No row matches “{filter}”.</p>
+        <NoMatches line title={`No row matches “${filter}”`} onClear={() => setFilter("")} />
       ) : (
         <ul className="waiting-list">
           {shown.map((row) => (

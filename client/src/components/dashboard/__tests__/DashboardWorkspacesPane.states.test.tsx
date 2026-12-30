@@ -29,12 +29,12 @@ import type { WorkspaceSummary } from "../../../api/types";
 import { DashboardWorkspacesPane } from "../DashboardWorkspacesPane";
 
 /** Criterion 6, verbatim. */
-const EMPTY_NONE = "No workspaces yet. Add one to point loregarden at a repo.";
-const EMPTY_ARCHIVED = "Every workspace is archived. Restore one on the Workspaces page, or add another.";
+const EMPTY_NONE = "No workspaces yet";
+const EMPTY_ARCHIVED = "Every workspace is archived";
 /** Criterion 7, verbatim — an ellipsis character, not three dots. */
 const LOADING = "Loading workspaces…";
 /** Criterion 8, verbatim. */
-const ERROR = "Could not load workspaces.";
+const ERROR = "Workspaces didn’t load";
 
 const ALL_SENTENCES = [EMPTY_NONE, EMPTY_ARCHIVED, LOADING, ERROR];
 
@@ -193,28 +193,11 @@ describe("DashboardWorkspacesPane — mutations the four renders alone would sur
     expectOnlySentence(EMPTY_ARCHIVED);
   });
 
-  // Kills: the same sentences rendered in a new class, an inline style, or a
-  // <p>. Criteria 6 and 7 name `.empty-tree` and no new CSS and no inline
-  // style, so that the theme and type gates stay clear on the added lines.
-  it.each([
-    ["pending" as const, LOADING],
-    ["error" as const, ERROR],
-  ])("loadState '%s' renders its line as a bare .empty-tree div", (loadState, sentence) => {
-    renderPane({ loadState });
+  // The loading line keeps the pane's own class; failure and empty are drawn by the shared garden states.
+  it("loadState 'pending' renders its line as a bare .empty-tree div", () => {
+    renderPane({ loadState: "pending" });
 
-    const line = screen.getByText(sentence);
-    expect(line.tagName).toBe("DIV");
-    expect(line).toHaveClass("empty-tree");
-    expect(line.getAttribute("style")).toBeNull();
-  });
-
-  it.each([
-    [0, EMPTY_NONE],
-    [13, EMPTY_ARCHIVED],
-  ])("loadState 'ready' with archivedCount %i renders its line as a bare .empty-tree div", (archivedCount, sentence) => {
-    renderPane({ loadState: "ready", workspaces: [], archivedCount });
-
-    const line = screen.getByText(sentence);
+    const line = screen.getByText(LOADING);
     expect(line.tagName).toBe("DIV");
     expect(line).toHaveClass("empty-tree");
     expect(line.getAttribute("style")).toBeNull();

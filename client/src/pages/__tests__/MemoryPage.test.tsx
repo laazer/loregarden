@@ -171,7 +171,7 @@ it("reads an empty window as no runs, not as an error", async () => {
 it("renders a failure as an error with a retry", async () => {
   mockApi.memoryBriefings.mockRejectedValue(new Error("server down"));
   renderPage("/memory/health");
-  const alert = await screen.findByText(/could not load briefing health: server down/i);
+  const alert = await screen.findByText("Briefing health didn’t load");
   expect(alert).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
 });

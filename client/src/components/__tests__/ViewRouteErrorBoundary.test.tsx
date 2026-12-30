@@ -34,9 +34,6 @@ import { MemoryRouter } from "react-router-dom";
 import { AppShell } from "../../App";
 import { RouterBridgeSync } from "../RouterBridgeSync";
 
-/** The message a crashing view throws; `PageErrorBoundary` renders it verbatim. */
-const CRASH = "kaboom-from-the-view";
-
 /**
  * The layout is chrome — a topbar, the dock, the sidebar and its socket. None
  * of it is the subject here, and the nav links the tests drive have to live
@@ -118,9 +115,9 @@ function renderShell(path: string) {
   );
 }
 
-/** The boundary's fallback, identified by the error message it renders. */
+/** The boundary's fallback, identified by the title it renders; the message is behind its button. */
 function crashed(): boolean {
-  return screen.queryByText(CRASH) !== null;
+  return screen.queryByText("This page didn’t load") !== null;
 }
 
 let consoleError: jest.SpyInstance;

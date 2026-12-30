@@ -794,7 +794,7 @@ describe("GateStudioPanel", () => {
   it("says what failed when the workflows cannot load, and retries", async () => {
     api.studioWorkflows.mockRejectedValueOnce(new Error("boom"));
     renderAt("/studio/gates/blobert");
-    expect(await screen.findByText(/Could not load the workflows for blobert.*boom/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workflows for blobert didn’t load");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });

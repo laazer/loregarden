@@ -25,7 +25,8 @@ export interface DockerCapacityState {
   status: DockerCapacityStatus | null;
   error: string;
   loading: boolean;
-  reload: () => void;
+  /** Settles when the read does; a failure lands in `error`, never as a rejection. */
+  reload: () => Promise<void>;
 }
 
 export function useDockerCapacity(): DockerCapacityState {
@@ -50,5 +51,5 @@ export function useDockerCapacity(): DockerCapacityState {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  return { status, error, loading, reload: () => void load() };
+  return { status, error, loading, reload: load };
 }

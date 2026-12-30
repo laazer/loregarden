@@ -12,6 +12,10 @@ import { PaneSkeleton } from "../components/ui/PaneSkeleton";
 import { describeError } from "../state/toastStore";
 import { editorRecentKey, useUiStore } from "../state/uiStore";
 import { Select } from "../components/ui/Select";
+import { Gone, LoadFailed, NothingYet } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { Link } from "react-router-dom";
+import { workspacesPath } from "../lib/appNavigation";
 
 export function EditorPage() {
   const qc = useQueryClient();
@@ -46,7 +50,13 @@ export function EditorPage() {
     queryKey: ["editor-changes", workspaceSlug, contextRoot],
     queryFn: () => api.editorChanges(workspaceSlug, contextRoot || undefined),
     enabled: repoReady,
+    meta: { suppressErrorToast: true },
   });
+  const changesFailure = usePolledReadFailure(
+    changesQuery,
+    `${workspaceSlug} ${contextRoot}`,
+    Boolean(changesQuery.data?.files.length),
+  ).blocking;
   const changedPaths = useMemo(
     () => new Map((changesQuery.data?.files ?? []).map((change) => [change.path, change.status])),
     [changesQuery.data],
@@ -58,7 +68,14 @@ export function EditorPage() {
     queryKey: ["editor-file", workspaceSlug, contextRoot, editorFilePath],
     queryFn: () => api.editorReadFile(workspaceSlug, editorFilePath!, contextRoot || undefined),
     enabled: Boolean(workspaceSlug && editorFilePath),
+    meta: { suppressErrorToast: true },
   });
+  const fileFailure = usePolledReadFailure(
+    fileQuery,
+    `${workspaceSlug} ${contextRoot} ${editorFilePath}`,
+    Boolean(fileQuery.data),
+  ).blocking;
+  const workspacesFailure = usePolledReadFailure(workspaces, "workspaces", Boolean(workspaces.data?.length)).blocking;
 
   useEffect(() => {
     if (!workspaceSlug && workspaces.data?.length) {
@@ -159,11 +176,8 @@ export function EditorPage() {
       <div className="editor-layout">
         <aside className="editor-sidebar">
           <div className="editor-sidebar-title">Explorer</div>
-          {!activeWorkspace?.repo_exists ? (
-            <p className="modal-hint editor-sidebar-empty">
-              Workspace repo is missing. Check the repo path in workspace settings.
-            </p>
-          ) : (
+          {/* Without a repository the main pane says why. */}
+          {!activeWorkspace?.repo_exists ? null : (
             <EditorFileTree
               key={`${workspaceSlug}::${contextRoot}`}
               workspaceSlug={workspaceSlug}
@@ -177,15 +191,21 @@ export function EditorPage() {
 
         <main className="editor-main">
           {editorFilePath ? (
-            fileQuery.isLoading ? (
-              <PaneSkeleton variant="code" label={`Loading ${editorFilePath}…`} />
-            ) : fileQuery.error ? (
+            fileFailure ? (
               <div className="editor-empty">
-                <p className="editor-empty-error">{describeError(fileQuery.error, `Couldn't open ${editorFilePath}`)}</p>
-                <Button variant="secondary" compact onClick={() => setEditorFilePath(null)}>
-                  Back to changed and recent files
-                </Button>
+                <LoadFailed
+                  what={editorFilePath}
+                  error={fileFailure.error}
+                  onRetry={fileQuery.refetch}
+                  wayBack={
+                    <Button variant="secondary" onClick={() => setEditorFilePath(null)}>
+                      Back to changed and recent files
+                    </Button>
+                  }
+                />
               </div>
+            ) : fileQuery.isLoading ? (
+              <PaneSkeleton variant="code" label={`Loading ${editorFilePath}…`} />
             ) : (
               <CodeEditor
                 path={editorFilePath}
@@ -204,14 +224,36 @@ export function EditorPage() {
             <EditorStartPane
               changes={changesQuery.data}
               changesLoading={changesQuery.isLoading}
-              changesError={changesQuery.error}
+              changesFailure={changesFailure}
+              onRetryChanges={changesQuery.refetch}
               recent={recentFiles}
               onOpenFile={leaveFile}
             />
           ) : (
             <div className="editor-empty">
-              <div className="editor-empty-title">No repository to edit</div>
-              <p className="modal-hint">Pick a workspace whose repo exists, or fix its repo path in workspace settings.</p>
+              {workspacesFailure ? (
+                <LoadFailed what="Workspaces" error={workspacesFailure.error} onRetry={workspaces.refetch} />
+              ) : workspaces.data === undefined ? (
+                <PaneSkeleton variant="code" label="Loading workspaces…" />
+              ) : activeWorkspace ? (
+                <Gone
+                  title={`${activeWorkspace.name} has no repository on disk`}
+                  wayBack={
+                    <Link className="btn-secondary" to={workspacesPath("workspaces")}>
+                      Fix it on the Workspaces page
+                    </Link>
+                  }
+                />
+              ) : (
+                <NothingYet
+                  title="No workspaces yet"
+                  action={
+                    <Link className="btn-primary" to={workspacesPath("workspaces")}>
+                      Add a workspace
+                    </Link>
+                  }
+                />
+              )}
             </div>
           )}
         </main>

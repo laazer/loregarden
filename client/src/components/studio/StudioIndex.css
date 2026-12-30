@@ -7,14 +7,6 @@
   flex: 1;
 }
 
-.studio-index--message {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  color: var(--txm);
-}
-
 .studio-index-head {
   display: flex;
   align-items: center;
@@ -60,7 +52,6 @@
   color: var(--aml);
 }
 
-.studio-index-empty,
 .studio-index-foot {
   font-size: var(--fs-small);
   color: var(--txm);
@@ -138,11 +129,6 @@
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--txm);
-}
-
-.studio-index-clear {
-  font: inherit;
-  color: var(--ac);
 }
 
 .studio-index-muted {

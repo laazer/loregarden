@@ -64,7 +64,7 @@ export function MemoryHealthTab({ slug }: { slug: string }) {
         error={stats.error}
         windowDays={windowDays}
         onWindowChange={setWindowDays}
-        onRetry={() => void refresh()}
+        onRetry={refresh}
       />
       <GraphHealthPanel workspaceSlug={slug} />
       <ProposalsPanel

@@ -34,6 +34,7 @@ import { useQueueStatus } from "../state/QueueStatusContext";
 import { peekTicket } from "../state/ticketPeekStore";
 import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
+import { useHeldFailure } from "../hooks/useHeldFailure";
 import "./HomePage.css";
 
 const HERO_CHIPS = [
@@ -62,12 +63,6 @@ function formatDateLine(now: Date): string {
     month: "short",
     day: "numeric",
   });
-}
-
-function loadError(query: { isError: boolean; error: unknown }, what: string): string | null {
-  return query.isError
-    ? `Couldn't load ${what}: ${describeError(query.error, "request failed")}`
-    : null;
 }
 
 /**
@@ -131,6 +126,8 @@ export function HomePage() {
   // In progress and blocked for the running cards' stage strips; parked and
   // blocked are where tickets waiting on a person live.
   const ticketsQ = useQuery({
+    // Its failure is drawn in Needs you, with a retry.
+    meta: { suppressErrorToast: true },
     queryKey: ["home-tickets", workspaceParam],
     queryFn: () =>
       api.tickets({
@@ -140,11 +137,13 @@ export function HomePage() {
     refetchInterval: 15_000,
   });
   const runsQ = useQuery({
+    meta: { suppressErrorToast: true },
     queryKey: ["home-runs", RUN_LIMIT],
     queryFn: () => api.runs(undefined, RUN_LIMIT),
     refetchInterval: 15_000,
   });
   const shipsQ = useQuery({
+    meta: { suppressErrorToast: true },
     queryKey: ["done-ticket-ship", workspaceParam ?? "all"],
     queryFn: () => api.doneTicketShip(workspaceParam),
     refetchInterval: 15_000,
@@ -175,14 +174,21 @@ export function HomePage() {
 
   const needYou = needYouCount(rows);
   const needsLoading = approvalsQ.isLoading || ticketsQ.isLoading || runsQ.isLoading || shipsQ.isLoading;
-  const needsErrors = [
-    loadError(approvalsQ, "approvals"),
-    loadError(ticketsQ, "tickets"),
-    loadError(runsQ, "recent runs"),
-    shipsQ.isError
-      ? `Couldn't load ships: ${describeError(shipsQ.error, "request failed")}`
-      : shipProbeError(shipProbes),
-  ].filter((line): line is string => line !== null);
+  // Held across the refetch a retry starts, so the line and its button stay put.
+  const approvalsFailure = useHeldFailure(approvalsQ, "approvals");
+  const ticketsFailure = useHeldFailure(ticketsQ, workspaceParam);
+  const runsFailure = useHeldFailure(runsQ, "home-runs");
+  const shipsFailure = useHeldFailure(shipsQ, workspaceParam);
+  const needsFailures = [
+    { what: "Approvals", failure: approvalsFailure, onRetry: approvalsQ.refetch },
+    { what: "Tickets", failure: ticketsFailure, onRetry: ticketsQ.refetch },
+    { what: "Recent runs", failure: runsFailure, onRetry: runsQ.refetch },
+    { what: "Ships", failure: shipsFailure, onRetry: shipsQ.refetch },
+  ].flatMap(({ what, failure, onRetry }) => (failure ? [{ what, error: failure.error, onRetry }] : []));
+  // A source that failed is not a source with nothing in it: with rows from the
+  // others the count is a floor, and with none it is unknown.
+  const needYouText = needsFailures.length === 0 ? `${needYou}` : needYou > 0 ? `${needYou}+` : "—";
+  const probeError = shipsFailure ? null : shipProbeError(shipProbes);
   const needsStatus = shipProbes.some((probe) => probe.listing_state === "incomplete")
     ? ["Ship list may be incomplete — GitHub did not return every PR."]
     : [];
@@ -212,12 +218,12 @@ export function HomePage() {
         <dl className="home-kpis" aria-label="At a glance">
           <div className="home-kpi home-kpi--you">
             <dt>need you</dt>
-            <dd>{needsLoading ? "…" : needYou}</dd>
+            <dd>{needsLoading ? "…" : needYouText}</dd>
           </div>
           <div className={`home-kpi${failures.runs.length ? " home-kpi--bad" : ""}`}>
             <dt>failed today</dt>
             <dd>
-              {runsQ.isLoading ? "…" : `${failures.runs.length}${failures.complete ? "" : "+"}`}
+              {runsQ.data ? `${failures.runs.length}${failures.complete ? "" : "+"}` : runsFailure ? "—" : "…"}
             </dd>
           </div>
           <div className="home-kpi">
@@ -310,7 +316,8 @@ export function HomePage() {
           <HomeNeedsYou
             rows={rows}
             loading={needsLoading}
-            error={needsErrors}
+            failures={needsFailures}
+            error={probeError ? [probeError] : []}
             status={needsStatus}
             onOpenApproval={(ticketId) => {
               openInbox();
@@ -323,7 +330,8 @@ export function HomePage() {
             runs={runs}
             now={now}
             loading={runsQ.isLoading}
-            error={runsQ.isError ? describeError(runsQ.error, "request failed") : null}
+            failure={runs.length === 0 ? runsFailure : null}
+            onRetry={runsQ.refetch}
             onOpenTicket={openTicket}
           />
         </div>

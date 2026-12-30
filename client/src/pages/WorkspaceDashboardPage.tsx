@@ -25,6 +25,7 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { workspaceMetricsPath, workspacesPath } from "../lib/appNavigation";
 import { beginVisit, resolveCatchUpWindow, type CatchUpSpan } from "../lib/catchUpWindow";
 import { blockedNeedingAction, indexTree } from "../lib/workspaceDashboard";
+import { Gone } from "../components/garden/GardenState";
 import "./WorkspaceDashboardPage.css";
 
 /** GitHub is asked again at most this often; every refetch is a `gh` call. */
@@ -133,10 +134,14 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
       <div className="screen-view screen-view--workspace-dashboard">
         <PageTopbar title="Workspace not found" />
         <div className="wsd-body">
-          <p className="wsd-section-empty">
-            No active workspace is called “{workspaceSlug}”. It may be archived or renamed.{" "}
-            <Link to={workspacesPath("workspaces")}>See every workspace</Link>.
-          </p>
+          <Gone
+            title={`No active workspace is called “${workspaceSlug}”`}
+            wayBack={
+              <Link className="btn-secondary" to={workspacesPath("workspaces")}>
+                See every workspace
+              </Link>
+            }
+          />
         </div>
       </div>
     );

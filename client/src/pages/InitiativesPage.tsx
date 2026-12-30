@@ -13,6 +13,9 @@ import { Button } from "../components/ui/Button";
 import { sortByAttention } from "../lib/initiativeAttention";
 import { navigateToInitiativeSuggestions } from "../lib/useAppNavigation";
 import { describeError } from "../state/toastStore";
+import { LoadFailed, NothingYet } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
 import "../components/initiatives/Initiatives.css";
 
 const INITIATIVES_KEY = ["initiatives"] as const;
@@ -35,13 +38,18 @@ export function InitiativesPage() {
   const initiatives = useQuery({
     queryKey: INITIATIVES_KEY,
     queryFn: api.initiatives,
-    meta: { errorTitle: "Load initiatives" },
+    meta: { suppressErrorToast: true },
   });
   const attachable = useQuery({
     queryKey: ATTACHABLE_KEY,
     queryFn: api.attachableMilestones,
-    meta: { errorTitle: "Load milestones" },
+    meta: { suppressErrorToast: true },
   });
+  const failure = usePolledReadFailure(initiatives, "initiatives", Boolean(initiatives.data?.length));
+  const attachableFailure = usePolledReadFailure(attachable, "milestones", Boolean(attachable.data?.length));
+
+  // One notice for the page: both reads feed the same cards.
+  const stale = failure.stale ?? attachableFailure.stale;
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: INITIATIVES_KEY });
@@ -165,33 +173,34 @@ export function InitiativesPage() {
         />
       )}
 
-      {initiatives.isPending ? (
+      {stale ? (
+        <StaleReadNotice
+          lead="This may be out of date: the last refresh failed."
+          error={stale.error}
+          fallback="The server did not answer."
+        />
+      ) : null}
+      {failure.blocking ? (
+        <LoadFailed what="Initiatives" error={failure.blocking.error} onRetry={initiatives.refetch} />
+      ) : initiatives.isPending ? (
         <div aria-busy="true" aria-label="Loading initiatives">
           <div className="initiative-skeleton" />
         </div>
-      ) : initiatives.isError ? (
-        <div className="queue-page-empty" role="alert">
-          <div>
-            <p>Initiatives could not be loaded: {describeError(initiatives.error)}</p>
-            <button type="button" className="btn-secondary" onClick={() => void initiatives.refetch()}>
-              Retry
-            </button>
-          </div>
-        </div>
       ) : list.length === 0 ? (
         !creating && (
-          <p className="initiative-intro">
-            No initiatives yet. An initiative is one goal that spans workspaces — its milestones can live in any repo,
-            and their progress rolls up here.{" "}
-            <Button variant="plain" className="initiative-link-btn" onClick={navigateToInitiativeSuggestions}>
-              Suggest initiatives from open work
-            </Button>
-            , start from the milestones below, or{" "}
-            <button type="button" className="initiative-link-btn" onClick={() => setCreating(true)}>
-              create an empty one
-            </button>
-            .
-          </p>
+          <NothingYet
+            title="No initiatives yet"
+            action={
+              <>
+                <Button variant="primary" onClick={() => setCreating(true)}>
+                  Create one
+                </Button>
+                <Button variant="secondary" onClick={navigateToInitiativeSuggestions}>
+                  Suggest from open work
+                </Button>
+              </>
+            }
+          />
         )
       ) : (
         open && (
@@ -225,14 +234,9 @@ export function InitiativesPage() {
         )
       )}
 
-      {attachable.isError ? (
-        <p className="initiative-hint" role="alert">
-          Milestones could not be loaded: {describeError(attachable.error)}{" "}
-          <button type="button" className="initiative-link-btn" onClick={() => void attachable.refetch()}>
-            Retry
-          </button>
-        </p>
-      ) : attachable.isPending ? (
+      {attachableFailure.blocking ? (
+        <LoadFailed line what="Milestones" error={attachableFailure.blocking.error} onRetry={attachable.refetch} />
+      ) : attachable.data === undefined ? (
         <div className="initiative-skeleton" aria-busy="true" aria-label="Loading milestones" />
       ) : (
         <UnassignedMilestones

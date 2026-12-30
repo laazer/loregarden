@@ -95,11 +95,11 @@ const UNGRADED = stat("my-agent", { runs: 4, graded: 0, last_run_at: "2026-10-20
 const STATS: AgentRunStats[] = [REPAIR, SCOPER, THIN, UNGRADED];
 
 function ok<T>(data: T) {
-  return { data, isPending: false, isError: false, error: null, refetch: jest.fn() };
+  return { data, isPending: false, isError: false, isFetching: false, error: null, refetch: jest.fn() };
 }
 
 function failed() {
-  return { data: undefined, isPending: false, isError: true, error: new Error("boom"), refetch: jest.fn() };
+  return { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("boom"), refetch: jest.fn() };
 }
 
 function renderIndex(overrides: Partial<ComponentProps<typeof AgentIndex>> = {}) {
@@ -289,13 +289,13 @@ describe("the failure alert and the footer", () => {
 
 describe("the five states", () => {
   it("shows a list skeleton while the agents load", () => {
-    renderIndex({ agents: { data: undefined, isPending: true, isError: false, error: null, refetch: jest.fn() } });
+    renderIndex({ agents: { data: undefined, isPending: true, isError: false, isFetching: false, error: null, refetch: jest.fn() } });
 
     expect(screen.getByTestId("pane-skeleton")).toBeInTheDocument();
   });
 
   it("shows an em dash while the stats are still pending, with no second spinner", () => {
-    renderIndex({ stats: { data: undefined, isPending: true, isError: false, error: null, refetch: jest.fn() } });
+    renderIndex({ stats: { data: undefined, isPending: true, isError: false, isFetching: false, error: null, refetch: jest.fn() } });
 
     expect(screen.queryByTestId("pane-skeleton")).not.toBeInTheDocument();
     expect(cells("repair")[2]).toHaveTextContent("—");
@@ -310,7 +310,7 @@ describe("the five states", () => {
   it("keeps a failed agent list apart from an empty one", () => {
     renderIndex({ agents: failed() });
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the agents");
+    expect(screen.getByRole("alert")).toHaveTextContent("Agents didn’t load");
   });
 
   it("still lists every agent when only the outcomes fail, so the editor stays one click away", async () => {

@@ -8,6 +8,7 @@ import { runQuiet } from "../../lib/runningTickets";
 import { willRerunStageKeys } from "../../lib/stageDisplay";
 import { Button } from "../ui/Button";
 import { VineRow } from "../vine/VineRow";
+import { NothingYet } from "../garden/GardenState";
 import "./HomeRunningNow.css";
 
 /**
@@ -52,9 +53,15 @@ export function HomeRunningNow({
           Couldn&apos;t reach the queue: {error}. Retrying.
         </p>
       ) : runs.length === 0 && lanes ? (
-        <p className="home-empty">
-          Nothing running; {lanes.max - lanes.busy} lanes free. Start a ticket from the Queue.
-        </p>
+        <NothingYet
+          line
+          title={`Nothing is running; ${lanes.max - lanes.busy} lanes are free`}
+          action={
+            <Link className="btn-secondary btn-compact" to="/machine/lanes">
+              Start a ticket
+            </Link>
+          }
+        />
       ) : (
         <ul className="home-runs">
           {runs.map((run) => (

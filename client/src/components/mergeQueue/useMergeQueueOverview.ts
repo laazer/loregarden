@@ -12,6 +12,8 @@ export function useMergeQueueOverview() {
     queryKey: mergeQueueKeys.overview,
     queryFn: () => mergeQueueApi.overview(),
     refetchInterval: QUEUE_REFETCH_MS,
+    // Both readers draw the failure in place, with a retry.
+    meta: { suppressErrorToast: true },
   });
 }
 

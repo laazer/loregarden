@@ -46,19 +46,22 @@ import { asJson } from "../lib/viewLayouts";
 import { fetchView, viewsKeys, type ViewViewport } from "../lib/viewsApi";
 import { useSidebarWorkspace } from "../state/SidebarWorkspaceContext";
 import { describeError } from "../state/toastStore";
+import { Gone, LoadFailed } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 
 type Json = Record<string, unknown>;
 
 function ViewNotFound() {
   return (
-    <div className="queue-page-empty" data-testid="view-not-found">
-      <h2 style={{ marginTop: 0 }}>This view is gone</h2>
-      <p style={{ maxWidth: 520 }}>
-        It was deleted, or the link points at an id this workspace does not have.
-      </p>
-      <Link className="btn-secondary" to="/">
-        Back to Home
-      </Link>
+    <div data-testid="view-not-found">
+      <Gone
+        title="This view was deleted, or isn’t in this workspace"
+        wayBack={
+          <Link className="btn-secondary" to="/">
+            Back to Home
+          </Link>
+        }
+      />
     </div>
   );
 }
@@ -94,6 +97,7 @@ export function ViewPage() {
   });
 
   const loaded = view.data;
+  const failure = usePolledReadFailure(view, `${slug} ${viewId}`, loaded !== undefined).blocking;
 
   if (slug === "") {
     // "No workspace yet" and "no workspace at all" are different states, and
@@ -110,11 +114,10 @@ export function ViewPage() {
   // is looking at has just been deleted, and keeping it on screen is a lie.
   if (view.error instanceof ApiError && view.error.status === 404) return <ViewNotFound />;
 
-  if (view.error && loaded === undefined) {
+  if (failure) {
     return (
-      <div className="queue-page-empty" data-testid="view-load-failed">
-        <h2 style={{ marginTop: 0 }}>This view could not be loaded</h2>
-        <p style={{ maxWidth: 520 }}>{describeError(view.error, "The view failed to load")}</p>
+      <div data-testid="view-load-failed">
+        <LoadFailed what="This view" error={failure.error} onRetry={view.refetch} />
       </div>
     );
   }

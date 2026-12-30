@@ -166,7 +166,7 @@ describe("Lanes, once the Queue page", () => {
     mockQueueStatus.mockReturnValue({ ...QUEUE_STATUS, workspaces: [] });
     renderAt("/machine/lanes");
 
-    expect(screen.getByText("Add a workspace before agents can run in a lane.")).toBeInTheDocument();
+    expect(screen.getByText("Agents need a workspace before they can run in a lane")).toBeInTheDocument();
     expect(screen.queryByTestId("lane-board")).not.toBeInTheDocument();
   });
 

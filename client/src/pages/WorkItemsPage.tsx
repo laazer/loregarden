@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { DashboardActiveTickets } from "../components/DashboardActiveTickets";
@@ -10,7 +10,7 @@ import { Input } from "../components/ui/Input";
 import { PaneSkeleton } from "../components/ui/PaneSkeleton";
 import { WorkItemsFilterBar } from "../components/workItems/WorkItemsFilterBar";
 import { WorkItemsTable } from "../components/workItems/WorkItemsTable";
-import { ticketPath } from "../lib/appNavigation";
+import { pathForPage, ticketPath } from "../lib/appNavigation";
 import { pendingApprovals } from "../lib/homeNeedsYou";
 import { runningTickets } from "../lib/runningTickets";
 import {
@@ -38,19 +38,21 @@ import { useQueueStatus } from "../state/QueueStatusContext";
 import { peekTicket } from "../state/ticketPeekStore";
 import { describeError, pushToast } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
+import { AllClear, LoadFailed, NoMatches, NothingYet } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
 import "./WorkItemsPage.css";
 
 /** Rows drawn at once; the rest are a click away, so 1,200 rows never mount together. */
 const PAGE_SIZE = 200;
 
-const EMPTY_COPY: Record<WorkItemsView, string> = {
-  needs_me:
-    "Nothing needs you right now. A ticket lands here when a stage waits for your approval or answer, is blocked on something only a person can do, or is done while its ship is not green.",
-  running: "Nothing is running. A ticket appears here while it holds an execution slot; start one from the Queue.",
-  in_flight: "No ticket is in progress.",
-  blocked: "No ticket is blocked.",
-  open: "Every ticket is done or won't do.",
-  all: "There are no work items yet. Create one from the Console.",
+/** What an empty view says, and whether empty is the answer you want from it. */
+const EMPTY_VIEW: Record<Exclude<WorkItemsView, "all">, { title: string; good: boolean }> = {
+  needs_me: { title: "Nothing needs you", good: true },
+  running: { title: "Nothing is running", good: false },
+  in_flight: { title: "No ticket is in progress", good: false },
+  blocked: { title: "No ticket is blocked", good: true },
+  open: { title: "Every ticket is finished", good: true },
 };
 
 /**
@@ -75,16 +77,14 @@ export function WorkItemsPage() {
   const [paging, setPaging] = useState({ key: "", count: PAGE_SIZE });
 
   const tree = useQuery({
+    // Drawn on the page: in the rows' place, or over the rows still held.
+    meta: { suppressErrorToast: true },
     queryKey: ["ticket-tree", "work-items"],
     queryFn: () => api.ticketTree({}),
     refetchInterval: 15_000,
   });
 
-  useEffect(() => {
-    if (tree.isError) {
-      pushToast({ tone: "error", title: "Work items did not load", message: describeError(tree.error) });
-    }
-  }, [tree.isError, tree.error]);
+  const failure = usePolledReadFailure(tree, "work-items", Boolean(tree.data?.length));
 
   // What each awaiting ticket is asked, for the "Needs me" view's reason
   // column. The inbox's own query, polled app-wide by the topbar, so this
@@ -107,6 +107,8 @@ export function WorkItemsPage() {
     }
   }, [approvalsQ.isError, approvalsQ.error]);
   const shipsQ = useQuery({
+    // The effect below names what is missing; the global toast would only repeat it.
+    meta: { suppressErrorToast: true },
     queryKey: ["done-ticket-ship", "all"],
     queryFn: () => api.doneTicketShip(),
     refetchInterval: 15_000,
@@ -244,7 +246,7 @@ export function WorkItemsPage() {
           onClick={() => {
             setRefreshing(true);
             // refetch() resolves with the error in its result rather than
-            // rejecting; the effect above toasts it.
+            // rejecting; the page draws it.
             void tree.refetch().finally(() => setRefreshing(false));
           }}
           title="Reload the ticket tree now (it also refreshes every 15 s)"
@@ -268,28 +270,29 @@ export function WorkItemsPage() {
       </div>
 
       <div className="wi-body">
-        {tree.isPending ? (
+        {failure.stale ? (
+          <StaleReadNotice
+            lead="These work items may be out of date: the last refresh failed."
+            error={failure.stale.error}
+            fallback="The server did not answer."
+          />
+        ) : null}
+        {failure.blocking ? (
+          <LoadFailed what="Work items" error={failure.blocking.error} onRetry={tree.refetch} />
+        ) : tree.isPending ? (
           <PaneSkeleton variant="list" rows={12} label="Loading work items…" />
-        ) : tree.isError && !tree.data ? (
-          <div className="wi-state" role="alert">
-            <p>Work items did not load: {describeError(tree.error, "the ticket tree request failed")}.</p>
-            <Button variant="secondary" compact disabled={tree.isFetching} onClick={() => void tree.refetch()}>
-              {tree.isFetching ? "Retrying…" : "Retry"}
-            </Button>
-          </div>
         ) : rows.length === 0 ? (
-          <div className="wi-state">
-            <p>{filtering ? "No work items match these filters." : EMPTY_COPY[view]}</p>
-            {filtering ? (
-              <Button variant="secondary" compact onClick={clearAll}>
-                Clear filters
-              </Button>
-            ) : view !== "open" && view !== "all" ? (
-              <Button variant="secondary" compact onClick={() => setView("open")}>
-                Show open tickets ({counts.open})
-              </Button>
-            ) : null}
-          </div>
+          filtering ? (
+            <NoMatches
+              title={
+                search.trim() ? `No work item here matches “${search.trim()}”` : "No work item here matches these filters"
+              }
+              clearLabel="Clear filters"
+              onClear={clearAll}
+            />
+          ) : (
+            <EmptyView view={view} openCount={counts.open} onShowOpen={() => setView("open")} />
+          )
         ) : (
           <>
             <WorkItemsTable
@@ -317,4 +320,35 @@ export function WorkItemsPage() {
       </div>
     </div>
   );
+}
+
+function EmptyView({
+  view,
+  openCount,
+  onShowOpen,
+}: {
+  view: WorkItemsView;
+  openCount: number;
+  onShowOpen: () => void;
+}) {
+  if (view === "all") {
+    return (
+      <NothingYet
+        title="No work items yet"
+        action={
+          <Link className="btn-primary" to={pathForPage("dashboard")}>
+            Create one in the Console
+          </Link>
+        }
+      />
+    );
+  }
+  const { title, good } = EMPTY_VIEW[view];
+  const showOpen =
+    view === "open" ? null : (
+      <Button variant="secondary" onClick={onShowOpen}>
+        Show open tickets ({openCount})
+      </Button>
+    );
+  return good ? <AllClear title={title} onward={showOpen} /> : <NothingYet title={title} action={showOpen} />;
 }

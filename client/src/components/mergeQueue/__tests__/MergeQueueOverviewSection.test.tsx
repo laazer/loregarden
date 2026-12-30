@@ -58,13 +58,11 @@ describe("MergeQueueOverviewSection", () => {
     );
   });
 
-  it("says what would be here when nothing has been queued", async () => {
+  it("says so when nothing has been queued", async () => {
     mockQueue.overview.mockResolvedValue({ queues: [] });
     renderWithRouter(<MergeQueueOverviewSection onOpenTicket={jest.fn()} />);
 
-    expect((await screen.findByText(/Nothing has been through the merge queue yet/)).textContent).toContain(
-      "loregarden_enqueue_merge",
-    );
+    expect(await screen.findByText("Nothing has been through the merge queue yet")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -74,8 +72,8 @@ describe("MergeQueueOverviewSection", () => {
     renderWithRouter(<MergeQueueOverviewSection onOpenTicket={jest.fn()} />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Could not read the merge queue");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(alert.textContent).toContain("The merge queue didn’t load");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("group", { name: /loregarden/ })).toBeTruthy();
   });
 

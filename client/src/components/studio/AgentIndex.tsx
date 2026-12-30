@@ -41,6 +41,9 @@ import {
   type IndexQuery,
 } from "./StudioIndex";
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
+import { NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
+import { Button } from "../ui/Button";
 import "./AgentIndex.css";
 
 /**
@@ -95,10 +98,11 @@ function RateCell({ row }: { row: AgentIndexRow }) {
 
 export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
   const [query, setQuery] = useState("");
+  const failure = usePolledReadFailure(agents, "agents", Boolean(agents.data)).blocking;
   const { sort, onSort } = useIndexSort<AgentSortKey>({ key: "rate", dir: "descending" });
 
-  if (agents.isPending) return <PaneSkeleton variant="list" label="Loading agents…" />;
-  if (agents.isError || !agents.data) return <IndexLoadError what="agents" query={agents} />;
+  if (failure) return <IndexLoadError what="Agents" error={failure.error} query={agents} />;
+  if (!agents.data) return <PaneSkeleton variant="list" label="Loading agents…" />;
 
   const statsReady = Boolean(stats.data);
   const allRows = agentIndexRows(agents.data, stats.data ?? []);
@@ -132,10 +136,14 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
       </IndexStatsWarning>
 
       {allRows.length === 0 ? (
-        <p className="studio-index-empty">
-          No agents yet. New agent… creates one; built-in agents appear here once the server has
-          seeded them.
-        </p>
+        <NothingYet
+          title="No agents yet"
+          action={
+            <Button variant="primary" onClick={onNewAgent}>
+              New agent…
+            </Button>
+          }
+        />
       ) : rows.length === 0 ? (
         <NoMatch noun="agent" query={query} onClear={() => setQuery("")} />
       ) : (
