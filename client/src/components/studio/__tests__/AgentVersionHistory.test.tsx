@@ -99,3 +99,34 @@ describe("the stored role text's keyboard path", () => {
     expect(screen.queryByRole("group", { name: REGION(3) })).toBeNull();
   });
 });
+
+describe("a failed read is never told as an empty one", () => {
+  it("says the role text did not load, not that none was stored, and retries — lg-frontend-quality-2435 AC3", async () => {
+    mockVersion.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    renderHistory();
+    await openVersion(3);
+
+    expect(await screen.findByText("Role text for v3 didn’t load")).toBeInTheDocument();
+    expect(screen.queryByText("No snapshot was stored for this version.")).toBeNull();
+
+    mockVersion.mockResolvedValue({
+      ...VERSIONS[0],
+      snapshot: { slug: "planner", role_body: ROLE_BODY } as unknown as StudioAgent,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("group", { name: REGION(3) })).toBeInTheDocument();
+  });
+
+  it("says the versions did not load, not that there are none", async () => {
+    mockVersions.mockRejectedValue(new Error("boom"));
+    renderHistory();
+    expect(await screen.findByText("Versions didn’t load")).toBeInTheDocument();
+    expect(screen.queryByText(/No versions yet/)).toBeNull();
+  });
+
+  it("says there are none once the read has succeeded with none", async () => {
+    mockVersions.mockResolvedValue([]);
+    renderHistory();
+    expect(await screen.findByText(/No versions yet/)).toBeInTheDocument();
+  });
+});

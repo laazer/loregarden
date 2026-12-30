@@ -111,6 +111,15 @@ it("takes a pasted id as written when the search finds nothing", async () => {
   await waitFor(() => expect(addDependency).toHaveBeenCalledWith("t1", "lg-x-77"));
 });
 
+it("says the search failed rather than that nothing matched", async () => {
+  tickets.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  renderCard([]);
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Wait for ticket" }), { target: { value: "leads" } });
+  expect(await screen.findByText(/The search didn’t load/)).toBeInTheDocument();
+  expect(screen.queryByText(/No ticket matches/)).toBeNull();
+});
+
 it("says why an add failed, in the server's words", async () => {
   addDependency.mockRejectedValue(new Error("lg-x-1 already depends on t1; edge would cycle"));
   renderCard([]);

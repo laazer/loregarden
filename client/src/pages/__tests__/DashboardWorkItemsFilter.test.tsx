@@ -115,6 +115,7 @@ describe('Dashboard — the Work items pane filters its own tree', () => {
     useUiStore.setState({
       stateFilters: [],
       typeFilters: [],
+      blockedOnFilters: [],
       search: '',
       expandedTicketIds: [],
       workspace: 'loregarden',
@@ -172,5 +173,33 @@ describe('Dashboard — the Work items pane filters its own tree', () => {
     expect(await screen.findByText(/“zzz”/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear the filter' }));
     expect(useUiStore.getState().search).toBe('');
+  });
+
+  it('says the list did not load, never that no item matches', async () => {
+    jest.mocked(apiClient.api.ticketTree).mockRejectedValue(new TypeError('Failed to fetch'));
+    useUiStore.setState({ typeFilters: ['bug'] });
+    renderAt('/console');
+
+    expect(await screen.findByText('Work items didn’t load')).toBeInTheDocument();
+    expect(screen.queryByText(/^No bugs/)).not.toBeInTheDocument();
+    // Nor a count of zero beside the heading or on All workspaces.
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
+  });
+
+  it('names the filters that hid everything and clears all of them', async () => {
+    jest.mocked(apiClient.api.ticketTree).mockImplementation(async (params) => (params?.blocked_on ? [] : FULL_TREE));
+    useUiStore.setState({ typeFilters: ['bug'], blockedOnFilters: ['person'] });
+    renderAt('/console');
+
+    expect(await screen.findByText('No bug in Loregarden is waiting on you')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
+    expect(useUiStore.getState()).toMatchObject({ typeFilters: [], blockedOnFilters: [] });
+    expect(await screen.findByText('Bug Hole')).toBeInTheDocument();
+  });
+
+  it('offers to make the first one when nothing is filtered', async () => {
+    jest.mocked(apiClient.api.ticketTree).mockResolvedValue([]);
+    renderAt('/console');
+    expect(await screen.findByRole('button', { name: 'New work item' })).toBeInTheDocument();
   });
 });
