@@ -88,7 +88,7 @@ describe("the reference library at production volume", () => {
     renderAt(`/memory/library/${DEEP.source.id}`);
     const filter = await screen.findByRole("searchbox", { name: "Filter this source's tickets" });
     fireEvent.change(filter, { target: { value: "no-such-ticket" } });
-    expect(screen.getByText("No ticket matches “no-such-ticket”.")).toBeInTheDocument();
+    expect(screen.getByText("No ticket matches “no-such-ticket”")).toBeInTheDocument();
   });
 });
 
@@ -99,29 +99,27 @@ describe("the five states", () => {
     expect(await screen.findByText("Loading the reference library…")).toBeInTheDocument();
   });
 
-  it("names the failure, toasts it, and retries without a second click firing twice", async () => {
+  it("names the failure in its place, with no second report in a toast, and retries without a second click firing twice", async () => {
     mockApi.referenceLibrary.mockRejectedValueOnce(new ApiError(500, "database is locked"));
     renderAt("/memory/library");
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The reference library did not load: database is locked.");
-    await waitFor(() =>
-      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Reference library did not load"),
-    );
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(alert).toHaveTextContent("The reference library didn’t load");
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
   it("explains an empty library differently from an empty filter", async () => {
     mockApi.referenceLibrary.mockResolvedValue(listOf([]));
     renderAt("/memory/library");
-    expect(await screen.findByText(/No repositories or sites are in the reference library/)).toBeInTheDocument();
+    expect(await screen.findByText("No repositories or sites in this library yet")).toBeInTheDocument();
   });
 
   it("offers to clear a search that matches nothing", async () => {
     renderAt("/memory/library?view=all");
     await screen.findByRole("table");
     fireEvent.change(screen.getByRole("searchbox", { name: "Search sources" }), { target: { value: "zzz" } });
-    expect(screen.getByText("No source in the library matches “zzz”.")).toBeInTheDocument();
+    expect(screen.getByText("No source in the library matches “zzz”")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getAllByRole("row")).toHaveLength(1 + 113);
   });
@@ -129,7 +127,7 @@ describe("the five states", () => {
   it("an empty view points to where the sources are", async () => {
     mockApi.referenceLibrary.mockResolvedValue(listOf([row({ id: "s1", name: "only", state: "surveyed" })]));
     renderAt("/memory/library?view=refused");
-    expect(await screen.findByText("No source has been refused.")).toBeInTheDocument();
+    expect(await screen.findByText("No source has been refused")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show all 1 sources" }));
     expect(screen.getByRole("link", { name: "only" })).toBeInTheDocument();
   });

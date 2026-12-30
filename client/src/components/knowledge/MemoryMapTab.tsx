@@ -16,6 +16,7 @@ import { KnowledgeList } from "./KnowledgeList";
 import { KnowledgePanel } from "./KnowledgePanel";
 import { MapOverview } from "./MapOverview";
 import { MemoryMap } from "./MemoryMap";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 import "./MemoryMapTab.css";
 
 type View = "map" | "list";
@@ -144,22 +145,11 @@ function Records({
         .filter(Boolean)
         .join(" in ");
       return (
-        <div className="kb-state" role="status">
-          <h2>No records match {what}</h2>
-          <button type="button" className="btn-secondary" onClick={onClearFilter}>
-            Clear filter
-          </button>
-        </div>
+        <NoMatches title={<>No records match {what}</>} clearLabel="Clear filter" onClear={onClearFilter} />
       );
     }
     return (
-      <div className="kb-state" role="status">
-        <h2>No memories recorded yet</h2>
-        <p className="kb-muted">
-          Agents write learnings when they complete a stage (loregarden_append_learning). They
-          appear here as soon as one is recorded.
-        </p>
-      </div>
+      <NothingYet title="No memories recorded yet" action={null} />
     );
   }
   return view === "map" ? (
@@ -195,7 +185,8 @@ export function MemoryMapTab({ slug }: { slug: string }) {
   const graph = useQuery({
     queryKey: ["memory-graph", slug, query, nodeType, includeDiscredited],
     queryFn: () => api.memoryGraph(slug, { query, nodeType, includeDiscredited }),
-    meta: { errorTitle: "Load memory map" },
+    // The page draws its own first-load failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
   // The global query toast stays quiet while earlier data is on screen, so a
@@ -255,13 +246,7 @@ export function MemoryMapTab({ slug }: { slug: string }) {
       );
   } else if (!graph.data) {
     main = (
-      <div className="kb-state" role="alert">
-        <h2>Could not load the memory map</h2>
-        <p>{describeError(graph.error, "The request failed")}</p>
-        <button type="button" className="btn-secondary" onClick={() => void refresh()}>
-          Try again
-        </button>
-      </div>
+      <LoadFailed what="The memory map" error={graph.error} onRetry={refresh} />
     );
   } else {
     main = (

@@ -25,8 +25,7 @@
   margin-top: 4px;
 }
 
-.subtree-autopilot-controls,
-.subtree-autopilot-row {
+.subtree-autopilot-controls {
   display: flex;
   align-items: center;
   gap: 8px;

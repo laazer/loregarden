@@ -6,7 +6,7 @@ import { autoDecisionsKey } from "../../api/autoDecisionApi";
 import { api } from "../../api/client";
 import { ticketPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** Past this many, the rest are a count: the newest are the ones to review first. */
 const SHOWN = 12;
@@ -32,6 +32,8 @@ export function AutoDecisionsPanel({ ticketId, alwaysShow }: { ticketId: string;
   const decisions = useQuery({
     queryKey: autoDecisionsKey(ticketId),
     queryFn: () => api.autoDecisions(ticketId),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
   // Loading renders nothing: one indexed read, well under the wait a skeleton is for.
@@ -40,10 +42,7 @@ export function AutoDecisionsPanel({ ticketId, alwaysShow }: { ticketId: string;
     return (
       <div className="state-card">
         <div className="state-label">Decided without you</div>
-        <p className="auto-decisions-error" role="status">
-          Could not load the decisions made under this ticket:{" "}
-          {describeError(decisions.error, "the request failed")}. Reopen the ticket to try again.
-        </p>
+        <LoadFailed line what="Decisions made without you" error={decisions.error} onRetry={decisions.refetch} />
       </div>
     );
   }
@@ -55,10 +54,7 @@ export function AutoDecisionsPanel({ ticketId, alwaysShow }: { ticketId: string;
         Decided without you
       </div>
       {rows.length === 0 ? (
-        <p className="auto-decisions-empty">
-          Nothing yet. When a ticket under this one splits off criteria it could not meet, or defers
-          findings its spec would not decide, it is listed here to review.
-        </p>
+        <NothingYet line title="Nothing decided without you yet" action={null} />
       ) : (
         <ul className="auto-decisions" aria-labelledby="auto-decisions-label">
           {rows.slice(0, SHOWN).map((row) => (

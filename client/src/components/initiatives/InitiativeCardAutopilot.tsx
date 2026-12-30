@@ -4,13 +4,12 @@ import { api } from "../../api/client";
 import type { InitiativeView, SubtreeAutopilot } from "../../api/client";
 import type { AutopilotChange } from "../../api/initiativeApi";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
-import { describeError } from "../../state/toastStore";
 import { AutopilotControls } from "../autopilot/AutopilotControls";
 import { ticketAutopilotKey } from "../autopilot/ticketAutopilotKey";
 import { AutopilotTimingSummary } from "../autopilot/AutopilotTiming";
-import { Button } from "../ui/Button";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { StatusChip } from "../ui/StatusChip";
+import { LoadFailed } from "../garden/GardenState";
 
 function statusLine(view: SubtreeAutopilot): string {
   const { autopilot } = view;
@@ -113,14 +112,7 @@ export function InitiativeCardAutopilot({ initiative }: { initiative: Initiative
           ) : null}
         </>
       ) : failure.blocking ? (
-        <div className="initiative-autopilot-controls">
-          <p className="initiative-autopilot-alert" role="alert">
-            Could not load the autopilot: {describeError(failure.blocking.error, "the request failed")}
-          </p>
-          <Button variant="secondary" compact onClick={() => void query.refetch()}>
-            Retry
-          </Button>
-        </div>
+        <LoadFailed line what="The autopilot" error={failure.blocking.error} onRetry={query.refetch} />
       ) : (
         <div className="initiative-autopilot-skeleton" aria-hidden />
       )}

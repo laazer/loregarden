@@ -12,10 +12,10 @@ import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { launchStatusKey, useLaunchBuild } from "../../hooks/useReviewLaunch";
 import { ticketPath } from "../../lib/appNavigation";
 import { checkedScene } from "../../lib/reviewScene";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { LaunchPhaseChip } from "./LaunchPhaseChip";
+import { LoadFailed } from "../garden/GardenState";
 
 const LIVE_POLL_MS = 2000;
 
@@ -60,10 +60,7 @@ export function ReviewLaunchPanel({ build, item }: { build: ReviewBuild; item: R
   if (status.isPending) return <p className="review-muted">Checking how this workspace runs…</p>;
   if (failure.blocking || status.data === undefined) {
     return (
-      <p className="review-error" role="alert">
-        Could not read the launch config for {build.workspace_slug}:{" "}
-        {describeError(failure.blocking?.error, "the server did not answer.")} Reload to try again.
-      </p>
+      <LoadFailed line what="The launch config" error={failure.blocking?.error} onRetry={status.refetch} />
     );
   }
   const { config, state } = status.data;

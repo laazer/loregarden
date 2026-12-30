@@ -81,7 +81,7 @@ const RING = "scroll-focus-ring";
  * are statements about specific stylesheet lines rather than about the
  * population.
  */
-const RING_DELETIONS = [".wm-error-reason", ".tf-lines"] as const;
+const RING_DELETIONS = [".tf-lines"] as const;
 
 /**
  * The declarations AC2/AC6/AC7 say stay exactly as they are.
@@ -105,7 +105,6 @@ const PINNED: Record<string, Record<string, string>> = {
     "font-size": "var(--fs-micro)",
     "white-space": "pre-wrap",
   },
-  ".wm-error-reason": { "max-height": "9em", overflow: "auto" },
 };
 
 // ---------------------------------------------------------------------------
@@ -434,8 +433,7 @@ describe("the ways this ticket can pass while shipping the defect", () => {
   it("deletes the per-stylesheet rings rather than leaving a second copy behind", () => {
     // Mutant 4. One definition is the entire point of the shared class: three
     // copies of one rule is how their offsets drift, which is the state AC2
-    // found the tree in. `.wm-error-reason`'s deletion is asserted by its own
-    // suite; `.tf-lines`'s was not asserted anywhere, and
+    // found the tree in. `.tf-lines`'s deletion was not asserted anywhere, and
     // `.local-instances-log` never had one to keep.
     const own = blocks
       .filter((block) => RING_DELETIONS.some((selector) => block.selector.includes(selector)))

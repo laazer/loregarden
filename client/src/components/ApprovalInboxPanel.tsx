@@ -11,6 +11,7 @@ import { Button } from "./ui/Button";
 import { IconCloseButton } from "./IconCloseButton";
 import { InboxSection } from "./inbox/InboxSection";
 import { ApprovalsList, usePendingApprovalCount } from "./inbox/ApprovalsList";
+import { AllClear, NothingYet } from "./garden/GardenState";
 
 function toneAccent(tone: string): string {
   if (tone === "error") return "var(--rdl)";
@@ -250,14 +251,12 @@ export function ApprovalInboxPanel() {
                   </article>
                 ))}
                 {notifications.length === 0 ? (
-                  <div className="inbox-empty-hint">No notifications yet</div>
+                  <NothingYet line title="No notifications yet" action={null} />
                 ) : null}
               </InboxSection>
             </>
           ) : (
-            <div style={{ textAlign: "center", color: "var(--txm)", padding: 40 }}>
-              Inbox zero — nothing needs your attention
-            </div>
+            <AllClear title="Nothing needs you" />
           )}
         </div>
       </aside>

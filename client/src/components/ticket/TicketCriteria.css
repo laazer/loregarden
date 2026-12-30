@@ -9,7 +9,6 @@
 }
 
 .ticket-criteria-note,
-.ticket-criteria-warn,
 .ticket-criteria-summary,
 .ticket-criteria-label,
 .ticket-done-verdict {
@@ -17,10 +16,6 @@
   font-size: var(--fs-small);
   line-height: 1.45;
   color: var(--txm);
-}
-
-.ticket-criteria-warn {
-  color: var(--red);
 }
 
 .ticket-criteria-summary,

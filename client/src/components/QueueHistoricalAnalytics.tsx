@@ -24,6 +24,7 @@ import './QueueHistoricalAnalytics.css';
 import { progressFillStyle } from '../lib/progressFill';
 import { Button } from './ui/Button';
 import { MutedDash } from './ui/MutedDash';
+import { LoadFailed, NothingYet } from "./garden/GardenState";
 
 export interface RunMetrics {
   /** `null` when the tickets behind these runs carried no work type. */
@@ -179,21 +180,11 @@ export function QueueHistoricalAnalytics({
           ))}
         </div>
       ) : error ? (
-        <div className="analytics-error" role="alert">
-          <span>{error}</span>
-          <Button variant="secondary" compact onClick={() => setAttempt((n) => n + 1)}>
-            Retry
-          </Button>
-        </div>
+        <LoadFailed line what="Run history" error={error} onRetry={async () => setAttempt((n) => n + 1)} />
       ) : metrics.length === 0 ? (
         // Zero cards means nothing ran. A card with a dash means this type ran
         // but not lately — the two states must not read alike.
-        <div className="analytics-empty">
-          <p>No run history available yet</p>
-          <p className="empty-hint">
-            Run some tickets to see performance trends
-          </p>
-        </div>
+        <NothingYet line title="No runs have finished yet" action={null} />
       ) : (
         <div className="analytics-grid">
           {metrics.map((metric) => {

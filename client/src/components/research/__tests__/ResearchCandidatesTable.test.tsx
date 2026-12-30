@@ -218,7 +218,7 @@ describe("ResearchCandidatesPrimitive", () => {
   it("says when nothing was recorded, and names a failed load", async () => {
     mockApi.researchQuestion.mockResolvedValueOnce({ ...QUESTION, candidates: [] });
     renderCard();
-    expect(await screen.findByText(/No candidates recorded for this question yet/)).toBeInTheDocument();
+    expect(await screen.findByText("No candidates for this question yet")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 

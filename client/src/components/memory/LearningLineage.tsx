@@ -9,8 +9,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import { formatLocalTimestamp } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { LoadFailed } from "../garden/GardenState";
 
 export function LearningLineage({
   nodeId,
@@ -22,15 +22,13 @@ export function LearningLineage({
   const lineage = useQuery({
     queryKey: ["memory-lineage", workspaceSlug, nodeId],
     queryFn: () => api.memoryLineage(nodeId, workspaceSlug),
-    meta: { errorTitle: "Load learning lineage" },
+    meta: { suppressErrorToast: true },
   });
 
   if (lineage.isLoading) return <PaneSkeleton variant="list" rows={2} label="Loading lineage…" />;
   if (!lineage.data) {
     return (
-      <p className="memory-error" role="alert">
-        Could not load the lineage: {describeError(lineage.error, "the request failed")}.
-      </p>
+      <LoadFailed line what="The lineage" error={lineage.error} onRetry={lineage.refetch} />
     );
   }
   const { steps } = lineage.data;

@@ -770,13 +770,6 @@ a.branch-triage-badge:hover {
   overflow-y: auto;
 }
 
-.branch-cleanup-empty {
-  margin: 0;
-  font-size: var(--fs-body);
-  line-height: 1.55;
-  color: var(--txm);
-}
-
 .branch-cleanup-section {
   display: flex;
   flex-direction: column;

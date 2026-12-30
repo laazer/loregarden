@@ -234,11 +234,10 @@ export function halfCommitCopy(ledger: TicketPlanCommitLedger | null): string {
 }
 
 export const EMPTY_DRAFT_COPY =
-  "No draft items yet. Scope the brief to propose an initiative, its milestones and the " +
-  "tickets under them — one workspace at a time with “Expand”.";
+  "No draft items yet";
 
 export function noMatchCopy(total: number): string {
-  return `No items match these filters. ${total} items in the draft.`;
+  return `None of the ${total} items match these filters`;
 }
 
 /** The criteria this draft would actually save, counted the way the column holds them. */

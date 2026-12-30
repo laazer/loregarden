@@ -9,6 +9,7 @@ import { useAreas } from "../memory/useAreas";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { Select } from "../ui/Select";
+import { LoadFailed } from "../garden/GardenState";
 
 /** The re-run choices, in days; "" re-runs only when asked. */
 export const INTERVALS: readonly { days: number | null; label: string }[] = [
@@ -77,9 +78,7 @@ export function SaveQuestionModal({
           Project area (optional)
         </label>
         {areas.isError ? (
-          <p className="rs-error" role="alert">
-            Areas did not load: {describeError(areas.error, "the request failed")}
-          </p>
+          <LoadFailed line what="Project areas" error={areas.error} onRetry={areas.refetch} />
         ) : (
           <Select
             id={areaId}

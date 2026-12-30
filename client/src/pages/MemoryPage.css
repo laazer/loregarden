@@ -122,23 +122,10 @@
   line-height: 1.5;
 }
 
-.memory-empty,
-.memory-error {
+.memory-empty {
   margin: 0;
   font-size: var(--fs-body);
   line-height: 1.55;
-}
-
-.memory-error {
-  color: var(--rdl, #ff6a54);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.memory-error p {
-  margin: 0;
 }
 
 .memory-window {

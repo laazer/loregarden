@@ -28,6 +28,7 @@ import { GithubSyncPanel } from "./GithubSyncPanel";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 import { Select } from "./ui/Select";
+import { LoadFailed } from "./garden/GardenState";
 
 type SettingsTab = "runtime" | "claude" | "memory" | "github" | "canaries";
 
@@ -105,6 +106,8 @@ export function SettingsModal({
     queryKey: ["memory-config"],
     queryFn: api.memoryConfig,
     enabled: open && tab === "memory",
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const [memoryDraft, setMemoryDraft] = useState<MemoryConfigSettings>(emptyMemoryConfig);
 
@@ -147,9 +150,6 @@ export function SettingsModal({
   const memoryDirty = !memoryConfigEqual(memoryDraft, memorySaved ?? emptyMemoryConfig());
   const memorySaveError = setMemoryConfig.error
     ? describeError(setMemoryConfig.error, "Could not save memory settings")
-    : null;
-  const memoryLoadError = memoryConfig.error
-    ? describeError(memoryConfig.error, "Could not load memory settings")
     : null;
   const heading = TAB_HEADINGS[tab];
 
@@ -273,14 +273,16 @@ export function SettingsModal({
       ) : (
         <>
           <div className="modal-body">
-            {memorySaveError || memoryLoadError ? (
+            {memorySaveError ? (
               <p className="modal-hint" style={{ color: "var(--rdl)" }}>
-                {memorySaveError ?? memoryLoadError}
+                {memorySaveError}
               </p>
             ) : null}
 
             {memoryConfig.isLoading && !memoryConfig.data ? (
               <p className="modal-hint">Loading memory configuration…</p>
+            ) : !memoryConfig.data ? (
+              <LoadFailed line what="Memory settings" error={memoryConfig.error} onRetry={memoryConfig.refetch} />
             ) : (
               <MemorySettingsFields
                 draft={memoryDraft}
@@ -305,7 +307,7 @@ export function SettingsModal({
             </Button>
             <Button
               variant="primary"
-              disabled={busy || memoryConfig.isLoading || !memoryDirty}
+              disabled={busy || !memoryConfig.data || !memoryDirty}
               onClick={() => void setMemoryConfig.mutateAsync(memoryDraft)}
             >
               {setMemoryConfig.isPending ? "Saving…" : "Save setup"}

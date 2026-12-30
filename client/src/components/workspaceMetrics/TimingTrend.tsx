@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { DailyTiming } from "../../api/workspaceMetricsApi";
 import { duration } from "../../lib/duration";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 
 interface TimingTrendProps {
   /** Names the chart and its table: "CI time per landing". */
@@ -38,7 +39,7 @@ function dayOffset(first: string, day: string): number {
 export function TimingTrend({ label, days, budgetSeconds, runsLabel, failedLabel, showTests }: TimingTrendProps) {
   const [showAll, setShowAll] = useState(false);
   if (days.length === 0) {
-    return <p className="wsd-section-empty">No runs ended in this window. Pick a longer one above.</p>;
+    return <NothingYet line title="No runs ended in this window" action={null} />;
   }
   const timed = days.filter((day): day is DailyTiming & { median_seconds: number } => day.median_seconds !== null);
   // The top of the scale, which may be the budget rather than any day.

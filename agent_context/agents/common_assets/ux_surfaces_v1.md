@@ -203,6 +203,9 @@ substantive reason, which is a claim a reviewer checks. It reports:
   `<input type="file">` in the file;
 - a form of two or more fields, or an import component's file picker, laid out inline
   (check 9);
+- an empty or failed read worded in bare markup ("Could not load …", "No … yet",
+  "No … matches") instead of `LoadFailed`, `NothingYet` or `NoMatches` from
+  `client/src/components/garden/GardenState.tsx`;
 - a `<canvas>` that takes input; waive it by naming the DOM controls that do the same
   thing.
 

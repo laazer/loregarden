@@ -180,9 +180,8 @@ describe("ApprovalsView", () => {
       ],
     } as unknown as TicketDetail);
 
-    const status = await screen.findByRole("status");
-    expect(status).toHaveTextContent("Nothing needs you right now");
-    expect(status).toHaveTextContent("Implement is running.");
+    expect(await screen.findByText("Nothing needs you right now")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Implement is running: open the Timeline" })).toBeInTheDocument();
     expect(screen.queryByText(/Awaiting your sign-off/)).toBeNull();
   });
 
@@ -274,15 +273,15 @@ describe("ApprovalsView", () => {
     mockApi.approvalHistory.mockRejectedValue(new Error("history down"));
     renderView();
 
-    expect(await screen.findByText(/Could not load past decisions: history down/)).toBeInTheDocument();
-    expect(screen.queryByText(/No approvals have been decided/)).toBeNull();
+    expect(await screen.findByText("Past decisions didn’t load")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing has been decided/)).toBeNull();
   });
 
   it("says the approvals failed to load instead of claiming nothing is waiting", async () => {
     mockApi.approvals.mockRejectedValue(new Error("boom"));
     renderView();
 
-    expect(await screen.findByText(/Could not load this ticket.s approvals: boom/)).toBeInTheDocument();
+    expect(await screen.findByText("This ticket’s approvals didn’t load")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing needs you/)).toBeNull();
   });
 

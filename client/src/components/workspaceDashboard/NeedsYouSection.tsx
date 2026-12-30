@@ -6,12 +6,13 @@ import type { BlockedOn, TicketSummary, TicketTreeNode } from "../../api/types";
 import type { WorkspacePullRequests } from "../../api/workspaceDashboardApi";
 import { pathForPage } from "../../lib/appNavigation";
 import { needsAction } from "../../lib/workspaceStanding";
-import { describeError } from "../../state/toastStore";
 import { useUiStore } from "../../state/uiStore";
 import { Button } from "../ui/Button";
+import { AllClear, LoadFailed } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 import { HeldTicketsGroup } from "./HeldTicketsGroup";
 import { MiniTicketGrid } from "./MiniTicketCard";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 
 interface ApprovalGroup {
   key: string;
@@ -111,6 +112,7 @@ export function NeedsYouSection({
 }: NeedsYouSectionProps) {
   const setInboxOpen = useUiStore((s) => s.setInboxOpen);
   const navigate = useNavigate();
+  const heldFailure = usePolledReadFailure(held, workspaceSlug, held.data !== undefined).blocking;
   const pending = approvals.data ?? [];
   // Stage sign-offs (playtests among them) are what the review page walks,
   // with the build to run them against; the inbox still takes the rest.
@@ -133,9 +135,9 @@ export function NeedsYouSection({
       title="Needs you now"
       count={String(total)}
       queries={[approvals, stuck]}
-      errorTitle="Could not load what needs you"
+      what="What needs you"
       empty={total === 0 && held.isSuccess && held.data.length === 0}
-      emptyMessage="Nothing is waiting on you: no approvals, no blocked tickets, no pull requests that cannot merge."
+      emptyState={<AllClear line title="Nothing is waiting on you" />}
       actions={
         approvalCount > 0 ? (
           <>
@@ -213,14 +215,9 @@ export function NeedsYouSection({
       ) : null}
 
       {/* Its own states: the slowest read here, and not what the operator came for. */}
-      {held.isError ? (
-        <p className="wsd-error-inline" role="alert">
-          Could not load tickets waiting on other tickets: {describeError(held.error)}{" "}
-          <Button variant="secondary" compact disabled={held.isFetching} onClick={() => void held.refetch()}>
-            {held.isFetching ? "Retrying…" : "Retry"}
-          </Button>
-        </p>
-      ) : held.isPending ? (
+      {heldFailure ? (
+        <LoadFailed line what="Tickets waiting on other tickets" error={heldFailure.error} onRetry={held.refetch} />
+      ) : !held.data ? (
         <p className="wsd-row-note" role="status">
           Loading tickets waiting on other tickets…
         </p>

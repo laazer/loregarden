@@ -59,13 +59,6 @@
   padding: 8px 20px 16px;
 }
 
-.ticket-chat-note--row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-}
-
 /* A run step in the thread: the Timeline tab's visit row at the reading
    width, between the turns it ran between. */
 .ticket-chat-steps {

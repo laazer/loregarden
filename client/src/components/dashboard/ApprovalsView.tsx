@@ -3,7 +3,6 @@ import {
   checklistCoversCriteria,
   hasHumanCriteria,
 } from "../../utils/approvalCriteria";
-import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { navigateToReview, navigateToTicketTab } from "../../lib/useAppNavigation";
 import { MarkdownContent } from "../chat/MarkdownContent";
@@ -11,6 +10,7 @@ import { Button } from "../ui/Button";
 import { ApprovalHistoryList } from "./ApprovalHistoryList";
 import { useResolveApproval, useTicketApprovals } from "../../hooks/useTicketApprovals";
 import { ApprovalRow } from "./ApprovalRow";
+import { AllClear, LoadFailed, NothingYet } from "../garden/GardenState";
 
 /**
  * The human side of a ticket: what has to be true before sign-off, and the
@@ -22,7 +22,7 @@ export function ApprovalsView({ ticket }: { ticket?: TicketDetail }) {
   const resolveApproval = useResolveApproval();
 
   if (!ticket) {
-    return <div className="approvals-view-empty">No ticket selected</div>;
+    return <NothingYet title="No ticket selected" action={null} />;
   }
 
   const pending = approvals.data ?? [];
@@ -58,10 +58,7 @@ export function ApprovalsView({ ticket }: { ticket?: TicketDetail }) {
       {approvals.isError ? (
         // Never the empty state: "nothing needs you" is a claim this view
         // cannot make when it failed to ask.
-        <div className="approvals-view-error" role="alert">
-          Could not load this ticket&rsquo;s approvals: {describeError(approvals.error, "the request failed")}.
-          Retrying every few seconds.
-        </div>
+        <LoadFailed line what="This ticket’s approvals" error={approvals.error} onRetry={approvals.refetch} />
       ) : approvals.isLoading ? (
         <div className="approvals-view-note">Loading approvals…</div>
       ) : pending.length === 0 ? (
@@ -104,7 +101,7 @@ export function ApprovalsView({ ticket }: { ticket?: TicketDetail }) {
               ))}
             </ol>
           ) : (
-            <div className="approvals-view-note">No acceptance criteria recorded on this ticket.</div>
+            <NothingYet line title="No acceptance criteria on this ticket" action={null} />
           )}
         </details>
       )}
@@ -134,18 +131,13 @@ function whereItIs(ticket: TicketDetail): string {
 function NothingWaiting({ ticket }: { ticket: TicketDetail }) {
   const where = whereItIs(ticket);
   return (
-    <div className="approvals-view-status" role="status">
-      <div className="approvals-view-status-title">Nothing needs you right now</div>
-      <div className="approvals-view-status-body">
-        {where ? `${where} ` : ""}Sign-offs and agent questions appear here, and in your Inbox, when a stage asks.
-      </div>
-      <Button
-        variant="plain"
-        className="approval-inline-toggle"
-        onClick={() => navigateToTicketTab(ticket.id, "timeline")}
-      >
-        Open the Timeline
-      </Button>
-    </div>
+    <AllClear
+      title="Nothing needs you right now"
+      onward={
+        <Button variant="secondary" onClick={() => navigateToTicketTab(ticket.id, "timeline")}>
+          {where ? `${where.replace(/\.$/, "")}: open the Timeline` : "Open the Timeline"}
+        </Button>
+      }
+    />
   );
 }

@@ -101,7 +101,7 @@ describe("WorkspaceMetricsPage", () => {
     mockMetrics.mockResolvedValue(live);
     renderMetrics();
 
-    expect(await screen.findByText(/No push in the last 30 days recorded per-file test times/)).toBeInTheDocument();
+    expect(await screen.findByText("No push timed its test files in the last 30 days")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -201,9 +201,8 @@ describe("WorkspaceMetricsPage", () => {
     renderMetrics("/workspaces/nope/metrics");
 
     const [first] = await screen.findAllByRole("alert");
-    expect(first).toHaveTextContent("Could not read this workspace's metrics");
-    expect(first).toHaveTextContent("Workspace not found: nope");
-    expect(within(first).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(first).toHaveTextContent("CI times didn’t load");
+    expect(within(first).getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
   it("is reached from the workspace dashboard path and links back to it", async () => {

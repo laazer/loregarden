@@ -2,7 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import type { ChatBranch } from "../../../api/chatWorkbenchTypes";
 import { mergeQueueApi, mergeQueueKeys, type PrCycleView } from "../../../api/mergeQueueApi";
-import { describeError } from "../../../state/toastStore";
+import { LoadFailed, NothingYet } from "../../garden/GardenState";
 
 /** Each read is a `gh` call; a chat's PR changes on the scale of minutes. */
 const PR_STALE_MS = 60_000;
@@ -46,9 +46,7 @@ function PullRequestLine({ pr }: { pr: UseQueryResult<PrCycleView> }) {
   if (pr.isPending) return <p className="chat-wb-note">Checking for a pull request…</p>;
   if (pr.isError) {
     return (
-      <p className="chat-wb-warn" role="alert">
-        {describeError(pr.error, "Couldn't read the pull request.")}
-      </p>
+      <LoadFailed line what="The pull request" error={pr.error} onRetry={pr.refetch} />
     );
   }
   const read = pr.data.pull_request;
@@ -60,7 +58,7 @@ function PullRequestLine({ pr }: { pr: UseQueryResult<PrCycleView> }) {
     );
   }
   if (read.lookup === "none" || !read.pull_request) {
-    return <p className="chat-wb-note">No pull request yet.</p>;
+    return <NothingYet line title="No pull request yet" action={null} />;
   }
   const found = read.pull_request;
   const state = found.is_draft && found.state === "open" ? "draft" : found.state;

@@ -1,6 +1,6 @@
 import type { OperatorQuestionRow } from "../api/operatorQuestionApi";
 import { useTicketOperatorQuestions } from "../hooks/useTicketOperatorQuestions";
-import { describeError } from "../state/toastStore";
+import { LoadFailed } from "./garden/GardenState";
 
 function answerLabel(row: OperatorQuestionRow): string {
   if (row.status === "ignored") return "Ignored — default stood";
@@ -23,12 +23,9 @@ export function TicketAssumptions({ ticketId }: { ticketId: string }) {
 
   if (feed.isError) {
     return (
-      <div className="state-card" role="alert">
+      <div className="state-card">
         <div className="state-label">Assumptions</div>
-        <p className="modal-hint" style={{ color: "var(--red)", margin: 0 }}>
-          Could not load this ticket&rsquo;s questions: {describeError(feed.error, "the request failed")}.
-          Retrying shortly.
-        </p>
+        <LoadFailed line what="This ticket’s questions" error={feed.error} onRetry={feed.refetch} />
       </div>
     );
   }

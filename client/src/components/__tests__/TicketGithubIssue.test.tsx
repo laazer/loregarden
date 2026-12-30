@@ -93,6 +93,6 @@ it('shows a failed link read instead of an empty card', async () => {
 
   renderCard();
 
-  expect(await screen.findByText(/Could not read the GitHub link: server down/)).toBeInTheDocument();
+  expect(await screen.findByText('The GitHub link didn’t load')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Publish to GitHub' })).not.toBeInTheDocument();
 });

@@ -19,7 +19,6 @@ import {
   outermostPaths,
   volumeTone,
 } from "../../lib/diskUsage";
-import { describeError } from "../../state/toastStore";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -30,6 +29,7 @@ import { DiskEntriesTable } from "./DiskEntriesTable";
 import { DiskFoldersModal } from "./DiskFoldersModal";
 import { DiskReclaimSection } from "./DiskReclaimSection";
 import { DiskTreemap } from "./DiskTreemap";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./DiskUsageView.css";
 
 const ALL_FOLDERS = "All scanned folders";
@@ -142,12 +142,7 @@ export function DiskUsageView() {
     return <PaneSkeleton variant="block" label="Loading disk usage…" />;
   if (overview.isError || !data) {
     return (
-      <div className="disk-view disk-view--message" role="alert">
-        <p>Could not read disk usage: {describeError(overview.error)}</p>
-        <Button variant="secondary" onClick={() => void overview.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="Disk usage" error={overview.error} onRetry={overview.refetch} />
     );
   }
 
@@ -244,16 +239,17 @@ export function DiskUsageView() {
           </nav>
 
           {tree.isError ? (
-            <div className="disk-notice is-error" role="alert">
-              {describeError(tree.error, "Could not read this folder.")}{" "}
-              <Button
-                variant="plain"
-                className="disk-crumb"
-                onClick={() => openPath("")}
-              >
-                Back to all folders
-              </Button>
-            </div>
+            <LoadFailed
+              line
+              what="This folder"
+              error={tree.error}
+              onRetry={tree.refetch}
+              wayBack={
+                <Button variant="plain" className="disk-crumb" onClick={() => openPath("")}>
+                  Back to all folders
+                </Button>
+              }
+            />
           ) : !focus ? (
             <PaneSkeleton variant="block" label="Loading the map…" />
           ) : (
@@ -318,17 +314,9 @@ export function DiskUsageView() {
             {history.isPending ? (
               <p className="disk-history-empty">Loading…</p>
             ) : history.isError ? (
-              <p className="disk-notice is-error" role="alert">
-                {describeError(
-                  history.error,
-                  "Could not read the cleanup history.",
-                )}
-              </p>
+              <LoadFailed line what="The cleanup history" error={history.error} onRetry={history.refetch} />
             ) : history.data.length === 0 ? (
-              <p className="disk-history-empty">
-                Nothing yet. Folders you move to the Trash, models you delete
-                and Docker cleanups are listed here.
-              </p>
+              <NothingYet line title="Nothing cleaned up yet" action={null} />
             ) : (
               <ul className="disk-history-list">
                 {history.data.map((event) => (

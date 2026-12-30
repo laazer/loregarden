@@ -1,9 +1,9 @@
 import type { TicketDetail } from "../api/client";
 import { navigateToReview } from "../lib/useAppNavigation";
-import { describeError } from "../state/toastStore";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { useResolveApproval, useTicketApprovals } from "../hooks/useTicketApprovals";
 import { ApprovalRow } from "./dashboard/ApprovalRow";
+import { LoadFailed } from "./garden/GardenState";
 
 /**
  * "Does this ticket need me?" answered where the ticket is already open: its
@@ -29,12 +29,9 @@ export function TicketModalApprovals({
 
   if (approvals.isError) {
     return (
-      <div className="state-card" role="alert">
+      <div className="state-card">
         <div className="state-label">Approvals</div>
-        <p className="modal-hint" style={{ color: "var(--red)", margin: 0 }}>
-          Could not load this ticket&rsquo;s approvals: {describeError(approvals.error, "the request failed")}.
-          Retrying every few seconds.
-        </p>
+        <LoadFailed line what="This ticket’s approvals" error={approvals.error} onRetry={approvals.refetch} />
       </div>
     );
   }

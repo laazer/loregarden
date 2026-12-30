@@ -201,7 +201,7 @@ describe("LivingMap", () => {
 
     mockGet.mockRejectedValueOnce(new Error("database is locked"));
     renderMap();
-    expect(await screen.findByRole("alert")).toHaveTextContent("database is locked");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This map didn’t load");
     expect(screen.queryByText(/Nothing on this map yet/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });

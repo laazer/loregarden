@@ -6,6 +6,7 @@ import { VineNode } from "../../vine/VineNode";
 import { Input } from "../../ui/Input";
 import { PlayButton } from "./RunControlButton";
 import type { TodoItem, TodoListPart } from "./types";
+import { NothingYet } from "../../garden/GardenState";
 
 function normalizedItems(items: TodoItem[]): Required<TodoItem>[] {
   return items.map((item) => ({ ...item, checked: Boolean(item.checked) }));
@@ -140,7 +141,7 @@ export function TodoListPrimitive({
           ))}
         </ul>
       ) : (
-        <p className="lg-primitive-card-sub">No todo items yet.</p>
+        <NothingYet line title="No to-do items yet" action={null} />
       )}
     </PrimitiveCard>
   );

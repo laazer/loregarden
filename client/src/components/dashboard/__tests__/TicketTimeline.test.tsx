@@ -342,7 +342,7 @@ it("names what failed to load and retries it", async () => {
   );
 
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("run ledger");
+  expect(alert).toHaveTextContent("This ticket’s runs didn’t load");
   mockApi.ticketLedger.mockResolvedValue(ledger([PLAN]));
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: /Planning/ })).toBeInTheDocument();
@@ -400,7 +400,7 @@ describe("the history woven into the visits", () => {
     mockApi.ticketHistory.mockRejectedValue(new Error("boom"));
     renderTimeline();
 
-    expect(await screen.findByText(/Could not load this ticket.s history/)).toBeInTheDocument();
+    expect(await screen.findByText("This ticket’s history didn’t load")).toBeInTheDocument();
     expect(stageButton(/Implementation/)).toBeInTheDocument();
     mockApi.ticketHistory.mockResolvedValue([
       event("s", "TicketStateChanged", "2026-09-20T10:45:00+00:00", { to: "blocked" }),
@@ -422,7 +422,7 @@ it("keeps the stages when the output feed fails, and retries the feed", async ()
 
   expect(await screen.findByRole("button", { name: /Planning/ })).toBeInTheDocument();
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("feed down");
+  expect(alert).toHaveTextContent("What each stage produced didn’t load");
 
   mockApi.ticketArtifacts.mockResolvedValue({ items: [], total: 0 });
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
@@ -648,7 +648,7 @@ describe("what this ticket spent waiting for the machine", () => {
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not load this ticket’s run ledger",
+      "This ticket’s runs didn’t load",
     );
     expect(screen.queryByText(/machine capacity/)).not.toBeInTheDocument();
   });

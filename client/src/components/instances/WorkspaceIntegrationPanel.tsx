@@ -10,6 +10,7 @@ import type {
 } from "../../api/localInstancesTypes";
 import { INSTANCES_KEY, INTEGRATION_KEY } from "../../hooks/useLocalInstances";
 import { pushToast, toastActionFailed } from "../../state/toastStore";
+import { LoadFailed } from "../garden/GardenState";
 
 const CHECK_STALE_MS = 60_000;
 
@@ -110,9 +111,7 @@ export function WorkspaceIntegrationPanel({ workspace }: WorkspaceIntegrationPan
         </button>
       </header>
       {status.error && (
-        <p className="instances-error" role="alert">
-          Could not check {workspace.name}'s setup: {status.error.message}
-        </p>
+        <LoadFailed line what="The setup check" error={status.error} onRetry={status.refetch} />
       )}
       <table className="instances-table">
         <caption className="visually-hidden">What {workspace.name} has installed from loregarden</caption>

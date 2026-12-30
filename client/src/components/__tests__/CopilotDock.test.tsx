@@ -1107,7 +1107,7 @@ describe("the Chat, Artifacts and Handoffs tabs", () => {
     renderDock();
     fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
 
-    expect(screen.getByText(/Nothing made yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing made in this chat yet/)).toBeInTheDocument();
   });
 
   it("shows the handoffs behind the bound ticket under Handoffs, and the workspace's off a ticket", async () => {

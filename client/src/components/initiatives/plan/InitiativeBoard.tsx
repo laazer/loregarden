@@ -11,13 +11,14 @@ import { clearActionLabel, startHoldRows } from "../../../lib/startHold";
 import { TICKET_STATE_LABELS, type BoardColumnKey } from "../../../lib/ticketStates";
 import { resolveConceptual } from "../../../state/resolveConceptualStore";
 import { peekTicketToEdit } from "../../../state/ticketPeekStore";
-import { describeError, pushToast } from "../../../state/toastStore";
+import { pushToast } from "../../../state/toastStore";
 import { KanbanColumns } from "../../chat/primitives/KanbanPrimitive";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { Select } from "../../ui/Select";
 import { StaleReadNotice } from "../../ui/StaleReadNotice";
 import { WaitingOnLinks } from "../../waiting/WaitingOnLinks";
+import { LoadFailed, NoMatches, NothingYet } from "../../garden/GardenState";
 
 /** Where an operator may move cards. The server's state machine has the last word. */
 const MOVE_TARGETS: TicketState[] = ["backlog", "in_progress", "blocked", "parked", "done", "wont_do"];
@@ -152,18 +153,6 @@ export function InitiativeBoard({
   // produced. A read that succeeded with zero rows and then failed still takes
   // the pane, which is the same answer the filtered reading wanted.
   const failure = usePolledReadFailure(board, initiativeId, (board.data?.length ?? 0) > 0);
-
-  // Scoped to the operator's own click, never to `board.isFetching`: the pane
-  // now survives its own refetch, so an `isFetching` busy state would disable
-  // the one control on screen and read "Retrying…" every 30 seconds for the
-  // background poll — dead at the moment it is reached for.
-  const [retrying, setRetrying] = useState(false);
-  const retry = () => {
-    setRetrying(true);
-    // `refetch()` resolves rather than rejecting; the reason is rendered from
-    // the held failure by the pane around this button.
-    void board.refetch().finally(() => setRetrying(false));
-  };
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: boardQueryKey(initiativeId) });
@@ -387,34 +376,20 @@ export function InitiativeBoard({
           that tested `isPending` first would unmount this pane into the
           skeleton on the operator's own Retry and take the reason with it. */}
       {failure.blocking ? (
-        <div className="plan-empty" role="alert">
-          <p>The board could not be loaded: {describeError(failure.blocking.error)}</p>
-          <Button variant="secondary" compact disabled={retrying} onClick={retry}>
-            {retrying ? "Retrying…" : "Retry"}
-          </Button>
-        </div>
+        <LoadFailed what="The board" error={failure.blocking.error} onRetry={board.refetch} />
       ) : board.isPending ? (
         <div className="plan-skeleton plan-skeleton-board" aria-busy="true" aria-label="Loading the board" />
+      ) : workItems.length === 0 && filtered ? (
+        <NoMatches
+          title="Nothing matches these filters"
+          clearLabel="Clear filters"
+          onClear={() => {
+            setMilestoneFilter("");
+            setWorkspaceFilter("");
+          }}
+        />
       ) : workItems.length === 0 ? (
-        <div className="plan-empty">
-          <p>
-            {filtered
-              ? "Nothing matches these filters."
-              : "No work items under this initiative's milestones yet. Ask Baxter to plan a milestone and its tickets appear here once you create the plan."}
-          </p>
-          {filtered ? (
-            <Button
-              variant="secondary"
-              compact
-              onClick={() => {
-                setMilestoneFilter("");
-                setWorkspaceFilter("");
-              }}
-            >
-              Clear filters
-            </Button>
-          ) : null}
-        </div>
+        <NothingYet title="No work items under these milestones yet" action={null} />
       ) : (
         <KanbanColumns
           columns={buildColumns(workItems, expanded)}

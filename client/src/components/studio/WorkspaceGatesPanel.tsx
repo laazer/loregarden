@@ -7,11 +7,11 @@ import {
   type GateTestReport,
   type OrchestrationProfileView,
 } from "../../api/client";
-import { describeError } from "../../state/toastStore";
 import { GateCommandList, type DraftCommand } from "./GateCommandList";
 import { GateStatusHeader } from "./GateStatusHeader";
 import { Button } from "../ui/Button";
 import { PLACEHOLDER_HELP, gateCommandLabel, hasUnbalancedQuotes, insertAt } from "./gateCommand";
+import { LoadFailed } from "../garden/GardenState";
 import "./WorkspaceGatesPanel.css";
 
 type Draft = {
@@ -175,15 +175,7 @@ export function WorkspaceGatesPanel({
       }}
     >
           {profile.isError ? (
-            <div className="gate-load-error" role="alert">
-              <p>
-                Couldn't load the gate settings for workspace {selectedSlug}:{" "}
-                {describeError(profile.error, "the request failed")}
-              </p>
-              <button type="button" className="btn-secondary" onClick={() => profile.refetch()}>
-                Try again
-              </button>
-            </div>
+            <LoadFailed line what="This workspace’s gate settings" error={profile.error} onRetry={profile.refetch} />
           ) : !profile.data || !draft ? (
             <div
               className="gate-skeleton"

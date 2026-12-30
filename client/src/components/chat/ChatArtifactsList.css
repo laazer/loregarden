@@ -50,14 +50,6 @@
   text-decoration: underline;
 }
 
-.chat-artifacts-empty {
-  margin: 0;
-  padding: 16px 14px;
-  font-size: var(--fs-small);
-  line-height: 1.5;
-  color: var(--txm);
-}
-
 /* All / Visuals, above both halves of the tab. */
 .chat-artifacts-panel {
   display: flex;

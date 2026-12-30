@@ -4,7 +4,9 @@ import { useState } from "react";
 import type { TicketTreeNode } from "../../api/types";
 import { collectMilestones, FINISHED, milestoneProgress } from "../../lib/workspaceDashboard";
 import { Button } from "../ui/Button";
+import { AllClear, NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
+import { OpenConsole } from "./OpenConsole";
 import { FoldToggle } from "./FoldToggle";
 import { TicketLink } from "../TicketLink";
 
@@ -12,6 +14,7 @@ import { TicketLink } from "../TicketLink";
 const SHOWN = 6;
 
 interface MilestonesSectionProps {
+  workspaceSlug: string;
   /** The workspace's whole ticket tree; milestones are found in it at any depth. */
   query: UseQueryResult<TicketTreeNode[]>;
 }
@@ -22,7 +25,7 @@ interface MilestonesSectionProps {
  * Open milestones only by default: finished ones answer nothing a person
  * catching up needs, and are one click away. Stuck ones sort first.
  */
-export function MilestonesSection({ query }: MilestonesSectionProps) {
+export function MilestonesSection({ workspaceSlug, query }: MilestonesSectionProps) {
   const [showFinished, setShowFinished] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const milestones = collectMilestones(query.data ?? []);
@@ -38,9 +41,9 @@ export function MilestonesSection({ query }: MilestonesSectionProps) {
       title="Milestones"
       count={query.data ? `${open.length} open` : undefined}
       queries={[query]}
-      errorTitle="Could not load milestones"
+      what="Milestones"
       empty={milestones.length === 0}
-      emptyMessage="No milestones in this workspace. Group related tickets under one from the Console."
+      emptyState={<NothingYet line title="No milestones yet" action={<OpenConsole workspaceSlug={workspaceSlug} />} />}
       actions={
         finishedCount > 0 ? (
           <Button
@@ -55,7 +58,7 @@ export function MilestonesSection({ query }: MilestonesSectionProps) {
       }
     >
       {shown.length === 0 ? (
-        <p className="wsd-section-empty">Every milestone is finished.</p>
+        <AllClear line title="Every milestone is finished" />
       ) : (
         <>
           <ul className="wsd-rows">

@@ -95,7 +95,7 @@ describe("ToolAccessSection", () => {
       />,
     );
     expect(
-      screen.getByText("No MCP servers are registered and enabled."),
+      screen.getByText("No MCP servers are registered and enabled"),
     ).toBeInTheDocument();
   });
 });

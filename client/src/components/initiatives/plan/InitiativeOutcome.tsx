@@ -11,6 +11,7 @@ import { ticketPath } from "../../../lib/appNavigation";
 import { formatDay } from "../../../lib/scheduleFormat";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { NothingYet } from "../../garden/GardenState";
 
 /**
  * What this initiative completed that turned out to be wrong, and whether its
@@ -64,9 +65,7 @@ const DEFAULT_SORT: Sort = { key: "first_seen_at", dir: "descending" };
 
 /** AC11, verbatim. */
 const EMPTY =
-  "No wrong result has been recorded under this initiative yet. An agent records one during " +
-  "any run, against a ticket the pipeline already completed; recording one never reopens that " +
-  "ticket. Records appear here grouped by the workspace that owns the fix.";
+  "No wrong result has been recorded under this initiative yet";
 
 /** The three words `OutcomeReading` has, and it has no fourth and no default. */
 const READING_WORD: Record<string, string> = {
@@ -288,9 +287,7 @@ export function InitiativeOutcome({ outcome }: { outcome: OutcomeRollUp }) {
     return (
       <div className="outcome-panel">
         {band}
-        <div className="plan-empty">
-          <p>{EMPTY}</p>
-        </div>
+        <NothingYet title={EMPTY} action={null} />
       </div>
     );
   }

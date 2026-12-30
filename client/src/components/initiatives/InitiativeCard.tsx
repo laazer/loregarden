@@ -12,6 +12,7 @@ import { ticketStateChip } from "../../lib/ticketStates";
 import { StatusChip } from "../ui/StatusChip";
 import { progressFillStyle } from "../../lib/progressFill";
 import { Select } from "../ui/Select";
+import { AllClear } from "../garden/GardenState";
 
 interface InitiativeCardProps {
   initiative: InitiativeView;
@@ -51,10 +52,7 @@ function AttachControl({
   const [choice, setChoice] = useState("");
   if (attachable.length === 0) {
     return (
-      <p className="initiative-hint">
-        Every milestone already belongs to an initiative. Create a milestone in any workspace to
-        attach it here.
-      </p>
+      <AllClear line title="Every milestone already belongs to an initiative" />
     );
   }
   return (

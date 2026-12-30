@@ -154,7 +154,7 @@ test("a list that will not load says so and offers a retry", async () => {
 
   renderPanel();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("server unreachable");
+  expect(await screen.findByRole("alert")).toHaveTextContent("This ticket’s fan-outs didn’t load");
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Run 2 attempts" })).toBeInTheDocument();
 });

@@ -320,7 +320,7 @@ describe("the states around the last change", () => {
     renderDetail();
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load this learning's history");
+    expect(alert).toHaveTextContent("This learning’s history didn’t load");
     // No writer line to show, and no second error state invented for it.
     expect(screen.queryByRole("heading", { name: "Last change" })).toBeNull();
   });

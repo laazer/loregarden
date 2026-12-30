@@ -106,7 +106,7 @@ describe("ApprovalsList grouping — a poll that fails over good data", () => {
     expect(screen.getByText("blob-gate")).toBeInTheDocument();
     expect(screen.getByText("lore-perm")).toBeInTheDocument();
     expect(screen.queryByText("Request failed (503)")).not.toBeInTheDocument();
-    expect(screen.queryByText("Could not load approvals")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approvals didn’t load")).not.toBeInTheDocument();
     expect(screen.queryByText("No pending approvals")).not.toBeInTheDocument();
   });
 
@@ -119,7 +119,7 @@ describe("ApprovalsList grouping — a poll that fails over good data", () => {
       { queryClient: newClient() },
     );
 
-    expect(await screen.findByText("Could not load approvals")).toBeInTheDocument();
+    expect(await screen.findByText("Approvals didn’t load")).toBeInTheDocument();
     expect(screen.queryByText("No pending approvals in blobert")).not.toBeInTheDocument();
     expect(container.querySelector(".inbox-empty-hint")).toBeNull();
   });

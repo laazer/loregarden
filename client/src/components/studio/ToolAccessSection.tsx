@@ -1,4 +1,5 @@
 import type { StudioAgentToolGrants, ToolGrantWarning, ToolPosture } from "../../api/client";
+import { NothingYet } from "../garden/GardenState";
 
 /**
  * Which tools an agent may reach, as opposed to which of them run unattended.
@@ -143,7 +144,7 @@ export function ToolAccessSection({
             MCP servers — none selected grants every enabled server.
           </div>
           {servers.length === 0 ? (
-            <div className="studio-card-hint">No MCP servers are registered and enabled.</div>
+            <NothingYet line title="No MCP servers are registered and enabled" action={null} />
           ) : (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {servers.map((server) => (

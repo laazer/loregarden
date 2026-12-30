@@ -1,5 +1,6 @@
 import { Button } from "../ui/Button";
 import type { SwitchboardAgent, SwitchboardServer } from "./mcpRouting";
+import { NothingYet } from "../garden/GardenState";
 
 /** Where the wires leave each column, in percent of the plot: `.mcp-node--agent`
     and `.mcp-node--server` sit at the same two numbers in McpGatewayPage.css. */
@@ -35,7 +36,7 @@ export function McpSwitchboard({
   onSelectServer: (key: string) => void;
 }) {
   if (agents.length === 0 && servers.length === 0) {
-    return <div className="mcp-empty">Nothing to route yet.</div>;
+    return <NothingYet line title="Nothing to route yet" action={null} />;
   }
 
   return (

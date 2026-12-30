@@ -207,6 +207,6 @@ describe("the trace pane's keyboard path", () => {
     fireEvent.click(screen.getByRole("button", { name: /Thinking/ }));
 
     expect(screen.queryByRole("group", { name: "Reasoning trace" })).toBeNull();
-    expect(screen.getByText("Nothing has been traced yet.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing has been traced yet")).toBeInTheDocument();
   });
 });

@@ -56,7 +56,7 @@ describe("ChangesBranchState", () => {
     renderState(branch({ commits_ahead: 2, unpushed_commits: 1 }));
 
     expect(screen.getByText("1 of 2 commits not pushed")).toBeInTheDocument();
-    expect(await screen.findByText("No pull request yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No pull request yet")).toBeInTheDocument();
     expect(prCycleSpy).toHaveBeenCalledWith("loregarden", BRANCH, null);
   });
 

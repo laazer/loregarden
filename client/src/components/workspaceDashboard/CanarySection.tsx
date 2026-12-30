@@ -5,6 +5,7 @@ import { canaryApi, canaryKeys } from "../../api/canaryApi";
 import { canaryOffReason, canaryStartTime, canaryTokens, canaryWallTime } from "../../lib/canaryStatus";
 import { CanaryCause, CanaryOutcomeLabel, CanaryTicket } from "../canary/CanaryCell";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 
 interface CanarySectionProps {
@@ -103,12 +104,14 @@ export function CanarySection({ workspaceSlug }: CanarySectionProps) {
       title="Nightly canary"
       count={off ? "off" : nights.length > 0 ? `${passed} of ${nights.length} passed` : undefined}
       queries={[query]}
-      errorTitle="Could not read the canary history"
+      what="The canary history"
       empty={nights.length === 0}
-      emptyMessage={
-        off ??
-        `No canary has run here yet. Each night at ${canaryStartTime(history?.utc_hour ?? 7)} one small ticket runs ` +
-          "through this workspace's whole workflow, so a broken stage shows up here before a real ticket meets it."
+      emptyState={
+        <NothingYet
+          line
+          title={off ?? `No canary has run here yet. They start at ${canaryStartTime(history?.utc_hour ?? 7)}`}
+          action={null}
+        />
       }
       skeletonRows={3}
     >

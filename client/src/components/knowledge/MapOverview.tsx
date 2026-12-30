@@ -13,6 +13,7 @@ import type { GraphNode, GraphRelation, InferredGroup } from "../../api/memoryAp
 import { INFERRED_KIND_LABELS, inferredEdges, recordTitle } from "../../lib/memoryInferred";
 import { graphShape } from "../../lib/memoryMapLayout";
 import { Button } from "../ui/Button";
+import { NothingYet } from "../garden/GardenState";
 
 const LIST_LIMIT = 5;
 /** A group opens on this many members; the rest wait behind "Show all". */
@@ -170,7 +171,7 @@ export function MapOverview({
           Most connected
         </h3>
         {busiest.length === 0 ? (
-          <p className="kb-muted">No record is linked or grouped with another yet.</p>
+          <NothingYet line title="No records are linked yet" action={null} />
         ) : (
           <ol className="mm-list">
             {busiest.map((entry) => (

@@ -8,12 +8,12 @@ import {
   useLocalModels,
 } from "../../hooks/useDiskUsage";
 import { formatDiskBytes, MODEL_SOURCE_LABELS } from "../../lib/diskUsage";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { DockerCleanupModal } from "./DockerCleanupModal";
 import { LocalModelsTable } from "./LocalModelsTable";
 import { ModelDeleteModal } from "./ModelDeleteModal";
+import { LoadFailed } from "../garden/GardenState";
 import "./DiskReclaimSection.css";
 
 /**
@@ -69,16 +69,7 @@ function DockerCard({ onCleaned }: { onCleaned: () => void }) {
     );
   } else if (docker.isError) {
     body = (
-      <p className="disk-notice is-error" role="alert">
-        {describeError(docker.error, "Could not ask Docker what it can free.")}{" "}
-        <Button
-          variant="plain"
-          className="disk-crumb"
-          onClick={() => void docker.refetch()}
-        >
-          Try again
-        </Button>
-      </p>
+      <LoadFailed line what="What Docker can free" error={docker.error} onRetry={docker.refetch} />
     );
   } else if (docker.data.total_bytes === 0) {
     body = (
@@ -142,16 +133,7 @@ function ModelsCard({ onDeleted }: { onDeleted: () => void }) {
     body = <PaneSkeleton variant="list" rows={3} label="Listing models…" />;
   } else if (models.isError) {
     body = (
-      <p className="disk-notice is-error" role="alert">
-        {describeError(models.error, "Could not list the downloaded models.")}{" "}
-        <Button
-          variant="plain"
-          className="disk-crumb"
-          onClick={() => void models.refetch()}
-        >
-          Try again
-        </Button>
-      </p>
+      <LoadFailed line what="Downloaded models" error={models.error} onRetry={models.refetch} />
     );
   } else {
     const { locations, models: list } = models.data;

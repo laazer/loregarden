@@ -9,6 +9,7 @@ import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { relativeTime } from "./relativeTime";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 
 const PRIMITIVE_LABELS = [
   "Ticket",
@@ -112,20 +113,13 @@ export function ChatHistorySidebar({
         <div className="baxter-history-list">
           {sessions.isLoading ? <p className="baxter-history-note">Loading conversations…</p> : null}
           {sessions.isError ? (
-            <p className="baxter-history-note">Could not load your conversations.</p>
+            <LoadFailed line what="Your conversations" error={sessions.error} onRetry={sessions.refetch} />
           ) : null}
           {!sessions.isLoading && !sessions.isError && entries.length === 0 ? (
-            <p className="baxter-history-note">
-              No conversations yet. Ask Baxter something and it will be saved here.
-            </p>
+            <NothingYet line title="No conversations yet" action={null} />
           ) : null}
           {needle && entries.length > 0 && shown.length === 0 ? (
-            <p className="baxter-history-note">
-              No chats match “{query.trim()}”.{" "}
-              <Button variant="plain" className="baxter-history-clear" onClick={() => setQuery("")}>
-                Clear search
-              </Button>
-            </p>
+            <NoMatches line title={`No chats match “${query.trim()}”`} clearLabel="Clear search" onClear={() => setQuery("")} />
           ) : null}
 
           {shown.map((entry) => (

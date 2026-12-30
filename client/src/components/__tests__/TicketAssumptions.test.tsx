@@ -85,6 +85,6 @@ describe("TicketAssumptions", () => {
 
     renderWithRouter(<TicketAssumptions ticketId="t1" />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this ticket’s questions");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This ticket’s questions didn’t load");
   });
 });

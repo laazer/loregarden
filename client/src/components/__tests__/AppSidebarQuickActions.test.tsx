@@ -258,7 +258,7 @@ describe("Machine → Versions…", () => {
     renderSidebar();
     const dialog = await openVersions();
 
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("server unreachable");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The versions didn’t load");
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByText("Running main's server code")).toBeInTheDocument();
   });

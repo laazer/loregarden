@@ -7,6 +7,9 @@ import { LocalInstanceRow } from "./LocalInstanceRow";
 import "./LocalInstancesModal.css";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
+import { LoadFailed } from "./garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "./ui/StaleReadNotice";
 
 interface LocalInstancesModalProps {
   open: boolean;
@@ -22,6 +25,7 @@ interface LocalInstancesModalProps {
  */
 export function LocalInstancesModal({ open, onClose }: LocalInstancesModalProps) {
   const { instances, templates, launch, stop, stopping, targetName } = useLocalInstances(open);
+  const failure = usePolledReadFailure(instances, "instances", instances.data !== undefined);
 
   if (!open) {
     // Closed but mounted: the shell plays its exit with the last content it drew.
@@ -46,19 +50,23 @@ export function LocalInstancesModal({ open, onClose }: LocalInstancesModalProps)
       </div>
 
       <div className="modal-body local-instances-body" aria-busy={instances.isPending}>
-        {instances.error && (
-          <p className="local-instances-error" role="alert">
-            Could not load instances: {instances.error.message}
-            {listing ? " — showing the last list that loaded." : ""}
-          </p>
-        )}
+        {failure.blocking ? (
+          <LoadFailed line what="Instances" error={failure.blocking.error} onRetry={instances.refetch} />
+        ) : null}
+        {failure.stale ? (
+          <StaleReadNotice
+            lead="This list may be out of date: the last refresh failed."
+            error={failure.stale.error}
+            fallback="The server did not answer."
+          />
+        ) : null}
         {listing?.unreadable.map((bad) => (
           <p key={bad.path} className="local-instances-error">
             Unreadable registry record {bad.path}: {bad.error}
           </p>
         ))}
 
-        {instances.isPending && !instances.error ? (
+        {instances.isPending && !failure.blocking ? (
           <div className="local-instances-list" aria-label="Loading instances">
             <div className="local-instances-skeleton" />
             <div className="local-instances-skeleton" />
@@ -83,10 +91,8 @@ export function LocalInstancesModal({ open, onClose }: LocalInstancesModalProps)
           </ul>
         ) : null}
 
-        {templates.error && (
-          <p className="local-instances-error" role="alert">
-            Could not load launch templates: {templates.error.message}
-          </p>
+        {templates.error && !templates.data && (
+          <LoadFailed line what="Launch templates" error={templates.error} onRetry={templates.refetch} />
         )}
         {templates.data && (
           <LocalInstanceLaunchForm

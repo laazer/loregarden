@@ -96,7 +96,7 @@ describe('QueueHistoryRail', () => {
     mockPage([]);
     render(<QueueHistoryRail />);
 
-    expect(await screen.findByText('Nothing has run through a lane yet.')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing has run through a lane yet')).toBeInTheDocument();
   });
 
   it('clears history, then re-reads it', async () => {
@@ -131,7 +131,7 @@ describe('QueueHistoryRail', () => {
   it('cannot clear an empty history', async () => {
     mockPage([]);
     render(<QueueHistoryRail />);
-    await screen.findByText('Nothing has run through a lane yet.');
+    await screen.findByText('Nothing has run through a lane yet');
 
     expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
   });

@@ -5,6 +5,7 @@
  */
 
 import type { MemoryRelation } from "../../api/memoryApi";
+import { NothingYet } from "../garden/GardenState";
 
 const ARROW = { out: "→", in: "←" } as const;
 
@@ -17,10 +18,7 @@ export function LearningRelations({
 }) {
   if (relations.length === 0) {
     return (
-      <p className="memory-muted">
-        No relations. Agents link learnings with loregarden_create_memory_relation; an unlinked
-        learning never appears in another's related digest.
-      </p>
+      <NothingYet line title="Not linked to any other learning" action={null} />
     );
   }
   return (

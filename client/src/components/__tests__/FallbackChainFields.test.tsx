@@ -225,7 +225,7 @@ describe("FallbackChainFields over the prod-shape chain", () => {
     mockApi.fallbackChain.mockRejectedValue(new Error("boom"));
     renderFields();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The fallback order didn’t load");
     expect(screen.queryByRole("button", { name: "Save fallback order" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });

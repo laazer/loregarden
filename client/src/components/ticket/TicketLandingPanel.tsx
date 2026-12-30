@@ -10,8 +10,8 @@ import { machinePath, ticketPath } from "../../lib/appNavigation";
 import { refusalReason } from "../../lib/landingStatus";
 import { formatDuration } from "../../lib/queueRunFormat";
 import { formatRelativeAge, parseTimestamp } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
+import { LoadFailed } from "../garden/GardenState";
 
 /** The ledger changes every couple of seconds while tests run; the elapsed clock every second.
  * With nothing landing, a retry is minutes apart, so the poll slows down. */
@@ -57,6 +57,8 @@ export function TicketLandingPanel({ ticketId }: { ticketId: string }) {
     queryKey: ticketLandingKey(ticketId),
     queryFn: () => api.ticketLanding(ticketId),
     refetchInterval: (query) => (query.state.data?.phase === "not_landing" ? IDLE_POLL_MS : POLL_MS),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const now = useNow(TICK_MS);
   // A failed re-read keeps the last answer on screen and says so beside it;
@@ -68,11 +70,7 @@ export function TicketLandingPanel({ ticketId }: { ticketId: string }) {
   if (landing.isPending && !failure.blocking) return null;
   if (failure.blocking || !landing.data) {
     return (
-      <p className="twf-landing-error" role="status">
-        Could not read what this landing is waiting on:{" "}
-        {describeError(failure.blocking?.error ?? landing.error, "the request failed")}. Trying again every few
-        seconds.
-      </p>
+      <LoadFailed line what="What this landing waits on" error={failure.blocking?.error ?? landing.error} onRetry={landing.refetch} />
     );
   }
 
