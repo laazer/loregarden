@@ -20,6 +20,7 @@ import { CapacityMeter } from "../ui/CapacityMeter";
 import { CapacityGarden, MemoryBar } from "./CapacityGarden";
 import { HomeHolderRow, HomeWaiterRow } from "./HomeLeaseRow";
 import { WaitingBench } from "./WaitingBench";
+import { AllClear, LoadFailed } from "../garden/GardenState";
 import "./HomeMachineCapacity.css";
 
 /**
@@ -45,9 +46,7 @@ export function HomeMachineCapacity({ titles }: { titles: TicketTitles }) {
         Reading the ledger…
       </p>
     ) : (
-      <p className="home-empty home-empty--error" role="status">
-        Couldn&apos;t read machine capacity: {error || "no answer"}. Retrying.
-      </p>
+      <LoadFailed line what="Machine capacity" error={error || "The ledger gave no answer."} onRetry={reload} />
     );
   } else if (!status.enabled) {
     body = (
@@ -158,7 +157,7 @@ function CapacitySummary({
           )}
         </ul>
       ) : tops.length + waiting.length > 0 ? null : (
-        <p className="home-empty">No job is using the machine, and none is waiting for it.</p>
+        <AllClear line title="No job is using the machine or waiting for it" />
       )}
     </>
   );

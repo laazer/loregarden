@@ -34,6 +34,8 @@ import { installBackgroundPolling } from "./api/backgroundPolling";
 import { createQueryClient } from "./api/queryClient";
 import { toastActionFailed } from "./state/toastStore";
 import { QueueStatusProvider } from "./state/QueueStatusContext";
+import { LoadFailed } from "./components/garden/GardenState";
+import { Button } from "./components/ui/Button";
 import "./index.css";
 
 const queryClient = createQueryClient();
@@ -65,20 +67,22 @@ class PageErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="queue-page-empty">
-          <h2 style={{ marginTop: 0 }}>This page failed to load</h2>
-          <p style={{ maxWidth: 520 }}>{this.state.error.message}</p>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => {
-              navigateToPage("home");
-              this.setState({ error: null });
-            }}
-          >
-            Back to Home
-          </button>
-        </div>
+        <LoadFailed
+          what="This page"
+          error={this.state.error}
+          onRetry={async () => this.setState({ error: null })}
+          wayBack={
+            <Button
+              variant="secondary"
+              onClick={() => {
+                navigateToPage("home");
+                this.setState({ error: null });
+              }}
+            >
+              Back to Home
+            </Button>
+          }
+        />
       );
     }
     return this.props.children;

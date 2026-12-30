@@ -91,21 +91,6 @@
   padding: 0 22px 24px;
 }
 
-.wi-state {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  max-width: 560px;
-  padding: 28px 0;
-  color: var(--txm);
-  font-size: var(--fs-body);
-}
-
-.wi-state p {
-  margin: 0;
-}
-
 .wi-more {
   padding: 14px 0;
 }

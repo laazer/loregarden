@@ -9,12 +9,12 @@ import { useState } from "react";
 
 import { api } from "../../api/client";
 import type { MemoryNode } from "../../api/memoryApi";
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { LearningDetail } from "./LearningDetail";
 import { recordTitle } from "../../lib/memoryInferred";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 
 function NodeRow({
   node,
@@ -65,28 +65,19 @@ function NodeList({
   const nodes = useQuery({
     queryKey: ["memory-nodes", workspaceSlug, includeDiscredited],
     queryFn: () => api.memoryNodes(workspaceSlug, includeDiscredited),
-    meta: { errorTitle: "Load learnings" },
+    meta: { suppressErrorToast: true },
   });
+  const failure = usePolledReadFailure(nodes, `${workspaceSlug} ${includeDiscredited}`, Boolean(nodes.data)).blocking;
 
-  if (nodes.isLoading) return <PaneSkeleton variant="list" rows={6} label="Loading learnings…" />;
-  if (!nodes.data) {
-    return (
-      <div className="memory-error" role="alert">
-        <p>Could not load learnings: {describeError(nodes.error, "the request failed")}.</p>
-        <button type="button" className="btn-secondary" onClick={() => void nodes.refetch()}>
-          Try again
-        </button>
-      </div>
-    );
-  }
+  if (failure) return <LoadFailed what="Learnings" error={failure.error} onRetry={nodes.refetch} />;
+  if (!nodes.data) return <PaneSkeleton variant="list" rows={6} label="Loading learnings…" />;
   const list = nodes.data.nodes;
   if (list.length === 0) {
     return (
-      <p className="memory-empty">
-        No learnings in {workspaceSlug}
-        {includeDiscredited ? "" : " (discredited ones are hidden)"}. Agents record them with
-        loregarden_append_learning as they finish work.
-      </p>
+      <NothingYet
+        title={`No ${includeDiscredited ? "" : "live "}learnings in ${workspaceSlug} yet`}
+        action={null}
+      />
     );
   }
   const selected = list.find((node) => node.id === selectedId) ?? null;
@@ -97,12 +88,7 @@ function NodeList({
   return (
     <div className="memory-learnings-body">
       {shown.length === 0 ? (
-        <div className="memory-empty">
-          <p>No learning in {workspaceSlug} mentions “{filter.trim()}”.</p>
-          <Button variant="secondary" compact onClick={onClearFilter}>
-            Clear the filter
-          </Button>
-        </div>
+        <NoMatches title={`No learning in ${workspaceSlug} mentions “${filter.trim()}”`} onClear={onClearFilter} />
       ) : (
       <ul className="memory-node-list" aria-label="Learnings">
         {shown.map((node) => (

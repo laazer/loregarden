@@ -690,11 +690,11 @@ test("a failed plan read is the page's own pane, not a second one inside the tab
   renderPage();
 
   const notice = await screen.findByRole("alert");
-  expect(notice).toHaveTextContent("The plan could not be loaded: the plan could not be built");
+  expect(notice).toHaveTextContent("The plan didn’t load");
   expect(screen.queryByRole("tab", { name: "Friction" })).not.toBeInTheDocument();
 
   mockApi.initiativePlan.mockResolvedValue(plan());
-  await user.click(within(notice).getByRole("button", { name: "Retry" }));
+  await user.click(within(notice).getByRole("button", { name: "Try again" }));
 
   expect(await screen.findByRole("tab", { name: "Friction" })).toBeInTheDocument();
 });

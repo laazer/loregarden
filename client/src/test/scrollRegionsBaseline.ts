@@ -210,9 +210,9 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/TopbarDropdown.tsx:30",
     sites: [
       {
-        where: "pages/BranchTriagePage.tsx:242",
+        where: "pages/BranchTriagePage.tsx:267",
         reason: "placeholder-site",
-        note: "placeholder branch, no collection render and no control, at pages/BranchTriagePage.tsx:242",
+        note: "placeholder branch, no collection render and no control, at pages/BranchTriagePage.tsx:267",
       },
     ],
   },
@@ -427,9 +427,9 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:264",
     sites: [
       {
-        where: "pages/InitiativePlanPage.tsx:279",
+        where: "pages/InitiativePlanPage.tsx:267",
         reason: "placeholder-site",
-        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:279",
+        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:267",
       },
     ],
   },

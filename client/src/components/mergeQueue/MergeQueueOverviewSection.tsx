@@ -3,8 +3,6 @@ import { useLocation } from "react-router-dom";
 
 import type { MergeQueueView } from "../../api/mergeQueueApi";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { LandedList } from "./MergeQueueScene";
@@ -12,6 +10,7 @@ import { isStopped } from "./mergeQueueLabels";
 import { WorkspaceQueue } from "./WorkspaceQueue";
 import { liveEntries, stoppedEntries, useMergeQueueOverview } from "./useMergeQueueOverview";
 import { useMergeQueueActions } from "./useMergeQueueActions";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./MergeQueue.css";
 
 /**
@@ -44,24 +43,11 @@ export function MergeQueueOverviewSection({ onOpenTicket }: { onOpenTicket: (tic
 
   let body;
   if (failure.blocking) {
-    body = (
-      <div className="mq-section-error" role="alert">
-        <p>Could not read the merge queue: {describeError(failure.blocking.error)}</p>
-        <Button variant="secondary" compact disabled={overview.isFetching} onClick={() => void overview.refetch()}>
-          {overview.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
-    );
+    body = <LoadFailed line what="The merge queue" error={failure.blocking.error} onRetry={overview.refetch} />;
   } else if (overview.isPending) {
     body = <PaneSkeleton variant="list" rows={2} label="Loading the merge queue…" />;
   } else if (entries.length === 0) {
-    body = (
-      <p className="mq-section-empty">
-        Nothing has been through the merge queue yet. A tree joins it when its pull request is published with
-        auto-merge on, and any other pull request when an agent calls <code>loregarden_enqueue_merge</code> with its
-        number.
-      </p>
-    );
+    body = <NothingYet line title="Nothing has been through the merge queue yet" action={null} />;
   } else {
     body = (
       <div className="mq-orchard">

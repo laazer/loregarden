@@ -19,6 +19,12 @@ import "../components/BranchTriagePanel.css";
 import { AddToTabMenu } from "../components/AddToTabMenu";
 import { Button } from "../components/ui/Button";
 import { Select } from "../components/ui/Select";
+import { LoadFailed, NothingYet } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
+import { Link } from "react-router-dom";
+import { PaneSkeleton } from "../components/ui/PaneSkeleton";
+import { workspacesPath } from "../lib/appNavigation";
 
 type BranchTriageTab = "triage" | "diff";
 
@@ -64,7 +70,12 @@ export function BranchTriagePage() {
     // from re-scanning and blanking the list behind "Scanning branches…".
     staleTime: BRANCH_TRIAGE_STALE_MS,
     refetchOnWindowFocus: false,
+    // Drawn on the page, with a retry.
+    meta: { suppressErrorToast: true },
   });
+
+  const workspacesFailure = usePolledReadFailure(workspaces, "workspaces", Boolean(workspaces.data?.length)).blocking;
+  const failure = usePolledReadFailure(triage, activeSlug, Boolean(triage.data?.branches.length));
 
   // Its own query, so the branch list paints from local git while GitHub
   // answers; the server bounds the wait and says when the answer is partial.
@@ -163,19 +174,33 @@ export function BranchTriagePage() {
 
       <div className="branch-triage-page-body">
         {!activeWorkspace ? (
-          <div className="branch-triage-empty">
-            {workspaces.isLoading
-              ? "Loading workspaces…"
-              : "Add a workspace in the IDE before using Branch Triage."}
-          </div>
+          workspacesFailure ? (
+            <LoadFailed what="Workspaces" error={workspacesFailure.error} onRetry={workspaces.refetch} />
+          ) : workspaces.data === undefined ? (
+            <PaneSkeleton variant="list" label="Loading workspaces…" />
+          ) : (
+            <NothingYet
+              title="No workspaces yet"
+              action={
+                <Link className="btn-primary" to={workspacesPath("workspaces")}>
+                  Add a workspace
+                </Link>
+              }
+            />
+          )
+        ) : failure.blocking ? (
+          <LoadFailed what="Branches" error={failure.blocking.error} onRetry={triage.refetch} />
         ) : triage.isLoading ? (
-          <div className="branch-triage-empty">Scanning branches…</div>
-        ) : triage.error ? (
-          <div className="branch-triage-empty">
-            {triage.error instanceof Error ? triage.error.message : "Failed to load branch triage"}
-          </div>
+          <PaneSkeleton variant="list" label="Scanning branches…" />
         ) : (
           <>
+            {failure.stale ? (
+              <StaleReadNotice
+                lead="These branches may be out of date: the last scan failed."
+                error={failure.stale.error}
+                fallback="The server did not answer."
+              />
+            ) : null}
             <div className="branch-triage-tabs">
               <button
                 type="button"

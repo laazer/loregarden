@@ -11,6 +11,7 @@ import type { IndexColumn, SortableIndexColumn, SortDirection } from "../../lib/
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { LoadFailed, NoMatches } from "../garden/GardenState";
 import "./StudioIndex.css";
 
 /** The slice of a react-query result an index reads. */
@@ -19,7 +20,8 @@ export interface IndexQuery<T> {
   isPending: boolean;
   isError: boolean;
   error: unknown;
-  refetch: () => unknown;
+  isFetching: boolean;
+  refetch: () => Promise<unknown>;
 }
 
 export function SortableHead<K extends string>({
@@ -69,16 +71,19 @@ export function SortableHead<K extends string>({
 }
 
 /** The list itself failed: never drawn as an empty list. */
-export function IndexLoadError({ what, query }: { what: string; query: IndexQuery<unknown> }) {
+export function IndexLoadError({
+  what,
+  error,
+  query,
+}: {
+  /** As it starts a sentence: "Agents". */
+  what: string;
+  /** The held failure, so a retry does not unmount this back to a skeleton. */
+  error: unknown;
+  query: IndexQuery<unknown>;
+}) {
   return (
-    <div className="studio-index studio-index--message" role="alert">
-      <p>
-        Could not load the {what}: {describeError(query.error, "the request failed")}
-      </p>
-      <Button variant="secondary" onClick={() => void query.refetch()}>
-        Try again
-      </Button>
-    </div>
+    <LoadFailed what={what} error={error} onRetry={query.refetch} />
   );
 }
 
@@ -99,12 +104,7 @@ export function IndexStatsWarning({ query, children }: { query: IndexQuery<unkno
 
 export function NoMatch({ noun, query, onClear }: { noun: string; query: string; onClear: () => void }) {
   return (
-    <p className="studio-index-empty">
-      No {noun} matches “{query}”.{" "}
-      <Button variant="plain" className="studio-index-clear" onClick={onClear}>
-        Show every {noun}
-      </Button>
-    </p>
+    <NoMatches title={`No ${noun} matches “${query}”`} clearLabel={`Show every ${noun}`} onClear={onClear} />
   );
 }
 

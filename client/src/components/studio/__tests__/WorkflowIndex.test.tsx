@@ -30,7 +30,7 @@ const USAGE: WorkflowUsageStats[] = [
 ];
 
 function ok<T>(data: T) {
-  return { data, isPending: false, isError: false, error: null, refetch: jest.fn() };
+  return { data, isPending: false, isError: false, isFetching: false, error: null, refetch: jest.fn() };
 }
 
 function renderIndex(overrides: Partial<ComponentProps<typeof WorkflowIndex>> = {}) {
@@ -80,7 +80,7 @@ describe("WorkflowIndex", () => {
 
   it("folds nothing and shows dashes when the ticket counts fail", () => {
     renderIndex({
-      usage: { data: undefined, isPending: false, isError: true, error: new Error("boom"), refetch: jest.fn() },
+      usage: { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("boom"), refetch: jest.fn() },
     });
     expect(screen.getByRole("alert")).toHaveTextContent("Ticket counts did not load");
     expect(names()).toHaveLength(6);
@@ -95,9 +95,9 @@ describe("WorkflowIndex", () => {
 
   it("keeps a failed list apart from an empty one", () => {
     renderIndex({
-      workflows: { data: undefined, isPending: false, isError: true, error: new Error("down"), refetch: jest.fn() },
+      workflows: { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("down"), refetch: jest.fn() },
     });
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the workflows");
+    expect(screen.getByRole("alert")).toHaveTextContent("Workflows didn’t load");
   });
 
   it("says what to do when there are none", () => {

@@ -945,15 +945,17 @@ describe("a failed 30s poll over a plan already on screen", () => {
 });
 
 describe("a plan read that had nothing to lose", () => {
-  test("R2-4 — a first-load failure keeps today's pane, copy and Retry", async () => {
+  test("R2-4 — a first-load failure names what failed, keeps its reason a click away, and retries", async () => {
     mockApi.initiativePlan.mockRejectedValue(new ApiError(502, PLAN_REASON));
+    const user = userEvent.setup();
 
     renderPollingPage();
 
     const pane = await screen.findByRole("alert");
-    expect(pane).toHaveTextContent("The plan could not be loaded");
-    expect(pane).toHaveTextContent(PLAN_REASON);
-    expect(within(pane).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(pane).toHaveTextContent("The plan didn’t load");
+    expect(within(pane).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    await user.click(within(pane).getByRole("button", { name: /^See the error/ }));
+    expect(screen.getByText(PLAN_REASON)).toBeInTheDocument();
     expect(screen.queryByTestId("plan-refresh-failed")).toBeNull();
   });
 
@@ -975,9 +977,9 @@ describe("a plan read that had nothing to lose", () => {
         settle = resolve;
       }),
     );
-    await user.click(within(pane).getByRole("button", { name: "Retry" }));
+    await user.click(within(pane).getByRole("button", { name: "Try again" }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent(PLAN_REASON);
+    expect(screen.getByRole("alert")).toHaveTextContent("The plan didn’t load");
     expect(screen.queryByLabelText("Loading the plan")).toBeNull();
 
     await act(async () => {
@@ -1004,17 +1006,17 @@ describe("a plan read that had nothing to lose", () => {
         rejectClick = reject;
       }),
     );
-    await user.click(within(pane).getByRole("button", { name: "Retry" }));
+    await user.click(within(pane).getByRole("button", { name: "Try again" }));
 
-    const busy = within(screen.getByRole("alert")).getByRole("button");
-    expect(busy).toHaveTextContent("Retrying…");
-    expect(busy).toBeDisabled();
+    // aria-disabled, so the press that started it keeps its focus.
+    const busy = within(screen.getByRole("alert")).getByRole("button", { name: "Trying…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
 
     await act(async () => {
       rejectClick(new Error(PLAN_REASON));
     });
     await waitFor(() =>
-      expect(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
   });
 });

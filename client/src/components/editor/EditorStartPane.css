@@ -47,12 +47,6 @@
   color: var(--txm);
 }
 
-.editor-start-error {
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--rdl);
-}
-
 .editor-start-filter {
   padding: 5px 10px;
   max-width: 320px;

@@ -10,8 +10,8 @@
 import type { MemoryBriefingStats } from "../../api/memoryApi";
 import { BRIEFING_OUTCOMES, type BriefingOutcome } from "../../api/memoryApi";
 import { WINDOW_CHOICES, holeShare, isEmptyWindow, seamVerdict } from "../../lib/memoryHealth";
-import { describeError } from "../../state/toastStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 const OUTCOME_LABELS: Record<BriefingOutcome, { label: string; hint: string }> = {
   built: { label: "Built", hint: "a briefing with content reached the prompt" },
@@ -111,15 +111,12 @@ export function BriefingHealthPanel({
   error: unknown;
   windowDays: number;
   onWindowChange: (days: number) => void;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) {
   let body;
   if (stats) {
     body = isEmptyWindow(stats) ? (
-      <p className="memory-empty">
-        No runs in this window. Briefings are recorded when a stage run builds its prompt — start a
-        run, or widen the window.
-      </p>
+      <NothingYet line title="No runs in this window" action={null} />
     ) : (
       <div className="memory-health-grid">
         <Holes stats={stats} />
@@ -129,14 +126,7 @@ export function BriefingHealthPanel({
   } else if (isLoading) {
     body = <PaneSkeleton variant="list" rows={5} label="Loading briefing health…" />;
   } else {
-    body = (
-      <div className="memory-error" role="alert">
-        <p>Could not load briefing health: {describeError(error, "the request failed")}.</p>
-        <button type="button" className="btn-secondary" onClick={onRetry}>
-          Try again
-        </button>
-      </div>
-    );
+    body = <LoadFailed line what="Briefing health" error={error} onRetry={onRetry} />;
   }
   return (
     <section className="memory-panel" aria-labelledby="memory-health-title">

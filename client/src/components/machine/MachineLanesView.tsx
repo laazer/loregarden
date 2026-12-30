@@ -2,6 +2,13 @@ import { MergeQueueOverviewSection } from "../mergeQueue/MergeQueueOverviewSecti
 import { QueueDashboard } from "../QueueDashboard";
 import { useQueueStatus } from "../../state/QueueStatusContext";
 import { peekTicket } from "../../state/ticketPeekStore";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { workspacesPath } from "../../lib/appNavigation";
+import { PaneSkeleton } from "../ui/PaneSkeleton";
 
 /**
  * Machine's Lanes tab: the agent runs holding a lane, and what waits for one.
@@ -18,6 +25,9 @@ import { peekTicket } from "../../state/ticketPeekStore";
  */
 export function MachineLanesView() {
   const { workspaces, workspacesLoading } = useQueueStatus();
+  // The same cached read `useQueueStatus` lists from, for why it is empty when it failed.
+  const list = useQuery({ queryKey: ["workspaces"], queryFn: api.workspaces });
+  const failure = usePolledReadFailure(list, "workspaces", workspaces.length > 0).blocking;
 
   // The board itself is global; it does not wait on a workspace. The empty
   // state is about having nothing to run, not nothing to show.
@@ -33,9 +43,16 @@ export function MachineLanesView() {
       </div>
     );
   }
+  if (failure) return <LoadFailed what="Workspaces" error={failure.error} onRetry={list.refetch} />;
+  if (workspacesLoading) return <PaneSkeleton variant="block" label="Loading workspaces…" />;
   return (
-    <div className="queue-page-empty">
-      {workspacesLoading ? "Loading workspaces…" : "Add a workspace before agents can run in a lane."}
-    </div>
+    <NothingYet
+      title="Agents need a workspace before they can run in a lane"
+      action={
+        <Link className="btn-primary" to={workspacesPath("workspaces")}>
+          Add a workspace
+        </Link>
+      }
+    />
   );
 }

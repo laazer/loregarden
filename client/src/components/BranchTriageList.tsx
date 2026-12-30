@@ -22,6 +22,7 @@ import { Input } from "./ui/Input";
 import { OverflowMenu, OverflowMenuItem } from "./OverflowMenu";
 import { cleanupCandidates, defaultCleanupSelection } from "../lib/branchCleanup";
 import { NEXT_MOVES, branchRows, matchesNextMove, nextMoveCounts, type NextMove } from "../lib/branchNextMove";
+import { NoMatches, NothingYet } from "./garden/GardenState";
 import "./BranchTriagePanel.css";
 
 function branchNeedsWorktreeRemoval(branch: BranchTriageEntry): boolean {
@@ -180,7 +181,7 @@ export function BranchTriageList({
   const cleanupCount = useMemo(() => defaultCleanupSelection(cleanupCandidates(sorted)).size, [sorted]);
 
   if (!sorted.length) {
-    return <div className="branch-triage-empty">No branches found in this workspace repo.</div>;
+    return <NothingYet title="This repository has no branches" action={null} />;
   }
 
   // By branch name, or by a linked ticket's id: "which branch is lg-x-12 on?"
@@ -328,23 +329,19 @@ export function BranchTriageList({
         }}
       />
       {shown.length === 0 ? (
-        <div className="branch-triage-empty">
-          <p>
-            {needle
-              ? `No ${move === "all" ? "" : `${NEXT_MOVES.find((m) => m.id === move)?.label.toLowerCase()} `}branch name or linked ticket contains “${filter.trim()}”.`
-              : `No branch is ${NEXT_MOVES.find((m) => m.id === move)?.label.toLowerCase()}.`}
-          </p>
-          <Button
-            variant="secondary"
-            compact
-            onClick={() => {
-              setFilter("");
-              setMove("all");
-            }}
-          >
-            Show every branch
-          </Button>
-        </div>
+        <NoMatches
+          line
+          title={
+            needle
+              ? `No ${move === "all" ? "" : `${NEXT_MOVES.find((m) => m.id === move)?.label.toLowerCase()} `}branch name or linked ticket contains “${filter.trim()}”`
+              : `No branch is ${NEXT_MOVES.find((m) => m.id === move)?.label.toLowerCase()}`
+          }
+          clearLabel="Show every branch"
+          onClear={() => {
+            setFilter("");
+            setMove("all");
+          }}
+        />
       ) : null}
       <BranchCheckoutConfirmModal
         open={branchPendingCheckout !== null}

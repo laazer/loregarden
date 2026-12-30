@@ -34,6 +34,8 @@ import {
   type IndexQuery,
 } from "./StudioIndex";
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
+import { NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 
 const COLUMNS: IndexColumn<WorkflowSortKey>[] = [
   { key: "name", label: "Workflow", numeric: false, first: "ascending" },
@@ -90,11 +92,12 @@ function WorkflowRow({ row, usageReady }: { row: WorkflowIndexRow; usageReady: b
 
 export function WorkflowIndex({ workflows, usage, onNewWorkflow, newWorkflowOpen }: Props) {
   const [query, setQuery] = useState("");
+  const failure = usePolledReadFailure(workflows, "workflows", Boolean(workflows.data)).blocking;
   const [unusedOpen, setUnusedOpen] = useState(false);
   const { sort, onSort } = useIndexSort<WorkflowSortKey>({ key: "tickets", dir: "descending" });
 
-  if (workflows.isPending) return <PaneSkeleton variant="list" label="Loading workflows…" />;
-  if (workflows.isError || !workflows.data) return <IndexLoadError what="workflows" query={workflows} />;
+  if (failure) return <IndexLoadError what="Workflows" error={failure.error} query={workflows} />;
+  if (!workflows.data) return <PaneSkeleton variant="list" label="Loading workflows…" />;
 
   const usageReady = Boolean(usage.data);
   const allRows = workflowIndexRows(workflows.data, usage.data ?? []);
@@ -127,10 +130,14 @@ export function WorkflowIndex({ workflows, usage, onNewWorkflow, newWorkflowOpen
       <IndexStatsWarning query={usage}>Ticket counts did not load</IndexStatsWarning>
 
       {allRows.length === 0 ? (
-        <p className="studio-index-empty">
-          No workflows yet. New workflow… creates one; built-in templates appear here once the
-          server has seeded them.
-        </p>
+        <NothingYet
+          title="No workflows yet"
+          action={
+            <Button variant="primary" onClick={onNewWorkflow}>
+              New workflow…
+            </Button>
+          }
+        />
       ) : rows.length === 0 ? (
         <NoMatch noun="workflow" query={query} onClear={() => setQuery("")} />
       ) : (

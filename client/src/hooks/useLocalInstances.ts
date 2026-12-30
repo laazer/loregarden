@@ -29,6 +29,8 @@ export function useLocalInstances(enabled: boolean) {
   const instances = useQuery({
     queryKey: INSTANCES_KEY,
     queryFn: localInstancesApi.list,
+    // The modal and the page each draw a failed read in place.
+    meta: { suppressErrorToast: true },
     enabled,
     refetchInterval: (query) =>
       query.state.data?.instances.some((i) => i.state === "starting") ? BUSY_POLL_MS : IDLE_POLL_MS,
@@ -39,6 +41,7 @@ export function useLocalInstances(enabled: boolean) {
     // follow the set of instances — not every poll of it.
     queryKey: [...INSTANCES_KEY, "templates", instanceIds],
     queryFn: localInstancesApi.templates,
+    meta: { suppressErrorToast: true },
     enabled,
     placeholderData: (previous) => previous,
   });

@@ -32,8 +32,8 @@ import { boardQueryKey } from "../lib/initiativeBoard";
 import { navigateToPage, ticketUuidForRef } from "../lib/useAppNavigation";
 import { scheduleToReplace } from "../lib/scheduleFormat";
 import { useTicketRefStore } from "../state/ticketRefStore";
-import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
+import { Gone, LoadFailed } from "../components/garden/GardenState";
 import "../components/initiatives/plan/InitiativePlan.css";
 
 type PlanTab = "schedule" | "gantt" | "board" | "friction" | "outcome";
@@ -229,15 +229,6 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
   const failedError = failure.stale?.error ?? failure.blocking?.error ?? plan.error;
   const notFound = failedError instanceof ApiError && failedError.status === 404; // ts-org: allow-instanceof — narrowing to read the status, not formatting a message
 
-  // The operator's own click, never `plan.isFetching`: the pane now survives
-  // its own refetch, so an `isFetching` busy state would disable its one
-  // control and read "Retrying…" every 30 seconds for the background poll.
-  const [retrying, setRetrying] = useState(false);
-  const retry = () => {
-    setRetrying(true);
-    void plan.refetch().finally(() => setRetrying(false));
-  };
-
   return (
     <div className="plan-page">
       <PageTopbar
@@ -259,21 +250,18 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
           operator's own Retry. */}
       {notFound ? (
         <div className="plan-main">
-          <div className="plan-empty" role="alert">
-            <p>This initiative no longer exists — it may have been deleted.</p>
-            <Button variant="secondary" compact onClick={() => navigateToPage("initiatives")}>
-              Back to initiatives
-            </Button>
-          </div>
+          <Gone
+            title="This initiative no longer exists"
+            wayBack={
+              <Button variant="secondary" onClick={() => navigateToPage("initiatives")}>
+                Back to initiatives
+              </Button>
+            }
+          />
         </div>
       ) : failure.blocking ? (
         <div className="plan-main">
-          <div className="plan-empty" role="alert">
-            <p>The plan could not be loaded: {describeError(failure.blocking.error)}</p>
-            <Button variant="secondary" compact disabled={retrying} onClick={retry}>
-              {retrying ? "Retrying…" : "Retry"}
-            </Button>
-          </div>
+          <LoadFailed what="The plan" error={failure.blocking.error} onRetry={plan.refetch} />
         </div>
       ) : plan.isPending ? (
         <div className="plan-main" aria-busy="true" aria-label="Loading the plan">
