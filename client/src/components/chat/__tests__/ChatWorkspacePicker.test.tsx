@@ -195,7 +195,7 @@ test("a failed workspace list is reported in the panel, not as an empty one", as
   mockedWorkspaces.mockRejectedValue(new Error("server down"));
   renderPicker(["loregarden"]);
   await openPanel();
-  expect(await screen.findByRole("alert")).toHaveTextContent("server down");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Workspaces didn’t load");
   expect(screen.queryByText(/No workspaces yet/)).not.toBeInTheDocument();
 });
 

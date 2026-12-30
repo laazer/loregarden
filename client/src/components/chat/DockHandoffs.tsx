@@ -9,11 +9,11 @@ import { ticketPath } from "../../lib/appNavigation";
 import { chatScopeWorkspaceSlug } from "../../lib/chatScope";
 import type { StatusTone } from "../../lib/statusTone";
 import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { StatusChip } from "../ui/StatusChip";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 
 import "./DockHandoffs.css";
 
@@ -97,25 +97,20 @@ export function DockHandoffs({ ticketId }: { ticketId: string | null }) {
         </div>
       ) : null}
       {feed.isError ? (
-        <div className="dock-handoffs-error" role="alert">
-          <p>
-            Couldn't {search ? `search handoffs for “${search}”` : "load handoffs"}:{" "}
-            {describeError(feed.error, "the request failed")}.
-          </p>
-          <Button variant="plain" onClick={() => void feed.refetch()} disabled={feed.isFetching}>
-            {feed.isFetching ? "Retrying…" : "Try again"}
-          </Button>
-        </div>
+        <LoadFailed line what="Handoffs" error={feed.error} onRetry={feed.refetch} />
       ) : !data ? (
         <PaneSkeleton variant="list" rows={6} label="Searching handoffs…" />
       ) : data.items.length === 0 ? (
-        <p className="dock-handoffs-empty">
-          {search
-            ? `No handoff ${ticketId ? "on this ticket" : workspaceSlug ? `in ${workspaceSlug}` : "anywhere"} matches “${search}”.`
-            : ticketId
-              ? "No handoffs on this ticket yet. When a stage's agent finishes and passes the work on, what it handed over appears here."
-              : "No handoffs here yet. When a stage's agent finishes and passes the work on, what it handed over appears here, newest first."}
-        </p>
+        search ? (
+          <NoMatches
+            line
+            title={`No handoff ${ticketId ? "on this ticket" : workspaceSlug ? `in ${workspaceSlug}` : "anywhere"} matches “${search}”`}
+            clearLabel="Clear the search"
+            onClear={() => setFilter("")}
+          />
+        ) : (
+          <NothingYet line title={ticketId ? "No handoffs on this ticket yet" : "No handoffs here yet"} action={null} />
+        )
       ) : (
         <ol
           className="dock-handoffs-list"

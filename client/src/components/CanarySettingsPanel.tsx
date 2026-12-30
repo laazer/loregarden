@@ -7,6 +7,8 @@ import { formatLocalTimestamp } from "../lib/timestamps";
 import { describeError } from "../state/toastStore";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { LoadFailed } from "./garden/GardenState";
 
 /** The answer to "are nightly canaries running?", in one sentence. */
 function runningSentence(setting: NightlyCanarySetting, enabled: boolean): string {
@@ -41,7 +43,7 @@ export function CanarySettingsPanel({ onClose }: { onClose: () => void }) {
   const setting = useQuery({
     queryKey: canaryKeys.setting,
     queryFn: () => canaryApi.setting(),
-    meta: { errorTitle: "Load canary setting" },
+    meta: { suppressErrorToast: true },
   });
   const save = useMutation({
     // Drawn beside the switch too; the toast still reports a save that fails
@@ -56,23 +58,17 @@ export function CanarySettingsPanel({ onClose }: { onClose: () => void }) {
   });
 
   const saved = setting.data;
+  const failure = usePolledReadFailure(setting, "canary", saved !== undefined).blocking;
   // While a save is in flight the switch shows where it is going.
   const enabled = save.isPending && save.variables !== undefined ? save.variables : saved?.enabled;
 
   return (
     <>
       <div className="modal-body" style={{ display: "grid", gap: 12 }}>
-        {setting.isPending ? (
+        {failure ? (
+          <LoadFailed line what="The canary switch" error={failure.error} onRetry={setting.refetch} />
+        ) : !saved ? (
           <p className="modal-hint">Loading the canary switch…</p>
-        ) : setting.isError || !saved ? (
-          <div style={{ display: "grid", gap: 8, justifyItems: "start" }}>
-            <p className="modal-hint" role="alert" style={{ color: "var(--red)", margin: 0 }}>
-              Could not load the canary switch: {describeError(setting.error, "request failed")}
-            </p>
-            <Button variant="secondary" onClick={() => void setting.refetch()}>
-              Try again
-            </Button>
-          </div>
         ) : (
           <div className="state-card">
             <div className="state-label">Nightly canaries</div>

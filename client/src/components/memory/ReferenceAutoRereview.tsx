@@ -12,6 +12,7 @@ import { IconCloseButton } from "../IconCloseButton";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { ModalShell } from "../ui/ModalShell";
+import { LoadFailed } from "../garden/GardenState";
 
 /**
  * The toolbar button that says whether auto re-review is on and opens its
@@ -29,7 +30,12 @@ export function ReferenceAutoRereviewButton({
   onClose: () => void;
   search: string;
 }) {
-  const settings = useQuery({ queryKey: AUTO_REREVIEW_QUERY_KEY, queryFn: api.autoRereviewSettings });
+  const settings = useQuery({
+    queryKey: AUTO_REREVIEW_QUERY_KEY,
+    queryFn: api.autoRereviewSettings,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
+  });
   let state = "…";
   if (settings.isError) state = "unknown";
   else if (settings.data) state = settings.data.enabled ? "on" : "off";
@@ -58,7 +64,12 @@ const MIN_NEW_COMMITS_MAX = 100_000;
  */
 function ReferenceAutoRereviewDialog({ onClose, search }: { onClose: () => void; search: string }) {
   const queryClient = useQueryClient();
-  const settings = useQuery({ queryKey: AUTO_REREVIEW_QUERY_KEY, queryFn: api.autoRereviewSettings });
+  const settings = useQuery({
+    queryKey: AUTO_REREVIEW_QUERY_KEY,
+    queryFn: api.autoRereviewSettings,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
+  });
   const ids = { title: useId(), enabled: useId(), threshold: useId(), cap: useId(), hint: useId() };
   const [draft, setDraft] = useState<{ enabled: boolean; threshold: string; cap: string } | null>(null);
   const [failure, setFailure] = useState("");
@@ -118,14 +129,7 @@ function ReferenceAutoRereviewDialog({ onClose, search }: { onClose: () => void;
     body = <p className="rl-muted rl-rereview-note">Loading the settings…</p>;
   } else if (settings.isError || !draft) {
     body = (
-      <div role="alert">
-        <p className="rl-warn">
-          The settings did not load: {describeError(settings.error, "the request failed")}.
-        </p>
-        <Button variant="secondary" compact disabled={settings.isFetching} onClick={() => void settings.refetch()}>
-          {settings.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
+      <LoadFailed line what="The re-review settings" error={settings.error} onRetry={settings.refetch} />
     );
   } else {
     body = (

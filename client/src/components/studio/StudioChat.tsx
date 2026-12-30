@@ -46,6 +46,7 @@ import { EarlierHistoryRow, JumpToLatest } from "../chat/ThreadHistoryControls";
 import type { ChatEarlierHistory } from "../../lib/chatSession";
 import { scrollScrollerToBottom } from "../../lib/scrollWithin";
 import { Textarea } from "../ui/Textarea";
+import { NothingYet } from "../garden/GardenState";
 import "../chat/ChatLook.css";
 
 /** Copy alone — the row every turn gets when the host adds nothing to it. */
@@ -251,9 +252,12 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         role={role}
         aria-label={ariaLabel}
       >
-        <p className="lg-chat-messages-empty studio-chat-messages-empty">
-          {emptyMessage ?? "No messages yet."}
-        </p>
+        {/* A caller's own words say why there is no conversation to show, which is not "none yet". */}
+        {emptyMessage === undefined ? (
+          <NothingYet title="No messages yet" action={null} />
+        ) : (
+          <p className="lg-chat-messages-empty studio-chat-messages-empty">{emptyMessage}</p>
+        )}
         <div ref={bottomRef} className="lg-chat-messages-tail studio-chat-messages-tail" aria-hidden />
       </div>
     );

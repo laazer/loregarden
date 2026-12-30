@@ -118,6 +118,6 @@ it("says what failed and offers a retry when the children cannot be read", async
   jest.mocked(apiClient.api.tickets).mockRejectedValue(new Error("board offline"));
   renderBoard();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load the tickets under this one");
+  expect(await screen.findByRole("alert")).toHaveTextContent("The tickets under this one didn’t load");
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
 });

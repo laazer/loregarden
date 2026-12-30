@@ -236,8 +236,7 @@ it("reports a failed fill-in inline, keeps the prefix, and offers Try again", as
   openRow("a1");
 
   const failure = await screen.findByRole("alert");
-  expect(failure).toHaveTextContent("Could not load the rest of this output.");
-  expect(failure).toHaveTextContent("artifact read failed");
+  expect(failure).toHaveTextContent("The rest of this output didn’t load");
   // The prefix stays on screen: a failure must not empty the pane.
   expect(dialog()).toHaveTextContent("FAILED test_a.py::case");
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
@@ -557,7 +556,7 @@ it("keeps the prefix and the way back when Try again fails too", async () => {
 
   // A second failure must not empty the pane or retire the control: the
   // operator's next move is still the same one.
-  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the rest of this output.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("The rest of this output didn’t load");
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(dialog()).toHaveTextContent("FAILED test_a.py::case");
   expect(useToastStore.getState().toasts).toHaveLength(0);

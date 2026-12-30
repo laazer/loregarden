@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo } from "react";
 import { api } from "../api/client";
 import { usePathBrowse } from "../hooks/usePathBrowse";
 import { PathExplorerToolbar } from "./PathExplorerToolbar";
+import { NothingYet } from "./garden/GardenState";
 
 export interface SelectedImportFile {
   path: string;
@@ -193,7 +194,7 @@ export function ImportTicketFileExplorer({
             })}
 
             {!loading && directories.length === 0 && files.length === 0 && (
-              <div className="repo-path-explorer-empty">No importable files in this folder</div>
+              <NothingYet line title="No importable files in this folder" action={null} />
             )}
           </>
         )}

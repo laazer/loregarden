@@ -101,7 +101,6 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
           thinkingMessage="Baxter is looking…"
           thinkingSub="Fetching a reply from your workspace model"
           thinkingActivity="typing"
-          emptyMessage="Nothing in this conversation yet."
           onPrimitiveSubmit={(content, options) =>
             sendCardAnswer(chat, content, options?.answersQuestion, { agentName: "Baxter" })
           }

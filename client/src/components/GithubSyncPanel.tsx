@@ -21,6 +21,7 @@ import { ParentTicketSelector } from "./ParentTicketSelector";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
 
 function outcome(result: GithubLinkSyncResult): { text: string; failed: boolean } {
   if (result.error) return { text: `Failed: ${result.error}`, failed: true };
@@ -194,11 +195,9 @@ export function GithubSyncPanel({ onClose }: { onClose: () => void }) {
         {workspaces.isPending ? (
           <p className="modal-hint">Loading workspaces…</p>
         ) : workspaces.isError ? (
-          <p className="modal-hint" role="alert" style={{ color: "var(--red)" }}>
-            Could not load workspaces: {describeError(workspaces.error, "request failed")}
-          </p>
+          <LoadFailed line what="Workspaces" error={workspaces.error} onRetry={workspaces.refetch} />
         ) : slugs.length === 0 ? (
-          <p className="modal-hint">No workspaces yet. Add one before syncing with GitHub.</p>
+          <NothingYet line title="No workspaces yet" action={null} />
         ) : !openTicket.settled ? (
           // The open ticket may choose the workspace and parent below.
           <p className="modal-hint">Loading the open ticket…</p>

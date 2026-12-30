@@ -159,15 +159,3 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-
-.dock-handoffs-empty,
-.dock-handoffs-error {
-  margin: 0;
-  padding: 16px 12px;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.dock-handoffs-error p {
-  margin: 0 0 8px;
-}

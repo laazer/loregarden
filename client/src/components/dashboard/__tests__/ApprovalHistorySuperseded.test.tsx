@@ -344,10 +344,10 @@ describe("the decided list's five states", () => {
     mockApi.approvalHistory.mockResolvedValue([]);
     renderList();
 
-    const empty = await screen.findByText(/No approvals have been decided on this ticket yet/);
+    const empty = await screen.findByText("Nothing has been decided on this ticket yet");
     // Distinct in wording from the error: an operator must not read a failed fetch
     // as "nothing was decided".
-    expect(empty.textContent).not.toMatch(/Could not load/);
+    expect(empty.textContent).not.toMatch(/didn’t load/);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -356,7 +356,7 @@ describe("the decided list's five states", () => {
     renderList();
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load past decisions: history down");
+    expect(alert).toHaveTextContent("Past decisions didn’t load");
     expect(screen.queryByText(/No approvals have been decided/)).toBeNull();
 
     mockApi.approvalHistory.mockResolvedValue([superseded()]);
@@ -366,7 +366,7 @@ describe("the decided list's five states", () => {
     expect(mockApi.approvalHistory).toHaveBeenCalledTimes(2);
   });
 
-  it("disables Try again while the refetch is in flight, so a second click starts nothing", async () => {
+  it("marks Try again busy while the refetch is in flight, so a second click starts nothing", async () => {
     // AC9's one new obligation: today the button is not disabled while
     // `history.isFetching`, so an operator on a slow backend queues N fetches.
     mockApi.approvalHistory.mockRejectedValueOnce(new Error("history down"));
@@ -377,8 +377,9 @@ describe("the decided list's five states", () => {
     mockApi.approvalHistory.mockReturnValue(refetch.promise);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled());
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const busy = await screen.findByRole("button", { name: "Trying…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(busy);
     expect(mockApi.approvalHistory).toHaveBeenCalledTimes(2);
 
     refetch.settle([superseded()]);

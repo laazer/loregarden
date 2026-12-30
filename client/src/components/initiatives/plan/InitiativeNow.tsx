@@ -18,11 +18,12 @@ import { StatusChip } from "../../ui/StatusChip";
 import { LaneTicketMenu, RunningSlotBody } from "../../QueueRunningSlot";
 import { PlanTicketLink } from "./PlanTicketLink";
 import type { InitiativeNowState } from "./useInitiativeNow";
+import { NothingYet } from "../../garden/GardenState";
 
 /** The "Now" column's body; the caller owns the heading and the count. */
 export function InitiativeNow({ now }: { now: InitiativeNowState }) {
   if (now.slots.length === 0 && now.waiting.length === 0) {
-    return <p className="plan-muted">Nothing of this initiative is running or queued.</p>;
+    return <NothingYet line title="Nothing running or queued" action={null} />;
   }
   return (
     <>

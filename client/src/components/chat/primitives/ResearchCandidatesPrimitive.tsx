@@ -6,6 +6,7 @@ import { describeError } from "../../../state/toastStore";
 import { ResearchCandidatesTable } from "../../research/ResearchCandidatesTable";
 import { PrimitiveCard } from "./PrimitiveCard";
 import type { ResearchCandidatesPart } from "./types";
+import { NothingYet } from "../../garden/GardenState";
 
 /**
  * A research thread's answer: the candidates and claims as recorded, read by id.
@@ -36,10 +37,7 @@ export function ResearchCandidatesPrimitive({ part }: { part: ResearchCandidates
         count ? (
           <ResearchCandidatesTable question={data} />
         ) : (
-          <p className="rs-empty">
-            No candidates recorded for this question yet. Ask Baxter to look again, or widen the
-            question.
-          </p>
+          <NothingYet line title="No candidates for this question yet" action={null} />
         )
       ) : null}
     </PrimitiveCard>

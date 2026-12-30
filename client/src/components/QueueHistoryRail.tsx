@@ -19,6 +19,7 @@ import { describeError, toastActionFailed } from "../state/toastStore";
 import { Button } from "./ui/Button";
 import { WhyDialog } from "./ui/WhyDialog";
 import { peekTicket } from "../state/ticketPeekStore";
+import { LoadFailed, NoMatches, NothingYet } from "./garden/GardenState";
 
 const OUTCOME_FILTERS: { key: string; label: string }[] = [
   { key: "", label: "All" },
@@ -99,8 +100,8 @@ export function QueueHistoryRail() {
   }, [load]);
 
   const emptyCopy = clearedAt
-    ? `Nothing has finished since history was cleared ${formatStamp(clearedAt)}.`
-    : "Nothing has run through a lane yet.";
+    ? `Nothing has finished since history was cleared ${formatStamp(clearedAt)}`
+    : "Nothing has run through a lane yet";
 
   return (
     <>
@@ -132,12 +133,21 @@ export function QueueHistoryRail() {
         ))}
       </div>
 
-      {error ? <p className="queue-rail-empty">{error}</p> : null}
+      {error ? <LoadFailed line what="Run history" error={error} onRetry={load} /> : null}
 
       {!error && entries.length === 0 ? (
-        <p className="queue-rail-empty">
-          {loading ? "Loading…" : emptyCopy}
-        </p>
+        loading ? (
+          <p className="queue-rail-empty">Loading…</p>
+        ) : outcome ? (
+          <NoMatches
+            line
+            title={`No ${outcome} tickets in the history`}
+            clearLabel="Show all"
+            onClear={() => setOutcome("")}
+          />
+        ) : (
+          <NothingYet line title={emptyCopy} action={null} />
+        )
       ) : null}
 
       <div className="queue-history-list">

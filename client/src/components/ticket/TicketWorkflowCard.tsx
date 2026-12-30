@@ -23,6 +23,7 @@ import { runtimeSummaryLabel } from "../WorkspaceRuntimeFields";
 import { StageVineList } from "./StageVineList";
 import { TicketLandingPanel } from "./TicketLandingPanel";
 import { WorkflowSettingsModal } from "./WorkflowSettingsModal";
+import { NothingYet } from "../garden/GardenState";
 
 import "./TicketWorkflowCard.css";
 
@@ -86,13 +87,15 @@ export function TicketWorkflowCard({ ticket, work }: { ticket: TicketDetail; wor
       </div>
 
       {stages.length === 0 ? (
-        <p className="twf-empty">
-          No workflow yet. Choose a template in{" "}
-          <Button variant="plain" className="twf-link" onClick={() => setSettingsOpen(true)}>
-            Workflow settings
-          </Button>{" "}
-          to give this ticket stages to run.
-        </p>
+        <NothingYet
+          line
+          title="No workflow yet"
+          action={
+            <Button variant="secondary" compact onClick={() => setSettingsOpen(true)}>
+              Workflow settings
+            </Button>
+          }
+        />
       ) : (
         <StageVineList
           stages={stages}

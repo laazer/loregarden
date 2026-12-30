@@ -277,8 +277,8 @@ describe("R4 — Loading, Config error, Fetch failure, Mid-session drop, Polling
 
     renderSection();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not read the preview status");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(alert).toHaveTextContent("The preview status didn’t load");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/No preview is set up/)).toBeInTheDocument();
   });
 

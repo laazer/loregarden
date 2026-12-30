@@ -5,7 +5,9 @@ import type { TicketActivity, TicketSummary } from "../../api/types";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 import { ticketActivityChip } from "../../lib/ticketStates";
+import { NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
+import { OpenConsole } from "./OpenConsole";
 import { FoldToggle } from "./FoldToggle";
 import { TicketLink } from "../TicketLink";
 
@@ -23,6 +25,7 @@ const SHOWN = 10;
 const activityOf = (ticket: TicketSummary): TicketActivity => ticket.activity ?? "idle";
 
 interface ActiveTicketsSectionProps {
+  workspaceSlug: string;
   query: UseQueryResult<TicketSummary[]>;
 }
 
@@ -34,7 +37,7 @@ interface ActiveTicketsSectionProps {
  * activity filter lets the operator see only the ones that are moving, or
  * only the ones that are not.
  */
-export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
+export function ActiveTicketsSection({ workspaceSlug, query }: ActiveTicketsSectionProps) {
   const [filter, setFilter] = useState<TicketActivity | null>(null);
   const [expanded, setExpanded] = useState(false);
   const all = query.data ?? [];
@@ -52,9 +55,9 @@ export function ActiveTicketsSection({ query }: ActiveTicketsSectionProps) {
       title="Active tickets"
       count={query.data ? `${all.length} in progress` : undefined}
       queries={[query]}
-      errorTitle="Could not load in-progress tickets"
+      what="In-progress tickets"
       empty={all.length === 0}
-      emptyMessage="Nothing is in progress. Start a ticket from the Console's backlog."
+      emptyState={<NothingYet line title="Nothing is in progress" action={<OpenConsole workspaceSlug={workspaceSlug} />} />}
       actions={
         all.length > 0 ? (
           <div className="wsd-chips" role="group" aria-label="Filter by activity">

@@ -97,8 +97,8 @@ describe("FinishCard", () => {
     wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/plan exploded/);
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(alert).toHaveTextContent("Progress on main didn’t load");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("0 of 1 on main")).toBeInTheDocument();
   });
 

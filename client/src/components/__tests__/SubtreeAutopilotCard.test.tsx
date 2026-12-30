@@ -142,8 +142,8 @@ test("a failed load says so and retries", async () => {
   mockApi.ticketAutopilot.mockResolvedValueOnce(view());
   renderCard();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("database is locked");
-  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The autopilot didn’t load");
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Turn on" })).toBeInTheDocument();
 });
 

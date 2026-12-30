@@ -250,25 +250,6 @@
   overflow: auto;
 }
 
-.living-map-empty {
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.living-map-failed {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: var(--fs-small);
-  color: var(--rdl);
-}
-
-.living-map-failed p {
-  margin: 0;
-}
-
 .living-map-problems {
   margin: 0;
   padding: 6px 0 0;

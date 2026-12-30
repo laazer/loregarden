@@ -14,6 +14,7 @@ import { PendingApprovalsSection } from "./PendingApprovalsSection";
 import "./LogsPanel.css";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import { useTriageSession } from "../hooks/useTriageSession";
+import { NothingYet } from "./garden/GardenState";
 
 export function LogsPanel({
   ticket,
@@ -88,9 +89,7 @@ export function LogsPanel({
         <div ref={logScrollRef} style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
           <div className="log-feed">
             {lines.length === 0 && !live ? (
-              <div className="log-feed-empty">
-                No log lines yet. Start a stage run to stream output here.
-              </div>
+              <NothingYet line title="No log lines yet" action={null} />
             ) : (
               <>
                 {lines.map((line, index) => (

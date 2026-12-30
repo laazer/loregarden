@@ -12,6 +12,7 @@ import "./HiveAgentMap.css";
 import { useHiveClock } from "./HiveClock";
 import { HiveRunsMap, type HiveRunInput } from "./HiveRunsMap";
 import { POLL_MS } from "./hiveMapText";
+import { LoadFailed, NothingYet } from "../../garden/GardenState";
 
 const EMPTY_LINES: LogLine[] = [];
 
@@ -77,20 +78,12 @@ export function HiveAgentMap({ ticket }: { ticket: TicketDetail }) {
   if (ledger.isPending) return <PaneSkeleton variant="block" label="Loading agent runs…" />;
   if (ledger.isError && !ledger.data) {
     return (
-      <div className="hive-map__notice" role="alert">
-        <div className="hive-map__notice-title">Couldn't load this ticket's agent runs</div>
-        <div className="hive-map__notice-copy">Retrying every 2 seconds. The Logs tab shows the same runs.</div>
-      </div>
+      <LoadFailed what="This ticket’s agent runs" error={ledger.error} onRetry={ledger.refetch} />
     );
   }
   if (attempts.length === 0) {
     return (
-      <div className="hive-map__notice">
-        <div className="hive-map__notice-title">No agent has run on this ticket yet</div>
-        <div className="hive-map__notice-copy">
-          Advance the ticket to start its workflow; each run appears here with its tool calls.
-        </div>
-      </div>
+      <NothingYet title="No agent has run on this ticket yet" action={null} />
     );
   }
 

@@ -103,7 +103,7 @@ it("surfaces a fetch failure instead of rendering an empty log", async () => {
   api.runLog.mockRejectedValue(new Error("boom"));
   renderModal("run-1");
 
-  await waitFor(() => expect(screen.getByText(/could not load/i)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("This run’s log didn’t load")).toBeInTheDocument());
   expect(screen.queryByText(/no log recorded/i)).not.toBeInTheDocument();
 });
 
@@ -203,7 +203,7 @@ it("keeps the last-known feed on screen when a refetch fails", async () => {
 
   expect(screen.getByText("3 passed")).toBeInTheDocument();
   expect(await screen.findByText(/reconnecting to the control plane/i)).toBeInTheDocument();
-  expect(screen.queryByText(/could not load this run.s log/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("This run’s log didn’t load")).not.toBeInTheDocument();
 });
 
 it("still reports an error when there is nothing on screen to keep", async () => {
@@ -211,7 +211,7 @@ it("still reports an error when there is nothing on screen to keep", async () =>
   api.runLog.mockRejectedValue(new Error("Failed to fetch"));
   renderModal("run-1");
 
-  expect(await screen.findByText(/could not load this run.s log/i)).toBeInTheDocument();
+  expect(await screen.findByText("This run’s log didn’t load")).toBeInTheDocument();
   expect(screen.queryByText(/reconnecting to the control plane/i)).not.toBeInTheDocument();
 });
 

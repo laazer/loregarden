@@ -4,6 +4,7 @@ import type { UsageBreakdownItem, UsageMeter, UsageProviderSnapshot, UsageSnapsh
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 import { MutedDash } from "./ui/MutedDash";
+import { NothingYet } from "./garden/GardenState";
 
 interface UsageModalProps {
   open: boolean;
@@ -207,7 +208,7 @@ export function UsageModal({ open, snapshot, isLoading, error, onClose, onRefres
           {isLoading ? (
             <p className="modal-hint">Loading usage…</p>
           ) : (
-            <p className="modal-hint">No usage has been reported for any provider yet.</p>
+            <NothingYet line title="No provider has reported usage yet" action={null} />
           )}
         </div>
       ) : null}

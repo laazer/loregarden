@@ -19,6 +19,7 @@ import { TimingTrend } from "../components/workspaceMetrics/TimingTrend";
 import { workspaceDashboardPath } from "../lib/appNavigation";
 import { duration } from "../lib/duration";
 import { changeTone, medianChange } from "../lib/workspaceMetrics";
+import { AllClear, NothingYet } from "../components/garden/GardenState";
 import "./WorkspaceDashboardPage.css";
 import "./WorkspaceMetricsPage.css";
 
@@ -91,11 +92,11 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
           title="CI time per landing"
           count={data ? latestMedian(data.merge_queue) : undefined}
           queries={[query]}
-          errorTitle="Could not read this workspace's metrics"
+          what="CI times"
+          subject={String(days)}
           empty={(data?.merge_queue.days.length ?? 0) === 0}
-          emptyMessage={
-            `Nothing went through the merge queue here in the last ${days} days. ` +
-            "Each landing enqueued with loregarden_enqueue_merge adds its check time."
+          emptyState={
+            <NothingYet line title={`Nothing went through the merge queue in the last ${days} days`} action={null} />
           }
           skeletonRows={3}
         >
@@ -117,12 +118,19 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
           title="Test time per push"
           count={data && data.pre_push.source === "ok" ? latestMedian(data.pre_push) : undefined}
           queries={[query]}
-          errorTitle="Could not read this workspace's metrics"
+          what="Push times"
+          subject={String(days)}
           empty={data?.pre_push.source === "missing" || (data?.pre_push.days.length ?? 0) === 0}
-          emptyMessage={
-            data?.pre_push.source === "missing"
-              ? data.pre_push.detail
-              : `No push ran tests here in the last ${days} days.`
+          emptyState={
+            <NothingYet
+              line
+              title={
+                data?.pre_push.source === "missing"
+                  ? data.pre_push.detail
+                  : `No push ran tests in the last ${days} days`
+              }
+              action={null}
+            />
           }
           skeletonRows={3}
         >
@@ -152,13 +160,15 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
           title="Slowest test files"
           count={data && data.slowest_files.length > 0 ? `from ${data.file_timed_runs} ${data.file_timed_runs === 1 ? "push" : "pushes"}` : undefined}
           queries={[query]}
-          errorTitle="Could not read this workspace's metrics"
+          what="Slowest test files"
+          subject={String(days)}
           empty={(data?.slowest_files.length ?? 0) === 0}
-          emptyMessage={
-            data?.file_timed_runs === 0
-              ? `No push in the last ${days} days recorded per-file test times. Each push that runs ` +
-                "tests records them now, so this fills in as pushes happen."
-              : "The pushes in this window recorded no file over half a second."
+          emptyState={
+            data?.file_timed_runs === 0 ? (
+              <NothingYet line title={`No push timed its test files in the last ${days} days`} action={null} />
+            ) : (
+              <AllClear line title="No test file took over half a second" />
+            )
           }
           skeletonRows={5}
         >

@@ -22,12 +22,6 @@
   color: var(--txm, #8b8f98);
 }
 
-.fanout-panel__error {
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--danger, #d9534f);
-}
-
 .fanout-panel__launcher {
   display: flex;
   align-items: flex-end;

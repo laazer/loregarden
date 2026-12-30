@@ -339,7 +339,7 @@ describe("AC-S5 — the three operator actions that do move focus", () => {
       .mockRejectedValueOnce(new ApiError(500, "the source request failed"))
       .mockResolvedValue(DEEP);
     renderPanel();
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    const retry = await screen.findByRole("button", { name: "Try again" });
 
     await userEvent.click(retry);
 
@@ -547,16 +547,15 @@ describe("AC-S9 — the rendered output the fix must not change", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("keeps the error branch's role=alert and its Retrying… binding", async () => {
+  it("keeps the error branch's role=alert and its retry", async () => {
     mockApi.referenceSource.mockRejectedValue(new ApiError(500, "the source request failed"));
     renderPanel();
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/The source did not load/);
-    expect(within(alert).getByRole("button", { name: "Retry" })).toBeEnabled();
-    await waitFor(() =>
-      expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Source did not load"),
-    );
+    expect(alert).toHaveTextContent("This source didn’t load");
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeEnabled();
+    // Drawn where the operator is looking, so it is not said again in a toast.
+    expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 });
 

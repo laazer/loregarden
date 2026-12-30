@@ -11,7 +11,7 @@
  */
 
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { api, type Approval } from "../../../api/client";
 import { renderWithRouter } from "../../../test/renderWithRouter";
@@ -260,17 +260,18 @@ describe("ApprovalsList grouping", () => {
       queryClient: newClient(),
     });
 
-    expect(await screen.findByText("Could not load approvals")).toBeInTheDocument();
+    expect(await screen.findByText("Approvals didn’t load")).toBeInTheDocument();
     expect(screen.queryByText("No pending approvals")).not.toBeInTheDocument();
   });
 
-  it("prefers the failure's own words when it has any", async () => {
+  it("keeps the failure's own words behind See the error", async () => {
     mockApi.approvals.mockRejectedValue(new Error("Request failed (503)"));
 
     renderWithRouter(<ApprovalsList workspaceSlug="" isActive />, {
       queryClient: newClient(),
     });
 
+    fireEvent.click(await screen.findByRole("button", { name: /^See the error/ }));
     expect(await screen.findByText("Request failed (503)")).toBeInTheDocument();
     expect(screen.queryByText("No pending approvals")).not.toBeInTheDocument();
   });

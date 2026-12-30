@@ -12,6 +12,7 @@ import { Input } from "../../ui/Input";
 import { PaneSkeleton } from "../../ui/PaneSkeleton";
 import { FeatureLoopStartModal } from "./FeatureLoopStartModal";
 import { WorkbenchCard } from "./WorkbenchCard";
+import { NothingYet } from "../../garden/GardenState";
 
 /** Waiting on the operator first: that is what this card exists to surface. */
 const GROUPS: { status: FeatureCriterionStatus; label: string }[] = [
@@ -152,10 +153,7 @@ export function FeatureCard({
         </p>
       ) : null}
       {feature.criteria.length === 0 ? (
-        <p className="chat-side-card-empty">
-          No criteria yet. Describe what the feature should do and Baxter will propose some, or add
-          one below.
-        </p>
+        <NothingYet line title="No criteria yet" action={null} />
       ) : (
         GROUPS.map(({ status, label }) => {
           const rows = byStatus(status);

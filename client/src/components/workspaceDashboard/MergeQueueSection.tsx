@@ -5,6 +5,7 @@ import { LandedList, MergeQueueScene } from "../mergeQueue/MergeQueueScene";
 import { QUEUE_REFETCH_MS, isFinished, isStopped } from "../mergeQueue/mergeQueueLabels";
 import { useMergeQueueActions } from "../mergeQueue/useMergeQueueActions";
 import { DAY_MS, landedSince } from "../mergeQueue/useMergeQueueOverview";
+import { NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 
 interface MergeQueueSectionProps {
@@ -39,15 +40,9 @@ export function MergeQueueSection({ workspaceSlug, now }: MergeQueueSectionProps
       title="Merge queue"
       count={queue.data ? `${live.length} in line` : undefined}
       queries={[queue]}
-      errorTitle="Could not read the merge queue"
+      what="The merge queue"
       empty={entries.length === 0}
-      emptyMessage={
-        <>
-          Nothing is landing on main. A tree joins the queue when its pull request is published with auto-merge on, and
-          any other pull request when an agent calls <code>loregarden_enqueue_merge</code> with its number; the queue
-          then tests it on main&rsquo;s tip and lands exactly what passed.
-        </>
-      }
+      emptyState={<NothingYet line title="Nothing is landing on main" action={null} />}
       skeletonRows={2}
     >
       <MergeQueueScene

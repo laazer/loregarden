@@ -7,6 +7,7 @@ import type { TicketDetail } from "../api/client";
 
 import { TicketRefLabel } from "./TicketRefLabel";
 import { Input } from "./ui/Input";
+import { NothingYet } from "./garden/GardenState";
 
 interface TicketRelationsProps {
   ticket: TicketDetail;
@@ -56,9 +57,7 @@ export function TicketRelations({ ticket }: TicketRelationsProps) {
       <div className="state-label">Related</div>
 
       {related.length === 0 ? (
-        <p className="modal-hint" style={{ marginTop: 4 }}>
-          Nothing related yet.
-        </p>
+        <NothingYet line title="Nothing related yet" action={null} />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
           {related.map((rel) => (

@@ -33,6 +33,7 @@ import { ReferenceLinkButton } from "./ReferenceLinkModal";
 import { ReferenceSourceDelete } from "./ReferenceSourceDelete";
 import { ReferenceSourceUpstream } from "./ReferenceSourceUpstream";
 import { TicketLink } from "../TicketLink";
+import { LoadFailed, NoMatches } from "../garden/GardenState";
 
 /** Lists past this many rows show the first ones and say how many more there are. */
 const PREVIEW = 12;
@@ -236,7 +237,7 @@ function Tickets({ detail }: { detail: LibraryDetail }) {
             />
           ) : null}
           {filtered.length === 0 ? (
-            <p className="rl-muted">No ticket matches “{search.trim()}”.</p>
+            <NoMatches line title={`No ticket matches “${search.trim()}”`} clearLabel="Clear search" onClear={() => setSearch("")} />
           ) : (
             <>
               <TicketList label="Still open" tickets={open} />
@@ -483,18 +484,22 @@ export function ReferenceSourceDetail({
   const source = useQuery({
     queryKey: ["reference-source", sourceId],
     queryFn: () => api.referenceSource(sourceId),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const missing = source.error instanceof ApiError && source.error.status === 404; // ts-org: allow-instanceof - a 404 is a different state from a failure, not an error to describe
 
+  // A first load that fails is drawn in the panel; over a source already on screen, only a toast can say it.
+  const refreshFailed = source.isError && !missing && source.data !== undefined;
   useEffect(() => {
-    if (source.isError && !missing) {
+    if (refreshFailed) {
       pushToast({
         tone: "error",
-        title: "Source did not load",
+        title: "Source did not refresh",
         message: describeError(source.error, "the source request failed"),
       });
     }
-  }, [source.isError, source.error, missing]);
+  }, [refreshFailed, source.error]);
 
   // Keyed on the library's own status, never the payload: a background refetch
   // changes `fetchStatus`, not `isSuccess`, so it cannot re-run this.
@@ -512,14 +517,9 @@ export function ReferenceSourceDetail({
     body = <PaneSkeleton variant="block" label="Loading the source…" />;
   } else if (missing) {
     body = <p className="rl-state">This source is no longer in the library.</p>;
-  } else if (source.isError || !source.data) {
+  } else if (!source.data) {
     body = (
-      <div className="rl-state" role="alert">
-        <p>The source did not load: {describeError(source.error, "the request failed")}.</p>
-        <Button variant="secondary" compact disabled={source.isFetching} onClick={() => void source.refetch()}>
-          {source.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
+      <LoadFailed what="This source" error={source.error} onRetry={source.refetch} />
     );
   } else {
     body = <Body detail={source.data} workspace={workspace} position={position} />;

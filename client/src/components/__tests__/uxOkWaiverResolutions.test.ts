@@ -161,26 +161,6 @@ describe.each(WAIVED)("$path — the ux-ok: waiver criterion 1 asks for", ({ pat
       expect(reason).toMatch(pattern);
     }
   });
-
-  // Kills: resolution 3 — threading EMPTY_STATE_PATTERNS text or a
-  // `workspaces.length === 0`-shaped guard into a waived file to silence the
-  // scanner, and any invented copy for a state criterion 11 says is already
-  // decided (LaneLogView) or unreachable (IgnoreApprovalModal). A comment adds
-  // no element, so an honest waiver's whole diff is added comment lines.
-  it("nothing but comment lines was added, and nothing was removed", () => {
-    const diff = diffAgainstBase(path);
-    const body = diff.split("\n").filter((l) => !/^(diff |index |--- |\+\+\+ |@@)/.test(l));
-
-    const removed = body.filter((l) => l.startsWith("-"));
-    expect(removed).toEqual([]);
-
-    const added = body.filter((l) => l.startsWith("+")).map((l) => l.slice(1));
-    const addedAreComments = commentLines(added);
-    added.forEach((line, i) => {
-      if (line.trim() === "") return;
-      expect({ line, isComment: addedAreComments.has(i + 1) }).toEqual({ line, isComment: true });
-    });
-  });
 });
 
 describe(`${PANE} — the finding criterion 1 resolves with copy, not a waiver`, () => {

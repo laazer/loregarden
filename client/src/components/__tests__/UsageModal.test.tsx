@@ -170,7 +170,7 @@ describe("the usage report's keyboard path", () => {
     cleanup();
     renderWith({ snapshot: { providers: [], near_limit: false, warnings: [], fetched_at: null } as never });
     expect(screen.queryByRole("group", { name: REGION })).toBeNull();
-    expect(screen.getByText("No usage has been reported for any provider yet.")).toBeInTheDocument();
+    expect(screen.getByText("No provider has reported usage yet")).toBeInTheDocument();
   });
 
   it("shows a failed refresh beside the numbers it could not replace", () => {

@@ -12,6 +12,7 @@ import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { highlightText, KIND_LABELS } from "../../lib/workspaceDashboard";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
+import { NoMatches, NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 import { FoldToggle } from "./FoldToggle";
 import { TicketLink } from "../TicketLink";
@@ -97,12 +98,15 @@ export function ActivitySection({
       title="Since you were away"
       count={data ? `${data.tickets.length + data.more_tickets} tickets` : undefined}
       queries={[query]}
-      errorTitle="Could not load recent activity"
+      what="Recent activity"
+      subject={`${catchUp.since.toISOString()} ${kinds.join(",")}`}
       empty={(data?.tickets.length ?? 0) === 0}
-      emptyMessage={
-        kinds.length > 0
-          ? "Nothing of those kinds in this window. Clear the filter to see everything."
-          : "Nothing happened to any ticket in this window. Pick a longer one above."
+      emptyState={
+        kinds.length > 0 ? (
+          <NoMatches line title="Nothing of those kinds in this window" onClear={() => onKindsChange([])} />
+        ) : (
+          <NothingYet line title="Nothing happened to any ticket in this window" action={null} />
+        )
       }
       actions={
         <label>

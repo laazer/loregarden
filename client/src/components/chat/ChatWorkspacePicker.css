@@ -75,10 +75,6 @@
   font-size: var(--fs-small);
 }
 
-.chat-ws-picker-note--error {
-  color: var(--red);
-}
-
 .chat-ws-picker-new {
   display: flex;
   width: 100%;

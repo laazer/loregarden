@@ -14,7 +14,6 @@ import { weaveHistory } from "../../lib/ticketTimelineHistory";
 import { formatLocalTimestamp } from "../../lib/timestamps";
 import type { HistoryLine } from "../../utils/ticketHistory";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
-import { describeError } from "../../state/toastStore";
 import { LaneLogView } from "../logs/LaneLogView";
 import { StageFanoutPanel } from "../StageFanoutPanel";
 import { ChildStageBoard } from "./ChildStageBoard";
@@ -24,6 +23,7 @@ import { DocumentFreshnessChip } from "../ui/DocumentFreshnessChip";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { formatShortTime, openOutput, outputTitle } from "../../lib/ticketOutputs";
 import { KindTag, VerdictPill } from "./outputParts";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./ArtifactPane.css";
 
 const STDERR_PREVIEW_LINES = 8;
@@ -153,13 +153,7 @@ export function TicketTimeline({
   }
   if (ledger.isError) {
     return (
-      <div className="ap-state" role="alert">
-        <div className="ap-state-title">Could not load this ticket&rsquo;s run ledger</div>
-        <div className="ap-state-body">{describeError(ledger.error, "The request failed.")}</div>
-        <Button variant="secondary" compact onClick={() => void ledger.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="This ticket’s runs" error={ledger.error} onRetry={ledger.refetch} />
     );
   }
 
@@ -178,14 +172,7 @@ export function TicketTimeline({
       <Attention ticket={ticket} pendingApprovals={pendingApprovals} />
 
       {feed.isError ? (
-        <div className="tl-feed-note" role="alert">
-          <span>
-            Could not load what each stage produced: {describeError(feed.error, "The request failed.")}
-          </span>
-          <Button variant="secondary" compact onClick={() => void feed.refetch()} disabled={feed.isFetching}>
-            Try again
-          </Button>
-        </div>
+        <LoadFailed line what="What each stage produced" error={feed.error} onRetry={feed.refetch} />
       ) : feed.isPending ? (
         <div className="tl-feed-note" role="status">
           Loading what each stage produced…
@@ -193,14 +180,7 @@ export function TicketTimeline({
       ) : null}
 
       {history.isError ? (
-        <div className="tl-feed-note" role="alert">
-          <span>
-            Could not load this ticket&rsquo;s history: {describeError(history.error, "The request failed.")}
-          </span>
-          <Button variant="secondary" compact onClick={() => void history.refetch()} disabled={history.isFetching}>
-            Try again
-          </Button>
-        </div>
+        <LoadFailed line what="This ticket’s history" error={history.error} onRetry={history.refetch} />
       ) : null}
 
       {onlyChildren ? (
@@ -221,12 +201,7 @@ export function TicketTimeline({
         </>
       ) : nothingYet ? (
         <>
-          <div className="ap-state">
-            <div className="ap-state-title">Nothing has run for this ticket yet</div>
-            <div className="ap-state-body">
-              Start a run from the workflow pane. Each stage appears here as it runs, with what it produced.
-            </div>
-          </div>
+          <NothingYet title="Nothing has run for this ticket yet" action={null} />
           {lines.length > 0 ? (
             <ol className="tl-list">
               <BetweenOnly entries={entries} />

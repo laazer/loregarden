@@ -1,13 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import type { ApprovalHistoryItem, ApprovalRelay } from "../../api/chatTypes";
 import { api } from "../../api/client";
 import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { useHeldFailure } from "../../hooks/useHeldFailure";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** Rows shown before "Show all": enough for a typical ticket (most have under 10). */
 const VISIBLE_ROWS = 8;
@@ -81,34 +82,18 @@ function ClosedReason({ reason }: { reason: string }) {
  */
 export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
   const [showAll, setShowAll] = useState(false);
-  /** The last failure's words, which the query drops the moment a retry starts. */
-  const lastFailure = useRef("");
   const history = useQuery({
     queryKey: ["approval-history", ticketId],
     queryFn: () => api.approvalHistory(ticketId),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
-  // A refetch after a failure resets the query to pending with its error cleared
-  // (TanStack's `fetchState` does that whenever there is no data), so `isError`
-  // goes false mid-retry. The pane has to remember its own failure, or "Try again"
-  // blinks it back to the loading note — which reads as a fresh load of a ticket
-  // that has no decisions.
-  if (history.error) lastFailure.current = describeError(history.error, "the request failed");
-  const failed = history.errorUpdatedAt > history.dataUpdatedAt && history.data === undefined;
+  const failure = useHeldFailure(history, ticketId);
 
-  if (failed) {
+  if (failure && history.data === undefined) {
     return (
-      <div className="approvals-view-error" role="alert">
-        Could not load past decisions: {lastFailure.current}.{" "}
-        <Button
-          variant="plain"
-          className="approval-inline-toggle"
-          disabled={history.isFetching}
-          onClick={() => void history.refetch()}
-        >
-          Try again
-        </Button>
-      </div>
+      <LoadFailed line what="Past decisions" error={failure.error} onRetry={history.refetch} />
     );
   }
   if (history.isLoading) {
@@ -117,7 +102,7 @@ export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
 
   const groups = groupDecisions(history.data ?? []);
   if (!groups.length) {
-    return <div className="approvals-view-note">No approvals have been decided on this ticket yet.</div>;
+    return <NothingYet line title="Nothing has been decided on this ticket yet" action={null} />;
   }
   const visible = showAll ? groups : groups.slice(0, VISIBLE_ROWS);
 

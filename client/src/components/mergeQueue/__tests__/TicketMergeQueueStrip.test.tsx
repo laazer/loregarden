@@ -108,8 +108,8 @@ describe("TicketMergeQueueStrip", () => {
     render(queued.ticket_id ?? "");
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Could not read where this ticket stands in the merge queue");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(alert.textContent).toContain("Its place in the merge queue didn’t load");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("1 ahead in line")).toBeTruthy();
   });
 });

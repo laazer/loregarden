@@ -11,6 +11,7 @@ import { describeError } from '../state/toastStore';
 import type { ActiveRun, QueuedRun } from '../hooks/useParallelExecution';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
+import { NothingYet } from "./garden/GardenState";
 import './QueueAdvancedControls.css';
 
 export type { ActiveRun, QueuedRun };
@@ -249,9 +250,7 @@ export function QueueAdvancedControls({
 
       {/* Empty State */}
       {activeRuns.length === 0 && queuedRuns.length === 0 && (
-        <div className="controls-empty">
-          <p>No active or queued runs</p>
-        </div>
+        <NothingYet line title="No active or queued runs" action={null} />
       )}
     </div>
   );

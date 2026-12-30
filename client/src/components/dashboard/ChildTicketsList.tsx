@@ -6,6 +6,7 @@ import { TICKET_STATE_COLORS, TICKET_STATE_LABELS } from "../../lib/ticketStates
 import { TicketTree } from "../TicketTree";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { NoMatches, NothingYet } from "../garden/GardenState";
 
 import "./ChildTicketsList.css";
 
@@ -133,9 +134,7 @@ export function ChildTicketsList({
 
   if (nodes.length === 0 && emptyText) {
     return (
-      <div className="child-tickets-empty">
-        <p>{emptyText}</p>
-      </div>
+      <NothingYet line title={emptyText} action={null} />
     );
   }
 
@@ -173,14 +172,7 @@ export function ChildTicketsList({
         }}
       />
       {groups.length === 0 ? (
-        <div className="child-tickets-empty">
-          <p>
-            No {noun.one}&apos;s title or id contains “{filter.trim()}”.
-          </p>
-          <Button variant="secondary" compact onClick={() => setFilter("")}>
-            Clear the filter
-          </Button>
-        </div>
+        <NoMatches line title={`No ${noun.one}’s title or id contains “${filter.trim()}”`} onClear={() => setFilter("")} />
       ) : (
         <div className="child-tickets-groups">
           {groups.map(({ state, items }) => {

@@ -882,7 +882,7 @@ describe("ChangesCard", () => {
 
     expect(screen.getByText(/No branch yet/)).toBeInTheDocument();
     expect(
-      screen.getByText(/A round starts when you accept criteria/),
+      screen.getByText("No runs yet"),
     ).toBeInTheDocument();
   });
 });

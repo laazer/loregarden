@@ -307,13 +307,13 @@ describe("a failed 30s poll over a board already on screen", () => {
       screen.getByRole("combobox", { name: "Filter the board by milestone" }),
       EMPTY_MILESTONE,
     );
-    expect(await screen.findByText("Nothing matches these filters.")).toBeInTheDocument();
+    expect(await screen.findByText("Nothing matches these filters")).toBeInTheDocument();
 
     failNextRead();
 
     await poll();
 
-    expect(screen.getByText("Nothing matches these filters.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing matches these filters")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
     expect(screen.getByTestId("board-refresh-failed")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -347,16 +347,15 @@ describe("a read that had nothing to lose", () => {
     mockApi.tickets.mockResolvedValue([]);
 
     const { poll } = renderBoard();
-    await screen.findByText(/No work items under this initiative's milestones yet/);
+    await screen.findByText("No work items under these milestones yet");
 
     failNextRead();
 
     await poll();
 
     const pane = screen.getByRole("alert");
-    expect(pane).toHaveTextContent("The board could not be loaded");
-    expect(pane).toHaveTextContent(REASON);
-    expect(screen.queryByText(/No work items under this initiative's milestones yet/)).toBeNull();
+    expect(pane).toHaveTextContent("The board didn’t load");
+    expect(screen.queryByText("No work items under these milestones yet")).toBeNull();
     expect(screen.queryByTestId("board-refresh-failed")).toBeNull();
   });
 
@@ -366,9 +365,8 @@ describe("a read that had nothing to lose", () => {
     renderBoard();
 
     const pane = await screen.findByRole("alert");
-    expect(pane).toHaveTextContent("The board could not be loaded");
-    expect(pane).toHaveTextContent(REASON);
-    expect(within(pane).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(pane).toHaveTextContent("The board didn’t load");
+    expect(within(pane).getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(screen.queryByTestId("board-refresh-failed")).toBeNull();
   });
 
@@ -387,9 +385,10 @@ describe("a read that had nothing to lose", () => {
     // visible in: the hold has to outlive `refetch()`'s return to pending.
     const second = deferred<TicketSummary[]>();
     mockApi.tickets.mockReturnValue(second.promise);
-    await userEvent.click(within(pane).getByRole("button", { name: "Retry" }));
+    await userEvent.click(within(pane).getByRole("button", { name: "Try again" }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent(REASON);
+    expect(screen.getByRole("alert")).toBe(pane);
+    expect(within(pane).getByRole("button", { name: /^See the error/ })).toBeInTheDocument();
     expect(screen.queryByLabelText("Loading the board")).toBeNull();
 
     await act(async () => {
@@ -413,25 +412,23 @@ describe("a read that had nothing to lose", () => {
     // The operator's own click: disabled, and saying so.
     const clicked = deferred<TicketSummary[]>();
     mockApi.tickets.mockReturnValue(clicked.promise);
-    await userEvent.click(within(pane).getByRole("button", { name: "Retry" }));
-    const busy = within(screen.getByRole("alert")).getByRole("button");
-    expect(busy).toHaveTextContent("Retrying…");
-    expect(busy).toBeDisabled();
+    await userEvent.click(within(pane).getByRole("button", { name: "Try again" }));
+    const busy = within(screen.getByRole("alert")).getByRole("button", { name: "Trying…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
 
     await act(async () => {
       clicked.reject(new Error(REASON));
     });
     await waitFor(() =>
-      expect(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })).toBeEnabled(),
+      expect(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" })).toHaveAttribute("aria-disabled", "false"),
     );
 
-    // A background refetch with no click: enabled, and still reading "Retry".
+    // A background refetch with no click: enabled, and still reading "Try again".
     const polled = deferred<TicketSummary[]>();
     mockApi.tickets.mockReturnValue(polled.promise);
     const inFlight = startPoll();
-    const idle = within(screen.getByRole("alert")).getByRole("button");
-    expect(idle).toHaveTextContent("Retry");
-    expect(idle).toBeEnabled();
+    const idle = within(screen.getByRole("alert")).getByRole("button", { name: "Try again" });
+    expect(idle).toHaveAttribute("aria-disabled", "false");
 
     await act(async () => {
       polled.reject(new Error(REASON));

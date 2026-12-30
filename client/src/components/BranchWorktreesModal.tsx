@@ -11,6 +11,7 @@ import { BranchNoticeRow, BranchRefusalBlock, WRITE_A_RECEIPT } from "./BranchRe
 import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
+import { NothingYet } from "./garden/GardenState";
 
 export function BranchWorktreesModal({
   open,
@@ -82,9 +83,7 @@ export function BranchWorktreesModal({
 
       <div className="modal-body">
         {worktrees.length === 0 ? (
-          <p style={{ margin: 0, fontSize: "var(--fs-body)", color: "var(--txm)" }}>
-            No worktrees are checked out for this branch.
-          </p>
+          <NothingYet line title="No worktrees are checked out for this branch" action={null} />
         ) : (
           <ul className="branch-worktrees-list">
             {worktrees.map((wt) => (

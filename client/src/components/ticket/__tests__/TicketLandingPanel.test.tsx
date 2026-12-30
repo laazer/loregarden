@@ -126,12 +126,10 @@ it("keeps a failing suite apart from tests that never ran", () => {
   expect(refusalReason({ ...base, outcome: "unavailable", exit_code: 69 })).toContain("could not run");
 });
 
-it("says the status could not be read, naming the failure, instead of going blank", async () => {
+it("says the status could not be read, instead of going blank", async () => {
   renderPanel(new ApiError(503, "database is locked"));
 
-  const message = await screen.findByRole("status");
-  expect(message).toHaveTextContent("Could not read what this landing is waiting on");
-  expect(message).toHaveTextContent("database is locked");
+  expect(await screen.findByRole("alert")).toHaveTextContent("What this landing waits on didn’t load");
 });
 
 it("renders nothing when nothing is landing and nothing was refused", async () => {

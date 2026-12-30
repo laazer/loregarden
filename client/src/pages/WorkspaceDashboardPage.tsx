@@ -196,9 +196,9 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
         </div>
         <PullRequestsSection query={pullRequests} now={now} />
         <div className="wsd-columns">
-          <ActiveTicketsSection query={active} />
+          <ActiveTicketsSection workspaceSlug={workspaceSlug} query={active} />
           <div className="wsd-column">
-            <MilestonesSection query={milestones} />
+            <MilestonesSection workspaceSlug={workspaceSlug} query={milestones} />
             <InstancesSection workspaceSlug={workspaceSlug} now={now} />
           </div>
         </div>

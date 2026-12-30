@@ -848,15 +848,6 @@
   color: var(--txm);
 }
 
-.lg-primitive-calendar-day-empty {
-  margin: 0;
-  padding: 28px 8px;
-  text-align: center;
-  font-size: var(--fs-body);
-  line-height: 1.5;
-  color: var(--txm);
-}
-
 .lg-primitive-calendar-agenda {
   list-style: none;
   margin: 0;

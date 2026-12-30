@@ -583,12 +583,6 @@
   width: 100%;
 }
 
-.baxter-history-clear {
-  color: var(--ac2);
-  font-size: inherit;
-  text-decoration: underline;
-}
-
 .baxter-history-list .baxter-history-note {
   border-top: none;
   padding: 6px 6px 10px;

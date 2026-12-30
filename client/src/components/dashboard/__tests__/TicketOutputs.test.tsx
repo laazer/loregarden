@@ -130,7 +130,7 @@ it("offers a way out of a filter that matches nothing", async () => {
   await screen.findByRole("table");
 
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no such thing" } });
-  expect(screen.getByText("No outputs match these filters.")).toBeInTheDocument();
+  expect(screen.getByText("No outputs match these filters")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(titles()).toHaveLength(3);
 });
@@ -169,7 +169,7 @@ it("names the failure and retries it", async () => {
   );
 
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("Could not load this ticket’s outputs");
+  expect(alert).toHaveTextContent("This ticket’s outputs didn’t load");
   mockApi.ticketArtifacts.mockResolvedValue({ items: ITEMS, total: ITEMS.length });
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("table")).toBeInTheDocument();
@@ -330,7 +330,7 @@ it("stays quiet when a query matches nothing at all", async () => {
   // Zero visible rows means zero rows were searched only in part. "0 of these
   // rows were searched only to the part of them shown" beside "No outputs
   // match these filters" is the empty state arguing with itself.
-  expect(screen.getByText("No outputs match these filters.")).toBeInTheDocument();
+  expect(screen.getByText("No outputs match these filters")).toBeInTheDocument();
   expect(screen.queryByText(/searched only to the part/)).not.toBeInTheDocument();
 });
 

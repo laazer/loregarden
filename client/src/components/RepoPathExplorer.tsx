@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { usePathBrowse } from "../hooks/usePathBrowse";
 import { browseSeed } from "../lib/pathExplorer";
 import { PathExplorerToolbar } from "./PathExplorerToolbar";
+import { NothingYet } from "./garden/GardenState";
 
 interface RepoPathExplorerProps {
   value: string;
@@ -117,7 +118,7 @@ export function RepoPathExplorer({
             </button>
           ))
         ) : (
-          <div className="repo-path-explorer-empty">No subdirectories</div>
+          <NothingYet line title="No folders in here" action={null} />
         )}
       </div>
 

@@ -12,6 +12,7 @@ import { queueLanesApi, type LaneCount, type LaneResizeResult } from "../lib/que
 import { describeError, toastActionFailed } from "../state/toastStore";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { LoadFailed } from "./garden/GardenState";
 
 function describeResize(result: LaneResizeResult): string {
   const parts = [`${result.lane_count} lane${result.lane_count === 1 ? "" : "s"}.`];
@@ -75,12 +76,7 @@ export function QueueLaneCount() {
     <>
       <div className="queue-rail-heading">Lanes</div>
       {loadError ? (
-        <div className="queue-lane-count-error">
-          <p className="queue-rail-empty">{loadError}</p>
-          <Button variant="secondary" compact onClick={() => void load()}>
-            Retry
-          </Button>
-        </div>
+        <LoadFailed line what="The lane count" error={loadError} onRetry={load} />
       ) : current === null ? (
         <p className="queue-rail-empty">Reading the lane count…</p>
       ) : (

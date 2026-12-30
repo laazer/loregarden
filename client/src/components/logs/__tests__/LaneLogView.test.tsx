@@ -106,7 +106,7 @@ it("shows an error state rather than crashing when the run log fails to load", a
 
   renderLane();
 
-  expect(await screen.findByText(/could not load this run.s log/i)).toBeInTheDocument();
+  expect(await screen.findByText("This run’s log didn’t load")).toBeInTheDocument();
 });
 
 it("shows an empty state when the run has no lines and no live text yet", async () => {
@@ -179,7 +179,7 @@ it("keeps the last-known feed when a refetch fails", async () => {
 
   expect(screen.getByText("mid-stage output")).toBeInTheDocument();
   expect(await screen.findByText(/reconnecting to the control plane/i)).toBeInTheDocument();
-  expect(screen.queryByText(/could not load this run.s log/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("This run’s log didn’t load")).not.toBeInTheDocument();
 });
 
 it("still reports an error when the lane has nothing on screen", async () => {
@@ -187,7 +187,7 @@ it("still reports an error when the lane has nothing on screen", async () => {
   mockApi.runLog.mockRejectedValue(new Error("Failed to fetch"));
   renderLane();
 
-  expect(await screen.findByText(/could not load this run.s log/i)).toBeInTheDocument();
+  expect(await screen.findByText("This run’s log didn’t load")).toBeInTheDocument();
 });
 
 it("tells the operator a detached lane has not spoken yet", async () => {

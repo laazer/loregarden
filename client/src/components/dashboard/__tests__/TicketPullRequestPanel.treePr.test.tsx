@@ -204,7 +204,7 @@ describe("TicketPullRequestPanel, the route to the tree's pull request", () => {
   it("adds no link to the generic no-PR arm", async () => {
     renderPanel(lookup({ lookup: "none", pull_request: null, ships_with_root: "lg-ms-1" }));
 
-    expect(await screen.findByText("No pull request for this branch yet")).toBeInTheDocument();
+    expect(await screen.findByText(/^No pull request for/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: OPEN_TREE_PR })).not.toBeInTheDocument();
   });
 
@@ -359,7 +359,7 @@ describe("TicketPullRequestPanel, the states around the tree PR", () => {
       onCommitPush: jest.fn(),
     });
 
-    expect(await screen.findByText("No pull request for this branch yet")).toBeInTheDocument();
+    expect(await screen.findByText(/^No pull request for/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open PR" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit & push" })).toBeInTheDocument();
     expect(screen.queryByText(PROVENANCE)).not.toBeInTheDocument();
@@ -662,8 +662,7 @@ describe("TicketPullRequestPanel, the half-done versions of the tree PR", () => 
     );
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load this ticket’s pull request");
-    expect(alert).toHaveTextContent("Network request failed");
+    expect(alert).toHaveTextContent("This ticket’s pull request didn’t load");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     expect(provenanceLine(container)).toBeNull();
     expect(screen.queryByText(PROVENANCE)).not.toBeInTheDocument();

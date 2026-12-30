@@ -124,5 +124,5 @@ test('a failed login and an unreadable status are both shown, not read as logged
 test('a failed status read is an error', async () => {
   api.read.mockRejectedValue(new Error('boom'));
   renderPanel();
-  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not check the Claude login: .*boom/);
+  expect(await screen.findByRole('alert')).toHaveTextContent("The Claude login didn’t load");
 });

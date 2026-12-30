@@ -123,7 +123,7 @@ describe('read mode', () => {
     renderModal({ ticket: mockTicket({ description: '', acceptance_criteria: [], checked_acceptance_criteria: [] }), onSave: jest.fn() });
 
     expect(screen.getByText(/no description/i)).toBeInTheDocument();
-    expect(screen.getByText(/no acceptance criteria yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/no acceptance criteria on this ticket yet/i)).toBeInTheDocument();
   });
 });
 

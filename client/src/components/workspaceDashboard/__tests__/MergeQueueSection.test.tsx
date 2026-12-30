@@ -52,12 +52,11 @@ beforeEach(() => {
 });
 
 describe("MergeQueueSection", () => {
-  it("says what would be here and how to get one when nothing is landing", async () => {
+  it("says so when nothing is landing", async () => {
     mockQueue.queue.mockResolvedValue({ workspace_slug: "loregarden", entries: [], head_id: null });
     render();
 
-    const empty = await screen.findByText(/Nothing is landing on main/);
-    expect(empty.textContent).toContain("loregarden_enqueue_merge");
+    expect(await screen.findByText("Nothing is landing on main")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -73,9 +72,9 @@ describe("MergeQueueSection", () => {
     render();
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Could not read the merge queue");
+    expect(alert.textContent).toContain("The merge queue didn’t load");
     expect(screen.queryByText(/Nothing is landing/)).toBeNull();
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("group", { name: /^Pull request #/ })).toBeTruthy();
   });
 
@@ -172,6 +171,11 @@ function failNextChecksRead() {
 }
 
 const CHECKS_REASON = "GitHub did not answer: gh timed out";
+
+async function expectReasonBehindSeeTheError() {
+  fireEvent.click(screen.getByRole("button", { name: /^See the error/ }));
+  expect(await screen.findByText(CHECKS_REASON)).toBeInTheDocument();
+}
 const CHECKS_LEAD = "These checks may be out of date — the last re-read failed.";
 
 /** The head row's own re-read, with no timer. `refetchInterval` fires exactly this. */
@@ -311,8 +315,8 @@ describe("a head-checks read that had nothing to lose", () => {
 
     await pollHeadChecks(client);
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not read its checks");
-    expect(screen.getByRole("alert")).toHaveTextContent(CHECKS_REASON);
+    expect(screen.getByRole("alert")).toHaveTextContent("Its checks didn’t load");
+    await expectReasonBehindSeeTheError();
     expect(screen.queryByText("Every required check passed; landing next cycle.")).toBeNull();
     expect(screen.queryByTestId("head-checks-refresh-failed")).toBeNull();
   });
@@ -325,8 +329,8 @@ describe("a head-checks read that had nothing to lose", () => {
     await pickHead();
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not read its checks");
-    expect(alert).toHaveTextContent(CHECKS_REASON);
+    expect(alert).toHaveTextContent("Its checks didn’t load");
+    await expectReasonBehindSeeTheError();
     expect(screen.queryByTestId("head-checks-refresh-failed")).toBeNull();
   });
 

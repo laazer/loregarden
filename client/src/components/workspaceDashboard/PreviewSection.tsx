@@ -111,9 +111,9 @@ export function PreviewSection({ workspaceSlug }: PreviewSectionProps) {
           refetch: query.refetch,
         },
       ]}
-      errorTitle="Could not read the preview status"
+      what="The preview status"
       empty={false}
-      emptyMessage={null}
+      emptyState={null}
       skeletonRows={1}
     >
       {nextFrame !== null ? (

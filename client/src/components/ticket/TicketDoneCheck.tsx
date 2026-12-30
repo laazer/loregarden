@@ -2,9 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import type { Delivery, TicketDetail } from "../../api/types";
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
 import { criteriaCounts, useTicketCriteria } from "./TicketCriteriaList";
+import { LoadFailed } from "../garden/GardenState";
 import "./TicketCriteria.css";
 
 function deliveryLine(delivery: Delivery | undefined): string {
@@ -32,12 +31,7 @@ export function TicketDoneCheck({ ticketId }: { ticketId: string }) {
   if (ticket.isPending) return <p className="ticket-criteria-note">Checking where this ticket stands…</p>;
   if (ticket.isError) {
     return (
-      <p className="ticket-criteria-warn" role="alert">
-        {describeError(ticket.error, "the ticket did not load")}{" "}
-        <Button variant="plain" className="ticket-criteria-link" onClick={() => void ticket.refetch()}>
-          Retry
-        </Button>
-      </p>
+      <LoadFailed line what="Where this ticket stands" error={ticket.error} onRetry={ticket.refetch} />
     );
   }
   return <DoneCheckBody ticket={ticket.data} criteria={criteria} />;

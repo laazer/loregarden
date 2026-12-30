@@ -5,11 +5,11 @@ import { versionApi } from "../../api/versionApi";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { clientStatus, pageCommit, serverStatus, type PartStatus } from "../../lib/runningVersion";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { IconCloseButton } from "../IconCloseButton";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
+import { LoadFailed } from "../garden/GardenState";
 import "./VersionsModal.css";
 
 /** While open, a reload in progress is worth watching; closed, nothing polls. */
@@ -43,6 +43,8 @@ export function VersionsModal({ onClose }: { onClose: () => void }) {
     queryKey: ["running-version", commit],
     queryFn: () => versionApi.running(commit),
     refetchInterval: REFRESH_MS,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const data = version.data;
   const failure = usePolledReadFailure(version, commit, data !== undefined);
@@ -61,12 +63,7 @@ export function VersionsModal({ onClose }: { onClose: () => void }) {
       </div>
       <div className="modal-body versions-modal-body" aria-busy={version.isFetching}>
         {failure.blocking ? (
-          <div className="versions-error" role="alert">
-            <span>{describeError(failure.blocking.error, "The versions did not load.")}</span>
-            <Button variant="secondary" compact onClick={() => void version.refetch()} disabled={version.isFetching}>
-              Try again
-            </Button>
-          </div>
+          <LoadFailed line what="The versions" error={failure.blocking.error} onRetry={version.refetch} />
         ) : null}
         {failure.stale ? (
           <StaleReadNotice

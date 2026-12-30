@@ -11,7 +11,7 @@ jest.mock("../../api/client");
 
 const mockApi = api as jest.Mocked<typeof api>;
 
-const INBOX_ZERO = "Inbox zero — nothing needs your attention";
+const INBOX_ZERO = "Nothing needs you";
 
 function approval(id: string, workspaceSlug: string): Approval {
   return {
@@ -40,7 +40,7 @@ function newClient(): QueryClient {
 }
 
 function errorLines(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll(".inbox-error-line")).map(
+  return Array.from(container.querySelectorAll("[role='alert'] .garden-state-title")).map(
     (n) => n.textContent ?? "",
   );
 }
@@ -49,7 +49,7 @@ function errorLines(container: HTMLElement): string[] {
  * AC-13. The drawer's `empty` short-circuit used to be `approvalCount === 0 &&
  * notificationCount === 0`, and `usePendingApprovalCount` answered `0` for a
  * cold fetch failure as readily as for an inbox with nothing in it. So a server
- * that was down produced "Inbox zero — nothing needs your attention": a
+ * that was down produced "Nothing needs you": a
  * confident false statement, on the one surface this ticket is named for, that
  * outlived the 9s toast and never mounted the list carrying AC-8's error line.
  *
@@ -80,12 +80,12 @@ describe("ApprovalInboxPanel cold approvals failure", () => {
 
     await waitFor(() => expect(client.getQueryState(["approvals"])?.status).toBe("error"));
     await waitFor(() =>
-      expect(screen.getByText("Could not load approvals")).toBeInTheDocument(),
+      expect(screen.getByText("Approvals didn’t load")).toBeInTheDocument(),
     );
 
     expect(screen.queryByText(INBOX_ZERO)).not.toBeInTheDocument();
     // The list is mounted, and the failure is reported where the cards would be.
-    expect(errorLines(container)).toEqual(["Could not load approvals"]);
+    expect(errorLines(container)).toEqual(["Approvals didn’t load"]);
     // Nothing is claimed to be waiting, either: the empty hint is not the
     // answer to a request that never arrived.
     expect(screen.queryByText("No pending approvals")).not.toBeInTheDocument();
@@ -102,7 +102,7 @@ describe("ApprovalInboxPanel cold approvals failure", () => {
     await waitFor(() => expect(screen.getByText(INBOX_ZERO)).toBeInTheDocument());
 
     expect(errorLines(container)).toEqual([]);
-    expect(screen.queryByText("Could not load approvals")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approvals didn’t load")).not.toBeInTheDocument();
     // The branch that renders the sections is the one that is not taken.
     expect(screen.queryByLabelText("Pending approvals")).not.toBeInTheDocument();
   });
@@ -131,7 +131,7 @@ describe("ApprovalInboxPanel cold approvals failure", () => {
     expect(screen.getByText("blob-perm")).toBeInTheDocument();
     expect(screen.getByText("lore-perm")).toBeInTheDocument();
     expect(errorLines(container)).toEqual([]);
-    expect(screen.queryByText("Could not load approvals")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approvals didn’t load")).not.toBeInTheDocument();
     // The Approvals section still counts what is on screen: header total,
     // approvals pill, then the two group pills.
     expect(
@@ -149,7 +149,7 @@ describe("ApprovalInboxPanel cold approvals failure", () => {
 
     await waitFor(() => expect(client.getQueryState(["approvals"])?.status).toBe("error"));
     await waitFor(() =>
-      expect(screen.getByText("Could not load approvals")).toBeInTheDocument(),
+      expect(screen.getByText("Approvals didn’t load")).toBeInTheDocument(),
     );
 
     expect(useNotificationStore.getState().notifications).toHaveLength(0);

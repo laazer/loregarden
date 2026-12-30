@@ -15,9 +15,8 @@
  */
 
 export const LOG_FEED_LOADING = "Loading log…";
-export const LOG_FEED_ERROR = "Could not load this run’s log.";
 export const LOG_FEED_RECONNECTING = "Reconnecting to the control plane…";
-export const LOG_FEED_EMPTY = "No log recorded for this run.";
+export const LOG_FEED_EMPTY = "No log recorded for this run";
 
 /**
  * Only ever called with a transport the run record actually names — never a

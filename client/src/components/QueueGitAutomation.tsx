@@ -18,6 +18,7 @@ import type { GitAutomationView } from "../api/types";
 import { describeError } from "../state/toastStore";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
 import "./QueueGitAutomation.css";
 
 interface ToggleDef {
@@ -89,9 +90,7 @@ export function QueueGitAutomationList({
     return (
       <div className="queue-git-automation">
         <div className="queue-rail-heading">On run completion</div>
-        <p className="queue-rail-empty">
-          No workspaces yet. Add one, and its commit, push and merge settings appear here.
-        </p>
+        <NothingYet line title="No workspaces yet" action={null} />
       </div>
     );
   }
@@ -140,6 +139,8 @@ export function QueueGitAutomation({
     queryKey: ["git-automation", workspaceSlug],
     queryFn: () => api.gitAutomation(workspaceSlug),
     enabled: Boolean(workspaceSlug),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
   const save = useMutation({
@@ -211,7 +212,7 @@ function GitAutomationBody({
   save,
   workspaceSlug,
 }: {
-  config: { isLoading: boolean; isError: boolean };
+  config: { isLoading: boolean; isError: boolean; error: unknown; refetch: () => Promise<unknown> };
   current: GitAutomationView | undefined;
   save: {
     isPending: boolean;
@@ -226,7 +227,7 @@ function GitAutomationBody({
   }
 
   if (config.isError || !current) {
-    return <p className="queue-rail-empty">Could not load automation settings.</p>;
+    return <LoadFailed line what="These settings" error={config.error} onRetry={config.refetch} />;
   }
 
   const setFlag = (key: keyof GitAutomationView, value: boolean) => {

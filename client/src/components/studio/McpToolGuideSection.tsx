@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 
 import type { StudioMcpToolGuide } from "../../api/client";
 import { Input } from "../ui/Input";
+import { NoMatches } from "../garden/GardenState";
 
 export function McpToolGuideSection({
   guides,
@@ -210,7 +211,7 @@ function StudioMcpTools({
             </>
           ) : null}
           {needle && !stageGuides.some(matches) && !orchestratorGuides.some(matches) ? (
-            <p className="studio-record-muted">No tool matches “{filter}”.</p>
+            <NoMatches line title={`No tool matches “${filter}”`} clearLabel="Clear the filter" onClear={() => setFilter("")} />
           ) : null}
         </details>
       ) : null}

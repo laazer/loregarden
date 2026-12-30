@@ -7,6 +7,7 @@ import { IconCloseButton } from "../IconCloseButton";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { ModalShell } from "../ui/ModalShell";
+import { NothingYet } from "../garden/GardenState";
 
 interface DiskFoldersModalProps {
   open: boolean;
@@ -59,10 +60,7 @@ export function DiskFoldersModal({
         <section aria-labelledby="disk-added-heading">
           <h3 id="disk-added-heading">Added folders</h3>
           {added.length === 0 ? (
-            <p className="disk-folders-empty">
-              None yet. Add a cache folder or another project to see it in the
-              map.
-            </p>
+            <NothingYet line title="No folders added yet" action={null} />
           ) : (
             <ul className="disk-folders-list">
               {added.map((folder) => (

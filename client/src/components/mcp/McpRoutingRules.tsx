@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 
 import { studioAgentPath } from "../../lib/appNavigation";
 import { STANDARD_SET, type RoutingRule } from "./mcpRouting";
+import { NothingYet } from "../garden/GardenState";
 
 /**
  * Who may call what, and whether it stops for a human.
@@ -21,7 +22,7 @@ import { STANDARD_SET, type RoutingRule } from "./mcpRouting";
  */
 export function McpRoutingRules({ rules, standard }: { rules: RoutingRule[]; standard: string[] | null }) {
   if (rules.length === 0) {
-    return <div className="mcp-empty">No agents defined, so nothing routes yet.</div>;
+    return <NothingYet line title="No agents defined yet" action={null} />;
   }
 
   // Exactly the standard set; a row with changes to it does not share it.

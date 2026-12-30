@@ -218,9 +218,7 @@ describe("DiskUsageView", () => {
     );
     renderView();
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /could not be read/,
-    );
+    expect((await screen.findByRole("alert")).textContent).toMatch("Disk usage didn’t load");
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 

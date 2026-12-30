@@ -5,13 +5,13 @@ import type { TicketVisuals } from "../../api/reviewApi";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { ticketPath } from "../../lib/appNavigation";
 import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { ChatArtifactsList } from "./ChatArtifactsList";
 import { isVisualItem, type ChatArtifactItem } from "./chatVisuals";
 import { ReviewShotsPrimitive } from "./primitives/ReviewShotsPrimitive";
 import type { ThreadPrimitiveSubmit } from "./primitives/types";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 type Filter = "all" | "visuals";
 
@@ -22,7 +22,7 @@ export interface TicketVisualsRead {
   isError: boolean;
   isFetching: boolean;
   error: unknown;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 const FALLBACK = "Could not load the screenshots this ticket's stages attached.";
@@ -85,8 +85,8 @@ export function ChatArtifactsPanel({
           items={shown}
           emptyText={
             filter === "visuals"
-              ? "No pictures in this chat yet. Screenshots Baxter shows and images you attach collect here."
-              : "Nothing made yet. Tickets, plans, questions, diffs and screenshots Baxter creates in this chat, and images you attach, collect here, newest first."
+              ? "No pictures in this chat yet"
+              : "Nothing made in this chat yet"
           }
           onShowInChat={onShowInChat}
           onSubmit={onSubmit}
@@ -109,12 +109,7 @@ function TicketEvidence({ ticketId, visuals }: { ticketId: string; visuals: Tick
   const failure = usePolledReadFailure(visuals, ticketId, (data?.items.length ?? 0) > 0);
   if (failure.blocking) {
     return (
-      <div className="chat-artifacts-note" role="alert">
-        <p>{describeError(failure.blocking.error, FALLBACK)}</p>
-        <Button variant="plain" className="chat-artifact-show" disabled={visuals.isFetching} onClick={() => void visuals.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed line what="Screenshots" error={failure.blocking.error} onRetry={visuals.refetch} />
     );
   }
   if (visuals.isPending || !data) {
@@ -142,10 +137,7 @@ function TicketEvidence({ ticketId, visuals }: { ticketId: string; visuals: Tick
         </p>
       ) : null}
       {data.items.length === 0 ? (
-        <p className="chat-artifacts-empty">
-          No stage has attached screenshots to this ticket yet. Visual review and real-surface checks put theirs
-          here.
-        </p>
+        <NothingYet line title="No screenshots on this ticket yet" action={null} />
       ) : (
         <ol className="chat-artifacts" aria-label={`${data.items.length} screenshot sets from this ticket's stages`}>
           {data.items.map((item) => (

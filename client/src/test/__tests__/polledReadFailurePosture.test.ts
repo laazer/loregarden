@@ -209,8 +209,6 @@ export const KNOWN_DIVERGENT_POSTURES: Record<string, string> = {
     "pre-existing: a failed lookup hides the PR panel; the panel and its link return on the next poll. lg-milestone-that-2248.",
   "components/dashboard/TicketTimeline.tsx":
     "pre-existing: a failed poll blanks the timeline and its feed; the next successful poll redraws the whole history. lg-milestone-that-2248.",
-  "components/memory/ReferenceLibraryTab.tsx":
-    "pre-existing: a failed 60s poll empties the reference library pane and toasts on every tick; the next poll restores the sources. Also filed as lg-milestone-that-2247.",
 };
 
 /** The four this ticket fixes. They must be gone from the report, not from the baseline. */
