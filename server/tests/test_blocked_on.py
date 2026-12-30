@@ -9,6 +9,7 @@ never marked as held at all.
 from __future__ import annotations
 
 import json
+from itertools import product
 
 import pytest
 from fastapi.testclient import TestClient
@@ -305,6 +306,43 @@ def test_the_filter_agrees_with_the_derivation(session, board, wanted):
     derived = blocked_on_map(session, list(board.values()))
     assert matched == {tid for tid, answer in derived.items() if answer is wanted}
     assert matched  # every answer has a ticket on this board
+
+
+@pytest.fixture(name="every_block")
+def every_block_fixture(session, workspace) -> list[Ticket]:
+    """A blocked ticket per kind (and none), held or not, with its re-run left or spent."""
+    open_prereq = _ticket(session, workspace, "open-prereq", state=TicketState.IN_PROGRESS)
+    blocks: list[Ticket] = []
+    for kind, held, spent in product((None, *BlockKind), (False, True), (False, True)):
+        code = f"{kind or 'unclassified'}{'-held' * held}{'-spent' * spent}"
+        ticket = _ticket(session, workspace, code, state=TicketState.BLOCKED, kind=kind)
+        _at_blocked_stage(session, ticket, repaired=spent)
+        if held:
+            _depends(session, ticket, open_prereq)
+        blocks.append(ticket)
+    return blocks
+
+
+@pytest.mark.parametrize("wanted", list(BlockedOn))
+def test_the_filter_agrees_with_the_derivation_for_every_block_kind(session, every_block, wanted):
+    """`conflict` fell to a person in Python and matched no answer in SQL, so the
+    filter dropped two live tickets. Enumerated, so a new kind is covered on arrival."""
+    matched = session.exec(
+        select(Ticket.external_id).where(blocked_on_clause([wanted], spent_agent_blocks(session)))
+    ).all()
+    derived = blocked_on_map(session, every_block)
+    assert sorted(matched) == sorted(t.external_id for t in every_block if derived[t.id] is wanted)
+
+
+def test_a_conflict_block_is_listed_as_a_persons(client: TestClient, db_session: Session):
+    """Both callers of the filter, the list and the tree, return the row that says so."""
+    ws = db_session.exec(select(Workspace)).first()
+    assert ws is not None
+    _ticket(db_session, ws, "api-c", state=TicketState.BLOCKED, kind=BlockKind.CONFLICT)
+
+    for path in ("/api/tickets", "/api/tickets/tree"):
+        rows = client.get(f"{path}?workspace={ws.slug}&state=blocked&blocked_on=person").json()
+        assert {r["external_id"]: r["blocked_on"] for r in rows}.get("api-c") == "person", path
 
 
 def test_no_filter_value_matches_nothing(session, board):
