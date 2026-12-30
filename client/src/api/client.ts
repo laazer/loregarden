@@ -92,6 +92,9 @@ import type {
   StudioDefaults,
   AgentRunRecord,
   AgentRunStats,
+  AgentRuleBreakIndex,
+  AgentRuleBreaksPayload,
+  AgentRulesPayload,
   WorkflowUsageStats,
   StudioGeneratedAgent,
   StudioGeneratedWorkflow,
@@ -832,6 +835,13 @@ export const api = {
     }),
   studioAgents: () => request<StudioAgent[]>("/api/studio/agents"),
   studioAgentRunStats: () => request<AgentRunStats[]>("/api/studio/agent-run-stats"),
+  studioAgentRuleBreakIndex: () => request<AgentRuleBreakIndex>("/api/studio/agent-rule-breaks"),
+  studioAgentRules: (slug: string) =>
+    request<AgentRulesPayload>(`/api/studio/agents/${encodeURIComponent(slug)}/rules`),
+  studioAgentRuleBreaks: (slug: string, ruleId: string) =>
+    request<AgentRuleBreaksPayload>(
+      `/api/studio/agents/${encodeURIComponent(slug)}/rules/${encodeURIComponent(ruleId)}/breaks`,
+    ),
   studioAgentRunRecord: (agentId: string) =>
     request<AgentRunRecord>(`/api/studio/agent-runs/${encodeURIComponent(agentId)}`),
   studioWorkflowUsage: () => request<WorkflowUsageStats[]>("/api/studio/workflow-usage"),

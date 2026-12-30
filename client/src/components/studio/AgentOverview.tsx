@@ -19,7 +19,7 @@ import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { AgentVersionHistory } from "./AgentVersionHistory";
 import "./AgentOverview.css";
 
-export type AgentTab = "overview" | "instructions" | "runtime" | "prompt";
+export type AgentTab = "overview" | "rules" | "instructions" | "runtime" | "prompt";
 
 interface Props {
   agent: StudioAgent;
@@ -138,10 +138,6 @@ function Configuration({ agent, onEdit }: { agent: StudioAgent; onEdit: Props["o
         <dd>{agent.timeout.toLocaleString()} s</dd>
         <dt>MCP tools</dt>
         <dd>{agent.mcp_enabled ? `${agent.mcp_tools.length} on` : "off"}</dd>
-        <dt>Checks</dt>
-        <dd>
-          {agent.gate_checks.length} gate · {agent.handoff_checks.length} hand-off
-        </dd>
         {agent.role_file ? (
           <>
             <dt>Role file</dt>

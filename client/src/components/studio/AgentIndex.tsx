@@ -52,7 +52,7 @@ import "./AgentIndex.css";
 const COLUMNS: IndexColumn<AgentSortKey>[] = [
   { key: "name", label: "Agent", numeric: false, first: "ascending" },
   { key: "runs", label: "Runs", numeric: true, first: "descending" },
-  { key: "notClean", label: "Not clean", numeric: true, first: "descending" },
+  { key: "ruleBreaks", label: "Rule breaks", numeric: true, first: "descending" },
   { key: "rate", label: "Not-clean rate", numeric: true, first: "descending" },
   { key: "dominantRung", label: "Mostly", numeric: false, sortable: false },
   { key: "worst", label: "Fails most at", numeric: false, first: "descending" },
@@ -62,6 +62,7 @@ const COLUMNS: IndexColumn<AgentSortKey>[] = [
 interface Props {
   agents: IndexQuery<StudioAgent[]>;
   stats: IndexQuery<AgentRunStats[]>;
+  ruleBreaks: IndexQuery<Record<string, number>>;
   onNewAgent: () => void;
   newAgentOpen: boolean;
 }
@@ -93,7 +94,7 @@ function RateCell({ row }: { row: AgentIndexRow }) {
   );
 }
 
-export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
+export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen }: Props) {
   const [query, setQuery] = useState("");
   const { sort, onSort } = useIndexSort<AgentSortKey>({ key: "rate", dir: "descending" });
 
@@ -101,7 +102,8 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
   if (agents.isError || !agents.data) return <IndexLoadError what="agents" query={agents} />;
 
   const statsReady = Boolean(stats.data);
-  const allRows = agentIndexRows(agents.data, stats.data ?? []);
+  const breaksReady = Boolean(ruleBreaks.data) && !ruleBreaks.isError;
+  const allRows = agentIndexRows(agents.data, stats.data ?? [], ruleBreaks.data ?? {});
   const rows = sortAgentRows(
     allRows.filter((row) => matchesAgentFilter(row, query)),
     sort.key,
@@ -130,6 +132,7 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
       <IndexStatsWarning query={stats}>
         Run outcomes did not load, so the table cannot rank agents yet
       </IndexStatsWarning>
+      <IndexStatsWarning query={ruleBreaks}>Rule-break counts did not load</IndexStatsWarning>
 
       {allRows.length === 0 ? (
         <p className="studio-index-empty">
@@ -168,8 +171,14 @@ export function AgentIndex({ agents, stats, onNewAgent, newAgentOpen }: Props) {
                     "—"
                   )}
                 </td>
-                <td className="num" data-label="Not clean">
-                  {statsReady ? row.notClean.toLocaleString() : "—"}
+                <td className="num" data-label="Rule breaks">
+                  {breaksReady ? (
+                    <Link className="studio-index-name" to={studioAgentPath(row.agent.slug, "rules")}>
+                      {row.ruleBreaks.toLocaleString()}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="num" data-label="Not-clean rate">
                   {statsReady ? <RateCell row={row} /> : "—"}

@@ -381,3 +381,39 @@ export interface StudioUngatedEdge {
   /** `new_edge`: never asked about; `last_unmodeled`: rejected last time it ran. */
   reason: "new_edge" | "last_unmodeled";
 }
+
+/** One stored rule as the Rules tab prints it. Break counts are computed on read. */
+export interface AgentRuleRow {
+  id: string;
+  text: string;
+  stopped_by: string;
+  broken_label: string;
+  broken_count?: number;
+  measured_count?: number;
+  source_kind?: string;
+  guard_key?: string;
+  reviewer_only?: boolean;
+  fallback_gaps?: { adapter: string; reason: string }[];
+}
+
+export interface AgentRulesPayload {
+  own_rules: AgentRuleRow[];
+  every_agent_rules: AgentRuleRow[];
+}
+
+/** One ended run the matcher marked as a break of a rule. */
+export interface AgentRuleBreakRun {
+  run_id: string;
+  run_code: string;
+  finished_at: string;
+  did: string;
+  href: string | null;
+  link_label: string | null;
+}
+
+export interface AgentRuleBreaksPayload {
+  runs: AgentRuleBreakRun[];
+}
+
+/** Unstopped-break counts keyed by agent slug, for the agents index. */
+export type AgentRuleBreakIndex = Record<string, number>;

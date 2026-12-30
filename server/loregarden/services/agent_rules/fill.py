@@ -1,0 +1,356 @@
+"""First fill of stored rules from live sources. Later prompt saves do not rewrite."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from loregarden.agents.chat_role_prompt import (
+    chat_posture_blocks,
+    chat_ui_primitives_blocks,
+)
+from loregarden.agents.guard_coverage import RuntimeGuard
+from loregarden.agents.mcp_context import (
+    load_loregarden_mcp_doc,
+    load_memory_protocol_doc,
+    load_stage_report_contract_doc,
+    load_ui_primitives_doc,
+)
+from loregarden.config import settings
+from loregarden.models.domain import (
+    AgentRule,
+    CliAdapter,
+    ContractAudience,
+    ControlPlaneTransport,
+    StudioAgent,
+    Workspace,
+    utcnow,
+)
+from loregarden.models.domain.agent_rules_tables import AgentRuleSourceKind
+from loregarden.models.domain.chat_rail_enums import ChatSurface
+from loregarden.services.agent_rules.extract import extract_obligation_lines, is_reviewer_only
+from loregarden.services.agent_scope import AGENT_PATH_SCOPES
+from loregarden.services.instruction_chain.reach import HARNESS_REACH
+from loregarden.services.provider_fallback import parse_chain
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from sqlmodel import Session, col, select
+
+logger = logging.getLogger(__name__)
+
+STOPPED_BY_GUARD = {
+    RuntimeGuard.SHARED_STASH: "Shared-stash hook",
+    RuntimeGuard.UNLEASED_SUITE: "Unleased-suite hook",
+    RuntimeGuard.HOOK_BYPASS: "Hook-bypass hook",
+    RuntimeGuard.BROAD_KILL: "Broad-kill hook",
+    RuntimeGuard.CONTROL_PLANE_HTTP: "Control-plane HTTP hook",
+    RuntimeGuard.BACKGROUND_WORK: "Background-work hook",
+    RuntimeGuard.STAGE_REPORT: "Stage-report hook",
+}
+
+_INSTRUCTION_PATTERNS = frozenset(
+    {
+        "CLAUDE.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        ".claude/CLAUDE.md",
+        ".claude/rules/**/*.md",
+        ".cursor/rules/*.mdc",
+    }
+)
+_CHECKOUT_SCOPES = frozenset({"checkout_chain", "every_ancestor", "git_root_to_cwd"})
+_CHAT_SLUGS = frozenset({"triage"})
+_JSON_LIST = TypeAdapter(list[object])
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _workspace(session: Session) -> Workspace | None:
+    named = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
+    return named or session.exec(select(Workspace)).first()
+
+
+def _adapters(workspace: Workspace | None) -> set[str]:
+    if workspace is None:
+        return set()
+    names = {workspace.cli_adapter} if workspace.cli_adapter else set()
+    names.update(entry.adapter.value for entry in parse_chain(workspace))
+    return {name for name in names if name}
+
+
+def _prompt_stopped(text: str) -> tuple[str, bool]:
+    reviewer = is_reviewer_only(text)
+    return ("Needs a reviewer" if reviewer else "Nothing", reviewer)
+
+
+def _add_rule(
+    session: Session,
+    *,
+    every_agent: bool,
+    agent_slug: str,
+    source_kind: AgentRuleSourceKind,
+    text: str,
+    stopped_by: str,
+    matcher_json: str | None = None,
+    reviewer_only: bool = False,
+    guard_key: str = "",
+    seen: set[tuple[bool, str, str, str]],
+) -> None:
+    key = (every_agent, agent_slug, source_kind.value, _norm(text))
+    if key in seen or not _norm(text):
+        return
+    seen.add(key)
+    session.add(
+        AgentRule(
+            every_agent=every_agent,
+            agent_slug=agent_slug,
+            source_kind=source_kind,
+            text=_norm(text),
+            stopped_by=stopped_by,
+            matcher_json=matcher_json,
+            reviewer_only=reviewer_only,
+            guard_key=guard_key,
+            created_at=utcnow(),
+        )
+    )
+
+
+def _existing_keys(session: Session) -> set[tuple[bool, str, str, str]]:
+    keys: set[tuple[bool, str, str, str]] = set()
+    for row in session.exec(select(AgentRule)).all():
+        keys.add((row.every_agent, row.agent_slug, str(row.source_kind), _norm(row.text)))
+    return keys
+
+
+def _has_own_rows(session: Session, slug: str) -> bool:
+    return (
+        session.exec(
+            select(AgentRule.id)
+            .where(AgentRule.every_agent == False)  # noqa: E712
+            .where(AgentRule.agent_slug == slug)
+        ).first()
+        is not None
+    )
+
+
+def _stage_embed_text() -> str:
+    parts = [
+        load_loregarden_mcp_doc(transport=ControlPlaneTransport.MCP),
+        load_memory_protocol_doc(),
+        load_ui_primitives_doc(settings.agent_context_dir),
+        load_stage_report_contract_doc(settings.agent_context_dir, audience=ContractAudience.OTHER),
+    ]
+    return "\n".join(part for part in parts if part)
+
+
+def _chat_embed_text() -> str:
+    blocks = [
+        *chat_posture_blocks(surface=ChatSurface.HOME, interactive=True),
+        *chat_ui_primitives_blocks(),
+    ]
+    return "\n".join(blocks)
+
+
+def _checkout_files(root: Path, adapters: set[str]) -> list[Path]:
+    files: list[Path] = []
+    seen: set[Path] = set()
+    for row in HARNESS_REACH:
+        if row.local or row.scope not in _CHECKOUT_SCOPES:
+            continue
+        if row.harness not in adapters or row.pattern not in _INSTRUCTION_PATTERNS:
+            continue
+        matches = (
+            sorted(root.glob(row.pattern))
+            if any(ch in row.pattern for ch in "*?[")
+            else [root / row.pattern]
+        )
+        for path in matches:
+            if path.is_file() and path not in seen:
+                seen.add(path)
+                files.append(path)
+    return files
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("could not read instruction file %s", path, exc_info=True)
+        return ""
+
+
+def _check_rows(raw: str, *, gate: bool) -> list[str]:
+    try:
+        entries = _JSON_LIST.validate_python(json.loads(raw or "[]"))
+    except (json.JSONDecodeError, ValidationError):
+        logger.warning("unreadable stored checks: %r", raw, exc_info=True)
+        return []
+    texts: list[str] = []
+    for entry in entries:
+        if gate:
+            try:
+                item = _Gate.model_validate(entry)
+            except ValidationError:
+                logger.warning("skipping unreadable gate check: %r", entry)
+                continue
+            texts.append(f"[{item.kind}] {item.title}: {item.impact}")
+        else:
+            try:
+                item = _Handoff.model_validate(entry)
+            except ValidationError:
+                logger.warning("skipping unreadable handoff check: %r", entry)
+                continue
+            texts.append(f"[{item.kind}] {item.prompt}")
+    return texts
+
+
+class _Gate(BaseModel):
+    kind: str = ""
+    title: str = ""
+    impact: str = ""
+
+
+class _Handoff(BaseModel):
+    kind: str = ""
+    prompt: str = ""
+
+
+def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -> None:
+    if session.exec(select(AgentRule.id).where(AgentRule.every_agent == True)).first():  # noqa: E712
+        return
+    agents = list(session.exec(select(StudioAgent)).all())
+    stage_any = True
+    chat_any = any(agent.slug in _CHAT_SLUGS for agent in agents)
+    blobs: list[str] = []
+    if stage_any:
+        blobs.append(_stage_embed_text())
+    if chat_any:
+        blobs.append(_chat_embed_text())
+    for blob in blobs:
+        for line in extract_obligation_lines(blob):
+            stopped, reviewer = _prompt_stopped(line)
+            _add_rule(
+                session,
+                every_agent=True,
+                agent_slug="",
+                source_kind=AgentRuleSourceKind.EVERY_AGENT_EMBED,
+                text=line,
+                stopped_by=stopped,
+                reviewer_only=reviewer,
+                seen=seen,
+            )
+    workspace = _workspace(session)
+    adapters = _adapters(workspace)
+    root = Path(workspace.repo_path) if workspace and workspace.repo_path else None
+    if root is not None and root.is_dir():
+        for path in _checkout_files(root, adapters or {adapter.value for adapter in CliAdapter}):
+            for line in extract_obligation_lines(_read_text(path)):
+                stopped, reviewer = _prompt_stopped(line)
+                _add_rule(
+                    session,
+                    every_agent=True,
+                    agent_slug="",
+                    source_kind=AgentRuleSourceKind.CHECKOUT_FILE,
+                    text=line,
+                    stopped_by=stopped,
+                    reviewer_only=reviewer,
+                    seen=seen,
+                )
+    for guard in RuntimeGuard:
+        _add_rule(
+            session,
+            every_agent=True,
+            agent_slug="",
+            source_kind=AgentRuleSourceKind.GUARD,
+            text=guard.value.replace("_", " "),
+            stopped_by=STOPPED_BY_GUARD[guard],
+            matcher_json=json.dumps({"kind": "commands", "guard": guard.value}),
+            guard_key=guard.value,
+            seen=seen,
+        )
+
+
+def refresh_gate_handoff(session: Session, agent: StudioAgent) -> None:
+    """Replace this agent's stored gate and handoff rows from its current JSON."""
+    for row in session.exec(
+        select(AgentRule)
+        .where(AgentRule.every_agent == False)  # noqa: E712
+        .where(AgentRule.agent_slug == agent.slug)
+        .where(
+            col(AgentRule.source_kind).in_(
+                (AgentRuleSourceKind.GATE_CHECK, AgentRuleSourceKind.HANDOFF_CHECK)
+            )
+        )
+    ).all():
+        session.delete(row)
+    session.flush()
+    seen = _existing_keys(session)
+    for text in _check_rows(agent.gate_checks_json, gate=True):
+        _add_rule(
+            session,
+            every_agent=False,
+            agent_slug=agent.slug,
+            source_kind=AgentRuleSourceKind.GATE_CHECK,
+            text=text,
+            stopped_by="Nothing",
+            seen=seen,
+        )
+    for text in _check_rows(agent.handoff_checks_json, gate=False):
+        _add_rule(
+            session,
+            every_agent=False,
+            agent_slug=agent.slug,
+            source_kind=AgentRuleSourceKind.HANDOFF_CHECK,
+            text=text,
+            stopped_by="Nothing",
+            seen=seen,
+        )
+
+
+def _fill_own(session: Session, agent: StudioAgent, seen: set[tuple[bool, str, str, str]]) -> None:
+    if _has_own_rows(session, agent.slug):
+        return
+    for line in extract_obligation_lines(agent.role_body or ""):
+        stopped, reviewer = _prompt_stopped(line)
+        _add_rule(
+            session,
+            every_agent=False,
+            agent_slug=agent.slug,
+            source_kind=AgentRuleSourceKind.ROLE_BODY,
+            text=line,
+            stopped_by=stopped,
+            reviewer_only=reviewer,
+            seen=seen,
+        )
+    for prefix in AGENT_PATH_SCOPES.get(agent.slug, ()):
+        _add_rule(
+            session,
+            every_agent=False,
+            agent_slug=agent.slug,
+            source_kind=AgentRuleSourceKind.FOLDER_LIMIT,
+            text=f"Write only under {prefix}/",
+            stopped_by="Path-scope settlement",
+            matcher_json=json.dumps({"kind": "files"}),
+            seen=seen,
+        )
+    refresh_gate_handoff(session, agent)
+
+
+def fill_missing(session: Session) -> None:
+    """Write every-agent rows once, and own rows for each agent that has none."""
+    seen = _existing_keys(session)
+    _fill_every_agent(session, seen)
+    for agent in session.exec(select(StudioAgent)).all():
+        _fill_own(session, agent, seen)
+    session.commit()
+
+
+def drop_own_rows(session: Session, slug: str) -> None:
+    for row in session.exec(
+        select(AgentRule)
+        .where(AgentRule.every_agent == False)  # noqa: E712
+        .where(AgentRule.agent_slug == slug)
+    ).all():
+        session.delete(row)

@@ -268,6 +268,11 @@ class OperationId(StrEnum):
     #: (`document_reanchor_operations.py`), run by the MCP tool and the
     #: artifact's REST route alike.
     DOCUMENT_REANCHOR = "document_reanchor"
+    #: Agent Studio Rules tab, one rule's broken runs, and index Rule-break counts
+    #: (`agent_rules_operations.py`). Fill writes on first read.
+    AGENT_RULES_VIEW = "agent_rules_view"
+    AGENT_RULE_BREAKS = "agent_rule_breaks"
+    AGENT_RULE_BREAK_INDEX = "agent_rule_break_index"
 
 
 @dataclass(frozen=True)

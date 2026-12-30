@@ -17,12 +17,15 @@ export function WhyDialog({
   label,
   title,
   subtitle,
+  trigger = "Why",
   children,
 }: {
-  /** The button's accessible name; it only shows "Why". Name the thing it is about. */
+  /** The button's accessible name. Name the thing it is about. */
   label: string;
   title: string;
   subtitle?: string;
+  /** Visible button text. Defaults to "Why"; a fallback-gap names the adapter. */
+  trigger?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -38,7 +41,7 @@ export function WhyDialog({
         aria-label={label}
         onClick={() => setOpen(true)}
       >
-        Why
+        {trigger}
       </Button>
       <ModalShell open={open} onDismiss={close} labelledBy={titleId} panelClassName="modal-panel-wide">
         <div className="modal-header">

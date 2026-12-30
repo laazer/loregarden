@@ -92,7 +92,9 @@ describe("Rules tab layout (R4, D2, D3, D4)", () => {
     expect(screen.getByRole("heading", { name: "This agent's rules" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Rules every agent has" })).toBeInTheDocument();
     for (const table of tables) {
-      const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent);
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((h) => (h.textContent ?? "").replace(/[↑↓]/g, "").trim());
       expect(headers).toEqual(expect.arrayContaining(["Rule", "Stopped by", "Broken"]));
     }
   });

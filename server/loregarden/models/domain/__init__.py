@@ -5,6 +5,7 @@ Everything is re-exported here so ``from loregarden.models.domain import X``
 continues to work unchanged.
 """
 
+from loregarden.models.domain.agent_rules_tables import *  # noqa: F401,F403
 from loregarden.models.domain.appetite_enums import *  # noqa: F401,F403
 from loregarden.models.domain.asserted_not_proven_enums import *  # noqa: F401,F403
 from loregarden.models.domain.autopilot_timing import *  # noqa: F401,F403

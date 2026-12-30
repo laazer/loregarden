@@ -6,7 +6,7 @@ import json
 
 import pytest
 from loregarden.agents.guard_coverage import RuntimeGuard
-from loregarden.models.domain import StudioAgent, StudioAgentUpdate, Workspace
+from loregarden.models.domain import AgentRule, StudioAgent, StudioAgentUpdate, Workspace
 from loregarden.services.seed import seed_database
 from loregarden.services.studio_service import StudioService
 from sqlmodel import Session, select
@@ -57,6 +57,11 @@ def session_fixture(isolated_db, tmp_path):
                 [{"kind": "mcp_complete", "prompt": "Call loregarden_complete_stage."}]
             ),
         )
+        # seed fills from repo_path "."; drop those rows so fill_missing reads
+        # this fixture's checkout and any role_body the tests mutate.
+        for row in session.exec(select(AgentRule)).all():
+            session.delete(row)
+        session.commit()
         yield session
 
 

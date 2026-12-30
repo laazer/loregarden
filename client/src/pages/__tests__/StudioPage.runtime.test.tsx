@@ -29,6 +29,8 @@ jest.mock("../../api/client", () => {
       studioDefaults: jest.fn(),
       mcpServers: jest.fn(),
       studioAgents: jest.fn(),
+      studioAgentRules: jest.fn(),
+      studioAgentRuleBreaks: jest.fn(),
       studioAgentRunRecord: jest.fn(),
       studioWorkflows: jest.fn(),
       skills: jest.fn(),
@@ -87,6 +89,8 @@ function mockStudioApis() {
     },
   ] as unknown as StudioAgent[]);
   mockedApi.studioAgentRunRecord.mockResolvedValue({ agent_id: "reviewer", stages: [], recent: [] });
+  mockedApi.studioAgentRules.mockResolvedValue({ own_rules: [], every_agent_rules: [] });
+  mockedApi.studioAgentRuleBreaks.mockResolvedValue({ runs: [] });
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
   mockedApi.workspaces.mockResolvedValue([]);

@@ -15,6 +15,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.agent_rules.fill import fill_missing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_ids import assign_external_id
 from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
@@ -329,6 +330,8 @@ def seed_database(session: Session) -> None:
         ws.workflow_template_id = loregarden_tpl.id
         session.add(ws)
         session.commit()
+
+    fill_missing(session)
 
     existing = session.exec(select(Ticket).where(Ticket.workspace_id == ws.id)).first()
     if existing:

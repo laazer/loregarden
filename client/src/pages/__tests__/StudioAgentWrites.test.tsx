@@ -154,6 +154,9 @@ beforeEach(() => {
   });
   mockApi.studioAgentRunRecord.mockResolvedValue({ agent_id: AGENT.slug, stages: [], recent: [] });
   mockApi.studioAgentRunStats.mockResolvedValue([]);
+  mockApi.studioAgentRuleBreakIndex.mockResolvedValue({});
+  mockApi.studioAgentRules.mockResolvedValue({ own_rules: [], every_agent_rules: [] });
+  mockApi.studioAgentRuleBreaks.mockResolvedValue({ runs: [] });
   mockApi.studioWorkflowUsage.mockResolvedValue([]);
   mockApi.studioAgentVersions.mockResolvedValue([]);
   mockApi.updateStudioAgent.mockResolvedValue(AGENT);

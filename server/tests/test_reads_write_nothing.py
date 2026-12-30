@@ -40,6 +40,7 @@ from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.models.domain import (
+    AgentRule,
     AgentRun,
     AgentSlot,
     Artifact,
@@ -61,6 +62,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import ChatSurface, utcnow
 from loregarden.models.domain.friction_enums import FrictionExit, FrictionRole
+from loregarden.services.agent_rules.fill import fill_missing
 from loregarden.services.friction import record_friction
 from loregarden.services.friction.rollup import plan_graph_ticket_ids
 from loregarden.services.friction.schemas import FrictionRecord
@@ -357,6 +359,10 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
 
     loop_key = _a_filed_friction_loop(isolated_db, initiative_id, run_id=run.id)
     with Session(isolated_db) as writer:
+        fill_missing(writer)
+        rule_id = writer.exec(select(AgentRule.id).where(AgentRule.agent_slug == "planner")).first()
+    assert rule_id, "fill_missing wrote no planner rule the breaks route can read"
+    with Session(isolated_db) as writer:
         plan_id = propose_plan(
             writer,
             chat_session_id=api["chat"]["id"],
@@ -379,6 +385,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "entry_id": entry_id,
             "artifact_id": artifact_id,
             "agent_id": "planner",
+            "rule_id": rule_id,
             "version": "1",
             "view_id": api["view"]["id"],
             "node_id": api["graph"]["nodes"][0]["id"],

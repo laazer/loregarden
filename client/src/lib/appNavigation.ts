@@ -178,8 +178,9 @@ export function studioResourcePath(section: StudioSection, resourceId: string): 
   return `${studioPath(section)}/${encodeURIComponent(resourceId)}`;
 }
 
-export function studioAgentPath(slug: string): string {
-  return studioResourcePath("agents", slug);
+export function studioAgentPath(slug: string, tab?: string): string {
+  const path = studioResourcePath("agents", slug);
+  return tab ? `${path}?tab=${encodeURIComponent(tab)}` : path;
 }
 
 export function studioAgentNewPath(): string {

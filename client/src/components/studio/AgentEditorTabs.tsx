@@ -18,7 +18,6 @@ import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { Textarea } from "../ui/Textarea";
 import type { AgentDraft } from "./agentDraft";
-import { GateHandoffEditor } from "./GateHandoffEditor";
 import { McpToolGuideSection } from "./McpToolGuideSection";
 import {
   claudePinModelOptions,
@@ -217,6 +216,7 @@ export function AgentRuntimeTab({
           ) : (
             <p className="studio-record-muted">No MCP tools.</p>
           )}
+          <p className="studio-record-muted">Gate and hand-off checks are on the Rules tab</p>
         </section>
       ) : (
         <>
@@ -247,13 +247,7 @@ export function AgentRuntimeTab({
             servers={mcpServers.filter((s) => s.enabled).map((s) => s.name)}
             onChange={(tool_grants) => setDraft({ ...draft, tool_grants })}
           />
-          <div className="studio-card">
-            <GateHandoffEditor
-              gateChecks={draft.gate_checks}
-              handoffChecks={draft.handoff_checks}
-              onChange={(gate_checks, handoff_checks) => setDraft({ ...draft, gate_checks, handoff_checks })}
-            />
-          </div>
+          <p className="studio-record-muted">Gate and hand-off checks are on the Rules tab</p>
         </>
       )}
     </>

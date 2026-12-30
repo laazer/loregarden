@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from loregarden.models.domain import Ticket
+from loregarden.services.operations.agent_rules_operations import AGENT_RULES_OPERATIONS
 from loregarden.services.operations.archetype import ARCHETYPE_OPERATIONS
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.block_catalog_operations import (
@@ -155,6 +156,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CHAT_TICKET_OPERATIONS,
         *TICKET_PLAN_OPERATIONS,
         *DOCUMENT_REANCHOR_OPERATIONS,
+        *AGENT_RULES_OPERATIONS,
     )
 }
 

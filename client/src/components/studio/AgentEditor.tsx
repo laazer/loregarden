@@ -11,6 +11,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { api, type StudioAgent, type StudioWorkflow } from "../../api/client";
 import { useRuntimeOptionsQuery } from "../../hooks/useRuntimeOptionsQuery";
@@ -32,17 +33,26 @@ import { readAgentDeleteRefusal, resolveWorkflowDestination, type AgentDeleteRef
 import { agentUpdateBody, draftFromAgent, EMPTY_AGENT, type AgentDraft } from "./agentDraft";
 import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
+import { AgentRulesTab } from "./AgentRulesTab";
 import { AgentPreviewContent } from "./AgentPreviewContent";
 import { RecordTag, StudioEditorShell, type EditorTab } from "./StudioEditorShell";
 
 const EXISTING_TABS: EditorTab<AgentTab>[] = [
   { id: "overview", label: "Overview" },
+  { id: "rules", label: "Rules" },
   { id: "instructions", label: "Instructions" },
   { id: "runtime", label: "Runtime & tools" },
   { id: "prompt", label: "Prompt" },
 ];
-/** A duplicate not yet saved has no runs to show. */
-const NEW_TABS = EXISTING_TABS.filter((tab) => tab.id !== "overview");
+/** A duplicate not yet saved has no runs or stored rules to show. */
+const NEW_TABS = EXISTING_TABS.filter((tab) => tab.id !== "overview" && tab.id !== "rules");
+
+function tabFromSearch(slug: string | null, params: URLSearchParams): AgentTab {
+  if (!slug) return "instructions";
+  const requested = params.get("tab");
+  if (EXISTING_TABS.some((tab) => tab.id === requested)) return requested as AgentTab;
+  return "overview";
+}
 
 interface Props {
   /** The agent the route names, or null for an unsaved duplicate. */
@@ -58,8 +68,10 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
   // versioned); kept so a locked agent still renders as a read view.
   const readOnly = Boolean(agent?.read_only);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [draft, setDraft] = useState<AgentDraft>({ ...EMPTY_AGENT });
-  const [tab, setTab] = useState<AgentTab>(slug ? "overview" : "instructions");
+  const [tab, setTab] = useState<AgentTab>(() => tabFromSearch(slug, searchParams));
+  const [breaksRuleId, setBreaksRuleId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // Set the moment the operator confirms, not when the mutation reports itself
   // pending: react-query flips `isPending` a microtask later, and an Escape
@@ -80,6 +92,16 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     queryFn: () => api.studioAgentRunRecord(slug!),
     enabled: Boolean(slug),
   });
+  const rules = useQuery({
+    queryKey: ["studio-agent-rules", slug],
+    queryFn: () => api.studioAgentRules(slug!),
+    enabled: Boolean(slug) && tab === "rules",
+  });
+  const breaks = useQuery({
+    queryKey: ["studio-agent-rule-breaks", slug, breaksRuleId],
+    queryFn: () => api.studioAgentRuleBreaks(slug!, breaksRuleId!),
+    enabled: Boolean(slug && breaksRuleId),
+  });
 
   // Hydrate on a selection or a new saved version, not on every refetch of the
   // list (a new object each time), which would discard unsaved edits. An
@@ -91,12 +113,14 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     if (agentRef.current) setDraft(draftFromAgent(agentRef.current));
   }, [savedVersion]);
 
-  // A different agent opens on its Overview; a duplicate opens on what to change.
+  // A different agent opens on its Overview, or on the tab the URL names; a
+  // duplicate opens on what to change.
   useEffect(() => {
-    setTab(slug ? "overview" : "instructions");
+    setTab(tabFromSearch(slug, searchParams));
+    setBreaksRuleId(null);
     setDeleteRefusal(null);
     setConfirmDelete(false);
-  }, [slug]);
+  }, [slug, searchParams]);
 
   // The refusal stands until the operator acts: keyed on the draft's identity,
   // so a field added later cannot forget to clear it.
@@ -233,7 +257,14 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       }
       tabs={slug ? EXISTING_TABS : NEW_TABS}
       activeTab={tab}
-      onTab={setTab}
+      onTab={(next) => {
+        setTab(next);
+        if (!slug) return;
+        const params = new URLSearchParams(searchParams);
+        if (next === "overview") params.delete("tab");
+        else params.set("tab", next);
+        setSearchParams(params, { replace: true });
+      }}
     >
       <AgentDeleteRefusalNotice
         refusal={deleteRefusal}
@@ -242,7 +273,28 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
         resolveWorkflowSlug={(kind, id) => resolveWorkflowDestination(kind, id, workflows)}
       />
 
-      {tab === "overview" && agent ? <AgentOverview agent={agent} record={record} onEdit={setTab} /> : null}
+      {tab === "overview" && agent ? (
+        <AgentOverview
+          agent={agent}
+          record={record}
+          onEdit={(next) => {
+            setTab(next);
+            const params = new URLSearchParams(searchParams);
+            if (next === "overview") params.delete("tab");
+            else params.set("tab", next);
+            setSearchParams(params, { replace: true });
+          }}
+        />
+      ) : null}
+      {tab === "rules" && slug ? (
+        <AgentRulesTab
+          slug={slug}
+          rules={rules}
+          breaks={breaks}
+          onOpenBreaks={setBreaksRuleId}
+          onCloseBreaks={() => setBreaksRuleId(null)}
+        />
+      ) : null}
       {tab === "instructions" ? (
         <AgentInstructionsTab draft={draft} setDraft={setDraft} readOnly={readOnly} slugFixed={Boolean(agent)} />
       ) : null}

@@ -1,0 +1,80 @@
+/* Rules tab: two tables of rule / stopper / broken count, wrapping at 375px. */
+
+.agent-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.agent-rules-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-rules-table .agent-rules-text {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.agent-rules-stopped {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-rules-count {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--ac);
+}
+
+.agent-rules-error,
+.agent-rules-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-rule-breaks-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-rule-breaks-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.agent-rule-breaks-age {
+  color: var(--txm);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-rule-breaks-did {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.agent-rule-breaks-code {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+@media (max-width: 640px) {
+  .agent-rules-table .agent-rules-text {
+    overflow-wrap: anywhere;
+  }
+}

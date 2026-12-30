@@ -7,7 +7,7 @@ import json
 from fastapi.testclient import TestClient
 from loregarden.agents.cli_hook_settings import STASH_GUARD_UNSUPPORTED
 from loregarden.agents.guard_coverage import LaunchPath, RuntimeGuard, guard_gap
-from loregarden.models.domain import CliAdapter, StudioAgent, Workspace
+from loregarden.models.domain import CliAdapter, Workspace
 from loregarden.models.domain.run_enums import RunStatus
 from sqlmodel import Session, select
 from tests.agent_rules_support import (
@@ -305,14 +305,17 @@ def test_zero_prompt_agent_rules_read_still_returns_every_agent_guards(client: T
     assert {row.get("guard_key") for row in guards} == {guard.value for guard in RuntimeGuard}
 
 
-def test_gate_studio_edit_shows_on_the_next_rules_read(client: TestClient, db_session: Session):
+def test_gate_studio_edit_shows_on_the_next_rules_read(client: TestClient):
     client.get("/api/studio/agents")
-    agent = db_session.exec(select(StudioAgent).where(StudioAgent.slug == "planner")).one()
-    agent.gate_checks_json = json.dumps(
-        [{"kind": "workflow_gate", "title": "New gate title", "impact": "Blocks land"}]
+    patched = client.patch(
+        "/api/studio/agents/planner",
+        json={
+            "gate_checks": [
+                {"kind": "workflow_gate", "title": "New gate title", "impact": "Blocks land"}
+            ]
+        },
     )
-    db_session.add(agent)
-    db_session.commit()
+    assert patched.status_code == 200, patched.text
     body = _rules(client, "planner")
     texts = [row["text"] for row in body["own_rules"] if row.get("source_kind") == "gate_check"]
     assert any("New gate title" in text for text in texts)
