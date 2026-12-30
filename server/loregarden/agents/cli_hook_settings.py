@@ -82,6 +82,7 @@ _STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
 _SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
 _HOOK_BYPASS_GUARD = Path(__file__).with_name("hook_bypass_guard.py")
 _BROAD_KILL_GUARD = Path(__file__).with_name("broad_kill_guard.py")
+_RULE_COMMAND_GUARD = Path(__file__).with_name("rule_command_guard.py")
 _HTTP_GUARD = Path(__file__).with_name("control_plane_http_hook.py")
 
 
@@ -139,6 +140,8 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_SUITE_GUARD))}",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_HOOK_BYPASS_GUARD))}",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_BROAD_KILL_GUARD))}",
+        # Reads the operator's own checks from the run's environment; none, no answer.
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_RULE_COMMAND_GUARD))}",
     ]
     return [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}

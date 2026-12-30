@@ -68,7 +68,8 @@ class ReworkPausePayload(BaseModel):
     target_stage: str = ""
     unresolved_names: list[str] = Field(default_factory=list)
     #: Raised because a run changed files another implementer owns
-    #: (`run_scope_settlement`), so no charged round need stand behind it.
+    #: (`run_scope_settlement`) or broke a check that asks the operator
+    #: (`run_rule_check_settlement`), so no charged round need stand behind it.
     path_crossing: bool = False
 
 

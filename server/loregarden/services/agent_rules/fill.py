@@ -28,8 +28,9 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.models.domain.agent_rules_tables import AgentRuleSourceKind
+from loregarden.models.domain.agent_rules_tables import AgentRuleCheck, AgentRuleSourceKind
 from loregarden.models.domain.chat_rail_enums import ChatSurface
+from loregarden.services.agent_rules.checks import checked_rule_ids, release_rules
 from loregarden.services.agent_rules.extract import (
     extract_obligation_lines,
     is_reviewer_only,
@@ -375,15 +376,17 @@ def _source_rewrite_map(
 
 def _dedup_prompt_rows(session: Session) -> None:
     kept: dict[tuple[bool, str, str, str], AgentRule] = {}
+    checked = checked_rule_ids(session)
     for row in session.exec(select(AgentRule)).all():
         if row.source_kind not in _PROMPT_KINDS:
             continue
         key = (row.every_agent, row.agent_slug, str(row.source_kind), _norm(row.text))
         prior = kept.get(key)
-        if prior is None:
+        if prior is None or (row.id in checked and prior.id not in checked):
             kept[key] = row
-            continue
-        session.delete(row)
+            row = prior
+        if row is not None and row.id not in checked:
+            session.delete(row)
 
 
 def _repair_prompt_texts(session: Session) -> None:
@@ -454,7 +457,7 @@ def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -
                     reviewer_only=reviewer,
                     seen=seen,
                 )
-        for guard in RuntimeGuard:
+        for guard in GUARD_RULE_TEXT:
             _add_rule(
                 session,
                 every_agent=True,
@@ -475,7 +478,11 @@ def refresh_gate_handoff(
     agent: StudioAgent,
     seen: set[tuple[bool, str, str, str]] | None = None,
 ) -> None:
-    """Replace this agent's stored gate and handoff rows from its current JSON."""
+    """Replace this agent's stored gate and handoff rows from its current JSON.
+
+    A row somebody put a check on stays: the check would go with it.
+    """
+    checked = checked_rule_ids(session)
     for row in session.exec(
         select(AgentRule)
         .where(AgentRule.every_agent == False)  # noqa: E712
@@ -486,7 +493,8 @@ def refresh_gate_handoff(
             )
         )
     ).all():
-        session.delete(row)
+        if row.id not in checked:
+            session.delete(row)
     session.flush()
     if seen is None:
         seen = _existing_keys(session)
@@ -566,9 +574,15 @@ def fill_missing(session: Session) -> None:
 
 
 def drop_own_rows(session: Session, slug: str) -> None:
-    for row in session.exec(
+    """Delete an agent's own rules and checks, as the agent is deleted."""
+    own = session.exec(
         select(AgentRule)
         .where(AgentRule.every_agent == False)  # noqa: E712
         .where(AgentRule.agent_slug == slug)
-    ).all():
+    ).all()
+    for row in release_rules(session, list(own)):
         session.delete(row)
+    for check in session.exec(
+        select(AgentRuleCheck).where(AgentRuleCheck.agent_slug == slug)
+    ).all():
+        session.delete(check)

@@ -1,15 +1,20 @@
 """Agent Studio Rules reads: the tab, one rule's broken runs, and index counts.
 
-Seed, create, and agent update write the stored rows. These GET operations
-read them. They are the operator's Studio views; agents do not call them.
+Seed, create, and agent update write the stored rows. The GET operations read
+them; the two check operations are how an operator turns a rule into one the
+server holds. They are the operator's Studio views; agents do not call them, and
+an agent that could would turn off the check on itself.
 """
 
 from __future__ import annotations
 
+from loregarden.models.domain.agent_rules_tables import RuleBreakAction, RuleCheckKind
+from loregarden.services.agent_rules.checks import save_check, turn_off
 from loregarden.services.agent_rules.view import (
     agent_rule_break_index,
     agent_rule_breaks,
     agent_rules_view,
+    rule_for,
 )
 from loregarden.services.operations.spec import (
     Caller,
@@ -18,7 +23,7 @@ from loregarden.services.operations.spec import (
     OperationId,
     Transport,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
 _PERSON_ONLY = {
@@ -40,6 +45,24 @@ class IndexCountsArgs(BaseModel):
     pass
 
 
+class RuleCheckBody(BaseModel):
+    """A rule and the check on it, as the form sends them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    kind: RuleCheckKind
+    patterns: list[str]
+    exceptions: list[str] = Field(default_factory=list)
+    on_break: RuleBreakAction
+    every_agent: bool = False
+
+
+class SaveCheckArgs(RuleCheckBody):
+    slug: str
+    rule_id: str
+
+
 def _rules(session: Session, args: AgentSlug, _caller: Caller):
     return agent_rules_view(session, args.slug).model_dump()
 
@@ -52,7 +75,41 @@ def _index(session: Session, _args: IndexCountsArgs, _caller: Caller):
     return agent_rule_break_index(session)
 
 
+def _save_check(session: Session, args: SaveCheckArgs, _caller: Caller):
+    save_check(
+        session,
+        rule_for(session, args.slug, args.rule_id),
+        args.slug,
+        text=args.text,
+        every_agent=args.every_agent,
+        kind=args.kind,
+        patterns=args.patterns,
+        exceptions=args.exceptions,
+        on_break=args.on_break,
+    )
+    return agent_rules_view(session, args.slug).model_dump()
+
+
+def _turn_off(session: Session, args: RuleBreaksArgs, _caller: Caller):
+    turn_off(session, rule_for(session, args.slug, args.rule_id), args.slug)
+    return agent_rules_view(session, args.slug).model_dump()
+
+
 AGENT_RULES_OPERATIONS = (
+    Operation(
+        id=OperationId.AGENT_RULE_CHECK_SAVE,
+        effect=Effect.WRITE,
+        args=SaveCheckArgs,
+        handler=_save_check,
+        unavailable_on=_PERSON_ONLY,
+    ),
+    Operation(
+        id=OperationId.AGENT_RULE_CHECK_OFF,
+        effect=Effect.WRITE,
+        args=RuleBreaksArgs,
+        handler=_turn_off,
+        unavailable_on=_PERSON_ONLY,
+    ),
     Operation(
         id=OperationId.AGENT_RULES_VIEW,
         effect=Effect.READ,

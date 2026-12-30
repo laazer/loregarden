@@ -69,6 +69,7 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.runs.run_rule_check_settlement import pass_was_sent_back, rule_hold
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.stages.stage_report import (
     StageReport,
@@ -300,6 +301,8 @@ def member_passed(run: AgentRun | None) -> bool:
     merely that stdout parsed as pass.
     """
     if run is None or run.status != RunStatus.SUCCEEDED:
+        return False
+    if pass_was_sent_back(object_session(run), run):
         return False
     result = member_result_from_run(run)
     return (
@@ -619,9 +622,64 @@ def reconcile_parallel_stage(
         )
         session.refresh(ticket)
         return True, ""
+    held = _rule_checks_hold_stage(session, ticket, orch_run, stage_key)
+    if held is not None:
+        return held
     orch.finalize_stage(ticket, stage_key, status=StageStatus.DONE)
     session.refresh(ticket)
     return True, ""
+
+
+def _rule_checks_hold_stage(
+    session: Session,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    stage_key: str,
+) -> tuple[bool, str] | None:
+    """Hold a stage every lane passed, when a lane broke a check it was given.
+
+    The same stage runs again, and only the lanes that broke one (`member_passed`).
+    Answers as `reconcile_parallel_stage` does; None when the stage's pass stands.
+    """
+    stage_def = _stage_def_for_run(session, ticket, stage_key)
+    if stage_def is None:
+        return None
+    runs = [
+        run
+        for spec in members_called_for(session, ticket, stage_def, stage_key)
+        if (run := latest_member_run(session, ticket, stage_def, stage_key, spec))
+    ]
+    hold = rule_hold(session, ticket, stage_key, runs)
+    if hold is None:
+        return None
+    if hold.for_person:
+        OrchestrationCallbackService(session).pause_for_rework_decision(
+            orch_run,
+            ticket,
+            stage_key=stage_key,
+            target_stage=stage_key,
+            message=hold.message,
+        )
+        session.refresh(ticket)
+        return False, hold.message
+    orch = OrchestrationService(session)
+    instance, stages = orch._resolve_stages(ticket)
+    if instance is None:
+        raise ValueError(f"{ticket.external_id} has no workflow to send '{stage_key}' back in")
+    apply_stage_route(
+        ticket,
+        instance,
+        stages,
+        orch._resolve_transitions(ticket),
+        from_key=stage_key,
+        outcome=_REJECT_OUTCOME,
+        next_stage_key=stage_key,
+        blocking_issues=hold.message,
+    )
+    session.add_all([ticket, instance])
+    session.commit()
+    session.refresh(ticket)
+    return True, hold.message
 
 
 def _link_reported_waits(

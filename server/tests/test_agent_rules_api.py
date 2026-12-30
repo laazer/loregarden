@@ -6,7 +6,7 @@ import json
 
 from fastapi.testclient import TestClient
 from loregarden.agents.cli_hook_settings import STASH_GUARD_UNSUPPORTED
-from loregarden.agents.guard_coverage import LaunchPath, RuntimeGuard, guard_gap
+from loregarden.agents.guard_coverage import GUARD_RULE_TEXT, LaunchPath, RuntimeGuard, guard_gap
 from loregarden.models.domain import CliAdapter, Workspace
 from loregarden.models.domain.run_enums import RunStatus
 from sqlmodel import Session, select
@@ -336,7 +336,7 @@ def test_zero_prompt_agent_rules_read_still_returns_every_agent_guards(client: T
     client.get("/api/studio/agents")
     body = _rules(client, "architecture_reviewer")
     guards = [row for row in body["every_agent_rules"] if row.get("source_kind") == "guard"]
-    assert {row.get("guard_key") for row in guards} == {guard.value for guard in RuntimeGuard}
+    assert {row.get("guard_key") for row in guards} == {guard.value for guard in GUARD_RULE_TEXT}
 
 
 def test_gate_studio_edit_shows_on_the_next_rules_read(client: TestClient):
