@@ -88,13 +88,13 @@ beforeEach(() => {
   mockApi.ticketAutopilot.mockResolvedValue(pilot());
 });
 
-test("an empty list says what an initiative is and offers to create one", async () => {
+test("an empty list offers to create one", async () => {
   mockApi.initiatives.mockResolvedValue([]);
   mockApi.createInitiative.mockResolvedValue({} as never);
   const user = userEvent.setup();
   renderPage();
 
-  await user.click(await screen.findByRole("button", { name: "create an empty one" }));
+  await user.click(await screen.findByRole("button", { name: "Create one" }));
   await user.type(screen.getByRole("textbox", { name: "Title" }), "  Q4 goal ");
   await user.click(screen.getByRole("button", { name: "Create initiative" }));
 
@@ -247,8 +247,8 @@ test("a failed load says so instead of showing the empty state", async () => {
   mockApi.initiatives.mockRejectedValue(new Error("boom"));
   renderPage();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Initiatives could not be loaded");
-  expect(screen.queryByRole("button", { name: "Create the first initiative" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Initiatives didn’t load");
+  expect(screen.queryByRole("button", { name: "Create one" })).not.toBeInTheDocument();
 });
 
 describe("a sprint-style initiative", () => {

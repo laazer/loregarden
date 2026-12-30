@@ -22,6 +22,7 @@ import {
 } from "../lib/useAppNavigation";
 import { isStudioNewResource, studioPath } from "../lib/appNavigation";
 import { useUiStore } from "../state/uiStore";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 
 const SECTIONS = [
   ["agents", "Agents", "Agent Studio"],
@@ -35,7 +36,7 @@ export function StudioPage() {
   const isNew = isStudioNewResource(studioResourceId);
   const resourceSlug = studioResourceId && !isNew ? studioResourceId : null;
 
-  const agents = useQuery({ queryKey: ["studio-agents"], queryFn: api.studioAgents });
+  const agents = useQuery({ queryKey: ["studio-agents"], queryFn: api.studioAgents, meta: { suppressErrorToast: true } });
   const showAgentIndex = tab === "agents" && studioResourceId === null;
   const agentRunStats = useQuery({
     queryKey: ["studio-agent-run-stats"],
@@ -43,7 +44,9 @@ export function StudioPage() {
     enabled: showAgentIndex,
   });
   const [newAgentOpen, setNewAgentOpen] = useState(false);
-  const workflows = useQuery({ queryKey: ["studio-workflows"], queryFn: api.studioWorkflows });
+  const workflows = useQuery({ queryKey: ["studio-workflows"], queryFn: api.studioWorkflows, meta: { suppressErrorToast: true } });
+  const agentsFailure = usePolledReadFailure(agents, "agents", Boolean(agents.data)).blocking;
+  const workflowsFailure = usePolledReadFailure(workflows, "workflows", Boolean(workflows.data)).blocking;
   const showWorkflowIndex = tab === "workflows" && studioResourceId === null;
   const workflowUsage = useQuery({
     queryKey: ["studio-workflow-usage"],
@@ -111,9 +114,9 @@ export function StudioPage() {
     }
     // An editor needs both lists: an agent's delete refusal names workflows,
     // and a workflow's stages name agents.
-    if (agents.isPending || workflows.isPending) return <PaneSkeleton variant="block" label="Loading…" />;
-    if (agents.isError) return <IndexLoadError what="agents" query={agents} />;
-    if (workflows.isError) return <IndexLoadError what="workflows" query={workflows} />;
+    if (agentsFailure) return <IndexLoadError what="Agents" error={agentsFailure.error} query={agents} />;
+    if (workflowsFailure) return <IndexLoadError what="Workflows" error={workflowsFailure.error} query={workflows} />;
+    if (!agents.data || !workflows.data) return <PaneSkeleton variant="block" label="Loading…" />;
     return tab === "agents" ? (
       <AgentEditor slug={resourceSlug} agents={agents.data} workflows={workflows.data} />
     ) : (

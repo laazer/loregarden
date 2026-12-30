@@ -580,7 +580,7 @@ describe("ReviewPage", () => {
     reviewApi.queue.mockResolvedValue({ total: 0, builds: [] });
     renderAt("?workspace=blobert");
 
-    expect(await screen.findByText("Nothing is waiting on a person in blobert.")).toBeInTheDocument();
+    expect(await screen.findByText("Nothing is waiting on a person in blobert")).toBeInTheDocument();
   });
 
   it("offers a retry when the queue fails to load", async () => {

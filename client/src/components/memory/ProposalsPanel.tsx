@@ -12,9 +12,11 @@ import { useState } from "react";
 
 import { api } from "../../api/client";
 import type { MemoryProposal, ProposalKind } from "../../api/memoryApi";
-import { describeError, pushToast } from "../../state/toastStore";
+import { pushToast } from "../../state/toastStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { AllClear, LoadFailed } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 
 const KIND_LABELS: Record<ProposalKind, { label: string; action: string }> = {
   generic_title: { label: "Titled by its ticket", action: "Retitle" },
@@ -138,8 +140,9 @@ export function ProposalsPanel({
   const proposals = useQuery({
     queryKey: ["memory-proposals", workspaceSlug],
     queryFn: () => api.memoryProposals(workspaceSlug),
-    meta: { errorTitle: "Load maintenance proposals" },
+    meta: { suppressErrorToast: true },
   });
+  const failure = usePolledReadFailure(proposals, workspaceSlug, Boolean(proposals.data)).blocking;
 
   const act = useMutation({
     meta: { errorTitle: "Apply maintenance action" },
@@ -194,21 +197,12 @@ export function ProposalsPanel({
   });
 
   let body;
-  if (proposals.isLoading) {
-    body = <PaneSkeleton variant="list" rows={3} label="Looking for maintenance work…" />;
+  if (failure) {
+    body = <LoadFailed line what="Proposals" error={failure.error} onRetry={proposals.refetch} />;
   } else if (!proposals.data) {
-    body = (
-      <p className="memory-error" role="alert">
-        Could not load proposals: {describeError(proposals.error, "the request failed")}.
-      </p>
-    );
+    body = <PaneSkeleton variant="list" rows={3} label="Looking for maintenance work…" />;
   } else if (proposals.data.length === 0) {
-    body = (
-      <p className="memory-empty">
-        Nothing to decide: no ticket-titled learnings, likely duplicates, unresolved contradictions
-        or cold learnings in {workspaceSlug}.
-      </p>
-    );
+    body = <AllClear line title={`Nothing to decide in ${workspaceSlug}`} />;
   } else {
     const byKind = new Map<ProposalKind, MemoryProposal[]>();
     for (const proposal of proposals.data) {

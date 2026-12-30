@@ -107,14 +107,14 @@ it("says nothing is waiting, with the way to the board, when nothing is", async 
   expect(screen.getByRole("link", { name: "Open the board" })).toHaveAttribute("href", "/work-items");
 });
 
-it("says what failed, toasts it once, and retries", async () => {
+it("says what failed on the page, without a toast beside it, and retries", async () => {
   mockFetch.mockRejectedValueOnce(new Error("502 Bad Gateway"));
   mockFetch.mockResolvedValueOnce(BOARD);
   renderPage();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("502 Bad Gateway");
-  expect(pushToast).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The schedule didn’t load");
+  expect(pushToast).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("grid", { name: "Wake dates" })).toBeInTheDocument();
 });
 
@@ -129,7 +129,7 @@ it("pins overdue waits above, and puts undated ones in their groups", async () =
   const you = section(/Waiting on you/);
   expect(within(you).getByText("lg-person")).toBeInTheDocument();
   expect(within(you).getByRole("link", { name: "Answer" })).toBeInTheDocument();
-  expect(within(section(/Waiting outside/)).getByText("Nothing waits on anyone outside.")).toBeInTheDocument();
+  expect(within(section(/Waiting outside/)).getByText("Nothing waits on anyone outside")).toBeInTheDocument();
 });
 
 it("collapses a long group to its first ten, and filters it once open", async () => {

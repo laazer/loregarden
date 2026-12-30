@@ -325,7 +325,7 @@ it("says so when no instance matches the filters", async () => {
   renderInstances();
   await screen.findByRole("heading", { name: "shop" });
   fireEvent.change(screen.getByLabelText("State"), { target: { value: "exited" } });
-  expect(screen.getByText("No instance matches these filters.")).toBeInTheDocument();
+  expect(screen.getByText("No instance matches these filters")).toBeInTheDocument();
 });
 
 describe("exited instances", () => {
@@ -748,7 +748,7 @@ describe("tabs", () => {
   it("points an empty launch list at the Workspaces tab", async () => {
     mockApi.templates.mockResolvedValue([]);
     renderInstances();
-    fireEvent.click(await screen.findByRole("link", { name: "Add one on the Workspaces tab." }));
+    fireEvent.click(await screen.findByRole("link", { name: "Add one" }));
     expect(await screen.findByRole("heading", { name: /Active workspaces/ })).toBeInTheDocument();
   });
 });
@@ -833,7 +833,7 @@ describe("workspace list", () => {
     mockClient.workspaces.mockRejectedValueOnce(new Error("server unreachable"));
     renderPage();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("server unreachable");
+    expect(alert).toHaveTextContent("Some workspace details didn’t load");
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });

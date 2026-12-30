@@ -5592,10 +5592,6 @@ button.send-leaf:hover:not(:disabled) {
   letter-spacing: 0.05em;
 }
 
-.editor-sidebar-empty {
-  padding: 12px;
-}
-
 .editor-main {
   flex: 1;
   min-width: 0;
@@ -5614,18 +5610,6 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txl);
   padding: 24px;
   text-align: center;
-}
-
-.editor-empty-title {
-  font-family: var(--ui);
-  font-size: var(--fs-title);
-  color: var(--tx);
-  margin-bottom: 8px;
-  font-weight: 600;
-}
-
-.editor-empty-error {
-  color: var(--rdl);
 }
 
 /* Wraps the metrics, live badge and workspace picker as one topbar group. */
@@ -6122,4 +6106,3 @@ button.send-leaf:hover:not(:disabled) {
   flex-direction: column;
   gap: 6px;
 }
-

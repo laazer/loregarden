@@ -10,6 +10,9 @@ import { PaneSkeleton } from "../components/ui/PaneSkeleton";
 import { useReviewQueue } from "../hooks/useScreenTicket";
 import { pathForPage } from "../lib/appNavigation";
 import { reviewBuildKey, selectReview } from "../lib/reviewSelection";
+import { AllClear, LoadFailed } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
 import "./ReviewPage.css";
 
 /**
@@ -29,6 +32,7 @@ export function ReviewPage() {
   const [params, setParams] = useSearchParams();
   const workspace = params.get("workspace") ?? "";
   const queue = useReviewQueue(workspace);
+  const failure = usePolledReadFailure(queue, workspace, Boolean(queue.data?.builds.length));
 
   const builds = useMemo(() => queue.data?.builds ?? [], [queue.data]);
   const { build: selected, index, item } = selectReview(builds, params);
@@ -44,7 +48,15 @@ export function ReviewPage() {
   };
 
   const title = workspace ? `Review · ${workspace}` : "Review";
-  if (queue.isPending) {
+  if (failure.blocking) {
+    return (
+      <div className="review-page">
+        <PageTopbar title={title} />
+        <LoadFailed what="The review queue" error={failure.blocking.error} onRetry={queue.refetch} />
+      </div>
+    );
+  }
+  if (queue.data === undefined) {
     return (
       <div className="review-page">
         <PageTopbar title={title} />
@@ -52,33 +64,18 @@ export function ReviewPage() {
       </div>
     );
   }
-  if (queue.isError) {
-    return (
-      <div className="review-page">
-        <PageTopbar title={title} />
-        <div className="review-empty" role="alert">
-          <p>Could not load the review queue. The server may be restarting.</p>
-          <Button variant="secondary" onClick={() => void queue.refetch()}>
-            Try again
-          </Button>
-        </div>
-      </div>
-    );
-  }
   if (builds.length === 0 || selected === null) {
     return (
       <div className="review-page">
         <PageTopbar title={title} />
-        <div className="review-empty">
-          <p>
-            Nothing is waiting on a person{workspace ? ` in ${workspace}` : ""}.
-          </p>
-          <p className="review-muted">
-            Tickets land here when they reach a human gate, such as a playtest
-            or a sign-off.
-          </p>
-          <Link to={pathForPage("work-items")}>See work in progress</Link>
-        </div>
+        <AllClear
+          title={`Nothing is waiting on a person${workspace ? ` in ${workspace}` : ""}`}
+          onward={
+            <Link className="btn-secondary" to={pathForPage("work-items")}>
+              See work in progress
+            </Link>
+          }
+        />
       </div>
     );
   }
@@ -86,6 +83,13 @@ export function ReviewPage() {
   return (
     <div className="review-page">
       <PageTopbar title={title} />
+      {failure.stale ? (
+        <StaleReadNotice
+          lead="This may be out of date: the last refresh failed."
+          error={failure.stale.error}
+          fallback="The server did not answer."
+        />
+      ) : null}
       <nav className="review-builds" aria-label="Review queue">
         <h2 className="review-section-title">
           {queue.data.total} waiting · {builds.length} build

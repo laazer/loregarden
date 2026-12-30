@@ -100,16 +100,16 @@ const AGENTS = [
 const STATS = [REPAIR, SCOPER, LONE_FAILURE, UNGRADED];
 
 function ok<T>(data: T) {
-  return { data, isPending: false, isError: false, error: null, refetch: jest.fn() };
+  return { data, isPending: false, isError: false, isFetching: false, error: null, refetch: jest.fn() };
 }
 function pending() {
-  return { data: undefined, isPending: true, isError: false, error: null, refetch: jest.fn() };
+  return { data: undefined, isPending: true, isError: false, isFetching: false, error: null, refetch: jest.fn() };
 }
 function failed() {
   return {
     data: undefined,
     isPending: false,
-    isError: true,
+    isError: true, isFetching: false,
     error: new Error("boom"),
     refetch: jest.fn(),
   };

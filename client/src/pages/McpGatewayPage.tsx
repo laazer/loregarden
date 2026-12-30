@@ -16,6 +16,9 @@ import { McpServerDetail } from "../components/mcp/McpServerDetail";
 import { McpServerModal } from "../components/mcp/McpServerModal";
 import { McpSwitchboard } from "../components/mcp/McpSwitchboard";
 import { PageTopbar } from "../components/TopbarPageSlot";
+import { LoadFailed, NothingYet } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { Button } from "../components/ui/Button";
 import "./McpGatewayPage.css";
 
 function errorText(error: unknown): string {
@@ -98,7 +101,12 @@ export function McpGatewayPage() {
   const [editing, setEditing] = useState<McpServerView | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
 
-  const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: api.mcpServers });
+  const servers = useQuery({
+    queryKey: ["mcp-servers"],
+    queryFn: api.mcpServers,
+    meta: { suppressErrorToast: true },
+  });
+  const serversFailure = usePolledReadFailure(servers, "mcp-servers", Boolean(servers.data?.length)).blocking;
   const telemetry = useQuery({
     queryKey: ["mcp-telemetry"],
     queryFn: api.mcpTelemetry,
@@ -110,6 +118,11 @@ export function McpGatewayPage() {
   const policy = useQuery({ queryKey: ["mcp-policy"], queryFn: api.mcpPolicy, staleTime: Infinity });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["mcp-servers"] });
+
+  const openRegister = () => {
+    setEditing(null);
+    setModalOpen(true);
+  };
 
   const closeModal = () => {
     setModalOpen(false);
@@ -156,8 +169,8 @@ export function McpGatewayPage() {
   const selected = rows.find((s) => s.id === selectedId) ?? null;
 
   const metrics = useMemo(
-    () => gatewayMetrics(rows, agentRows, telemetry.data),
-    [rows, agentRows, telemetry.data],
+    () => gatewayMetrics(servers.data, agentRows, telemetry.data),
+    [servers.data, agentRows, telemetry.data],
   );
   const rules = useMemo(
     () => routingRules(rows, agentRows, policy.data),
@@ -181,30 +194,30 @@ export function McpGatewayPage() {
         <span className="topbar-page-note">
           Register a server once — it joins every agent&rsquo;s config at start
         </span>
-        <button
-          type="button"
-          className="btn-primary topbar-page-btn"
-          onClick={() => {
-            setEditing(null);
-            setModalOpen(true);
-          }}
-        >
+        <Button variant="primary" className="topbar-page-btn" onClick={openRegister}>
           Register server
-        </button>
+        </Button>
       </PageTopbar>
 
       <div className="mcp-page-body">
         <aside className="mcp-servers-rail" data-testid="mcp-registry-rail">
           <div className="state-label">Registered servers</div>
 
-          {servers.isPending && <div className="mcp-empty">Loading…</div>}
-          {servers.isError && <div className="mcp-empty">Could not load the registry.</div>}
-
-          {!servers.isPending && rows.length === 0 && (
-            <div className="mcp-empty">
-              No servers registered. Agents still reach Loregarden&rsquo;s own tools.
-            </div>
-          )}
+          {serversFailure ? (
+            <LoadFailed line what="Servers" error={serversFailure.error} onRetry={servers.refetch} />
+          ) : servers.data === undefined ? (
+            <div className="mcp-empty">Loading…</div>
+          ) : rows.length === 0 ? (
+            <NothingYet
+              line
+              title="No servers registered"
+              action={
+                <Button variant="secondary" compact onClick={openRegister}>
+                  Register one
+                </Button>
+              }
+            />
+          ) : null}
 
           {rows.map((server) => (
             <ServerRow

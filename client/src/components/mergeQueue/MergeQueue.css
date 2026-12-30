@@ -323,25 +323,6 @@ a.mq-id:focus-visible {
   color: var(--txm);
 }
 
-.mq-section-empty {
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.mq-section-error {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--rdl);
-  font-size: var(--fs-small);
-}
-
-.mq-section-error p {
-  margin: 0;
-}
-
 /* A tree per workspace, side by side where there is room. */
 .mq-orchard {
   display: grid;

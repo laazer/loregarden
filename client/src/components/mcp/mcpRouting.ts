@@ -290,10 +290,12 @@ export interface GatewayMetric {
 }
 
 export function gatewayMetrics(
-  servers: McpServerView[],
+  /** `undefined` until the registry has been read: the tiles say "—", never 0. */
+  registry: McpServerView[] | undefined,
   agents: StudioAgent[],
   telemetry: McpTelemetry | undefined,
 ): GatewayMetric[] {
+  const servers = registry ?? [];
   const enabled = servers.filter((s) => s.enabled);
   const listed = enabled.filter((s) => s.tools_listed_at);
   const toolCount = listed.reduce((n, s) => n + s.tools.length, 0);
@@ -303,19 +305,21 @@ export function gatewayMetrics(
   return [
     {
       label: "Servers",
-      value: `${enabled.length}`,
+      value: registry ? `${enabled.length}` : "—",
       tone: "accent",
-      title:
-        servers.length === enabled.length
+      title: !registry
+        ? "The registry has not loaded"
+        : servers.length === enabled.length
           ? "Registered and available to agents"
           : `${servers.length - enabled.length} registered but withheld`,
     },
     {
       label: "Tools",
-      value: listed.length === enabled.length ? `${toolCount}` : `${toolCount}+`,
+      value: !registry ? "—" : listed.length === enabled.length ? `${toolCount}` : `${toolCount}+`,
       tone: "neutral",
-      title:
-        listed.length === enabled.length
+      title: !registry
+        ? "The registry has not loaded"
+        : listed.length === enabled.length
           ? "Tools reported by every enabled server"
           : `${enabled.length - listed.length} server(s) never listed their tools — check them to find out`,
     },

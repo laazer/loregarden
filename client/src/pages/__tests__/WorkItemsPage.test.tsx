@@ -214,8 +214,8 @@ describe("WorkItemsPage", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search work items" }), {
       target: { value: "no such ticket" },
     });
-    expect(screen.getByText("No work items match these filters.")).toBeInTheDocument();
-    fireEvent.click(within(screen.getByText("No work items match these filters.").parentElement!).getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("No work item here matches “no such ticket”")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByText("No work item here matches “no such ticket”").parentElement!).getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
@@ -260,7 +260,7 @@ describe("WorkItemsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Type/ }));
     fireEvent.click(screen.getByRole("option", { name: /Milestones/ }));
-    expect(screen.getByText("No work items match these filters.")).toBeInTheDocument();
+    expect(screen.getByText("No work item here matches these filters")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: /Clear filters/ })[0]);
     expect(await screen.findByRole("table")).toBeInTheDocument();
@@ -273,7 +273,7 @@ describe("WorkItemsPage", () => {
 
     expect(
       await screen.findByText(
-        "Nothing needs you right now. A ticket lands here when a stage waits for your approval or answer, is blocked on something only a person can do, or is done while its ship is not green.",
+        "Nothing needs you",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -395,9 +395,9 @@ describe("WorkItemsPage", () => {
     mockApi.ticketTree.mockRejectedValueOnce(new Error("server unavailable"));
     renderPage();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("server unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Work items didn’t load");
     mockApi.ticketTree.mockResolvedValue([node("a", { workflow_stage_status: "awaiting" })]);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 

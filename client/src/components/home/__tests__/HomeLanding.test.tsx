@@ -114,7 +114,7 @@ describe("HomeLanding", () => {
     mockQueue.overview.mockRejectedValue(new ApiError(500, "database is locked"));
     render();
 
-    expect(await screen.findByText(/Couldn't read the merge queue: .*database is locked/)).toBeTruthy();
+    expect(await screen.findByText("The merge queue didn’t load")).toBeTruthy();
     expect(screen.queryByRole("list")).toBeNull();
   });
 });

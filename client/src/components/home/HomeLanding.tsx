@@ -7,6 +7,7 @@ import { liveEntries, stoppedEntries, useMergeQueueOverview } from "../mergeQueu
 import { useMergeQueueActions } from "../mergeQueue/useMergeQueueActions";
 import { QuietQueues, WorkspaceQueue } from "../mergeQueue/WorkspaceQueue";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** "2 in line · 3 failed": the failures are what "is anything stuck?" asks about. */
 function standing(inLine: number, stopped: number): string {
@@ -32,9 +33,7 @@ export function HomeLanding({ now, onOpenTicket }: { now: Date; onOpenTicket: (t
   let body;
   if (failure.blocking) {
     body = (
-      <p className="home-empty home-empty--error" role="status">
-        Couldn&apos;t read the merge queue: {describeError(failure.blocking.error)}. Retrying.
-      </p>
+      <LoadFailed line what="The merge queue" error={failure.blocking.error} onRetry={overview.refetch} />
     );
   } else if (overview.isPending) {
     body = <PaneSkeleton variant="list" rows={1} label="Loading the merge queue…" />;
@@ -52,7 +51,7 @@ export function HomeLanding({ now, onOpenTicket }: { now: Date; onOpenTicket: (t
           />
         ))}
         <QuietQueues queues={queues.filter((queue) => !busy.includes(queue))} now={now} />
-        {queues.length === 0 ? <p className="home-empty">Nothing has been through the merge queue yet.</p> : null}
+        {queues.length === 0 ? <NothingYet line title="Nothing has been through the merge queue yet" action={null} /> : null}
       </div>
     );
   }

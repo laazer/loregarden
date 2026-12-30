@@ -4,6 +4,7 @@ import type { ArtifactTab } from "../../lib/appNavigation";
 import type { NeedsYouRow } from "../../lib/homeNeedsYou";
 import { Button } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { AllClear, LoadFailed } from "../garden/GardenState";
 
 type Kind = NeedsYouRow["kind"];
 
@@ -61,6 +62,7 @@ function Sprig({ count }: { count: number }) {
 export function HomeNeedsYou({
   rows,
   loading,
+  failures,
   error,
   status = [],
   onOpenApproval,
@@ -69,7 +71,9 @@ export function HomeNeedsYou({
 }: {
   rows: readonly NeedsYouRow[];
   loading: boolean;
-  /** Why a source could not be read, already in words; one line each. */
+  /** Sources whose read failed, each with its own way to try again. */
+  failures: readonly { what: string; error: unknown; onRetry: () => Promise<unknown> }[];
+  /** Why a source could not be asked, already in words; one line each. */
   error: string[];
   /** Incomplete-but-usable notes (not the unavailable error path). */
   status?: string[];
@@ -108,6 +112,9 @@ export function HomeNeedsYou({
           ))}
         </div>
       ) : null}
+      {failures.map((failure) => (
+        <LoadFailed key={failure.what} line {...failure} />
+      ))}
       {error.map((line, index) => (
         // The lines are one per source, in a fixed order, so the index is the
         // stable identity; two sources that fail the same way share a message.
@@ -120,11 +127,8 @@ export function HomeNeedsYou({
           {line}
         </p>
       ))}
-      {!loading && rows.length === 0 && error.length === 0 && status.length === 0 ? (
-        <p className="home-empty">
-          Nothing needs you. Approvals, runs that failed today, tickets waiting on a person, and
-          finished tickets whose ship is not green show up here.
-        </p>
+      {!loading && rows.length === 0 && failures.length === 0 && error.length === 0 && status.length === 0 ? (
+        <AllClear line title="Nothing needs you" />
       ) : null}
       {rows.length > 0 ? (
         <ul className="home-rows">

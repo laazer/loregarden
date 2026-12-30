@@ -11,6 +11,8 @@ import {
 import { BranchDiffCompareMenu } from "./BranchDiffCompareMenu";
 import { BranchTriageCurrentTag } from "./BranchTriageCurrentTag";
 import { InlineCodeDiffReview } from "./InlineCodeDiffReview";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 import "./BranchTriagePanel.css";
 
 function defaultDiffMode(entry: BranchTriageEntry | undefined, _baseBranch: string): BranchDiffMode {
@@ -62,7 +64,10 @@ export function BranchTriageDiffPanel({
     queryKey: ["branch-triage-diff-manifest", workspaceSlug, branch, diffMode],
     queryFn: () => fetchBranchDiffManifest(workspaceSlug, branch!, baseBranch, diffMode),
     enabled: Boolean(workspaceSlug && branch),
+    meta: { suppressErrorToast: true },
   });
+  // The hold is per diff, so switching branch or comparison never shows the last one's failure.
+  const manifestFailure = usePolledReadFailure(manifestQuery, `${workspaceSlug} ${branch} ${diffMode}`, false).blocking;
 
   const manifest: DiffArtifact | null = manifestQuery.data?.diff ?? null;
 
@@ -106,16 +111,12 @@ export function BranchTriageDiffPanel({
         </div>
       </div>
 
-      {manifestQuery.isLoading || manifestQuery.isFetching ? (
+      {manifestFailure ? (
+        <LoadFailed what="The diff" error={manifestFailure.error} onRetry={manifestQuery.refetch} />
+      ) : manifestQuery.isLoading || manifestQuery.isFetching ? (
         <div className="branch-triage-empty">Loading diff ({activeOption?.label ?? diffMode})…</div>
-      ) : manifestQuery.error ? (
-        <div className="branch-triage-empty">
-          {manifestQuery.error instanceof Error ? manifestQuery.error.message : "Failed to load diff"}
-        </div>
       ) : !manifest?.file_entries?.length ? (
-        <div className="branch-triage-empty">
-          No changes for <code>{branch}</code> ({activeOption?.label ?? diffMode}).
-        </div>
+        <NothingYet title={`No changes on ${branch} (${activeOption?.label ?? diffMode})`} action={null} />
       ) : branchReview ? (
         <InlineCodeDiffReview
           branchReview={branchReview}

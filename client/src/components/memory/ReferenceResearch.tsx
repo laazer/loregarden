@@ -12,6 +12,8 @@ import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { intervalLabel } from "../research/SaveQuestionModal";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
+import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import "../research/Research.css";
 
 /** Open a thread full-page: bind it under its workspace, then go to the chat. */
@@ -63,7 +65,9 @@ export function ReferenceResearchButton({ workspace }: { workspace: string }) {
     queryKey: researchQuestionsKey(workspace),
     queryFn: () => api.researchQuestions(workspace),
     enabled: open,
+    meta: { suppressErrorToast: true },
   });
+  const failure = usePolledReadFailure(questions, workspace, Boolean(questions.data)).blocking;
   const start = useMutation({
     mutationFn: async () => {
       const thread = await api.createBaxterChatSession(workspace, "Research");
@@ -77,22 +81,12 @@ export function ReferenceResearchButton({ workspace }: { workspace: string }) {
   });
 
   let body;
-  if (questions.isPending) {
+  if (failure) {
+    body = <LoadFailed line what="Research questions" error={failure.error} onRetry={questions.refetch} />;
+  } else if (!questions.data) {
     body = <PaneSkeleton variant="list" rows={4} label="Loading research questions…" />;
-  } else if (questions.isError) {
-    body = (
-      <p className="rs-error" role="alert">
-        Research questions did not load: {describeError(questions.error, "the request failed")}.
-      </p>
-    );
   } else if (questions.data.length === 0) {
-    body = (
-      <p className="rs-empty">
-        No research questions yet. Start a research thread and ask which projects do something, such as
-        “which repos generate a skeleton for an unrigged mesh?”. Baxter checks each claim in the project's
-        source, and you can queue the ones worth a survey pass from its table.
-      </p>
-    );
+    body = <NothingYet line title="No research questions yet" action={null} />;
   } else {
     body = (
       <ul className="rs-question-list" aria-label="Research questions">

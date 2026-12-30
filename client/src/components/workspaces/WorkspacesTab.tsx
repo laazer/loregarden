@@ -6,10 +6,12 @@ import { localInstancesApi } from "../../api/localInstancesApi";
 import type { WorkspaceSummary } from "../../api/types";
 import { WORKSPACE_TEMPLATES_KEY } from "../../hooks/useLocalInstances";
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
-import { describeError, pushToast, toastActionFailed } from "../../state/toastStore";
+import { pushToast, toastActionFailed } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { AddWorkspaceFlow, refreshAfterWorkspaceAdded } from "./AddWorkspaceFlow";
 import { WorkspacesTable } from "./WorkspacesTable";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
+import { useHeldFailure } from "../../hooks/useHeldFailure";
 import "./WorkspacesTable.css";
 
 const WORKSPACES_KEY = ["workspaces"] as const;
@@ -80,7 +82,10 @@ export function WorkspacesTab() {
   };
   const archivingSlug = archive.isPending ? (archive.variables?.slug ?? null) : null;
 
-  const failed = setups.error ?? summaries.error;
+  const setupsFailure = useHeldFailure(setups, "setups");
+  const summariesFailure = useHeldFailure(summaries, "summaries");
+  const failure = setupsFailure ?? summariesFailure;
+  const retry = () => Promise.all([setups.refetch(), summaries.refetch()]);
 
   return (
     <section className="instances-template-list" aria-labelledby="workspaces-active-title" aria-busy={setups.isPending}>
@@ -93,26 +98,18 @@ export function WorkspacesTab() {
         </Button>
       </header>
 
-      {failed && (
-        <div className="instances-error" role="alert">
-          Could not load workspaces: {describeError(failed, "the request failed")}.{" "}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              void setups.refetch();
-              void summaries.refetch();
-            }}
-          >
-            Try again
-          </Button>
-        </div>
-      )}
-      {setups.isPending && !setups.error ? (
+      {setups.data && failure ? (
+        // The table still draws from the read that worked; this says which half is missing.
+        <LoadFailed line what="Some workspace details" error={failure.error} onRetry={retry} />
+      ) : null}
+      {!setups.data && failure ? (
+        <LoadFailed what="Workspaces" error={failure.error} onRetry={retry} />
+      ) : !setups.data ? (
         <div className="local-instances-skeleton" aria-label="Loading workspaces" />
-      ) : setups.data && all.length === 0 ? (
-        <p className="modal-hint">No workspaces yet. Add one to point loregarden at a repository.</p>
-      ) : setups.data && active.length === 0 ? (
-        <p className="modal-hint">Every workspace is archived. Restore one below, or add a new one.</p>
+      ) : all.length === 0 ? (
+        <NothingYet title="No workspaces yet" action={null} />
+      ) : active.length === 0 ? (
+        <NothingYet title="Every workspace is archived" action={null} />
       ) : (
         <WorkspacesTable
           workspaces={active}

@@ -1,16 +1,16 @@
-import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { fetchWaitingBoard, waitingBoardKey, type WaitingBoard } from "../api/waitingApi";
 import { PageTopbar } from "../components/TopbarPageSlot";
-import { Button } from "../components/ui/Button";
 import { WaitingCalendar } from "../components/waiting/WaitingCalendar";
 import { WaitingGroups } from "../components/waiting/WaitingGroups";
 import { WaitRow } from "../components/waiting/WaitRow";
 import { pathForPage } from "../lib/appNavigation";
 import { useSidebarWorkspaceSlug } from "../state/SidebarWorkspaceContext";
-import { describeError, pushToast } from "../state/toastStore";
+import { AllClear, LoadFailed } from "../components/garden/GardenState";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
 import "./SchedulePage.css";
 
 function waitingCount(board: WaitingBoard): number {
@@ -46,34 +46,19 @@ export function SchedulePage() {
     queryKey: waitingBoardKey(slug),
     queryFn: () => fetchWaitingBoard(slug),
     enabled: Boolean(slug),
+    // Drawn on the page, in the board's place or over the one still held.
+    meta: { suppressErrorToast: true },
   });
   const onChanged = () => void queryClient.invalidateQueries({ queryKey: waitingBoardKey(slug) });
 
-  // One toast per failure, not one per render.
-  const toasted = useRef<unknown>(null);
-  useEffect(() => {
-    if (board.error && toasted.current !== board.error) {
-      toasted.current = board.error;
-      pushToast({
-        tone: "error",
-        title: "Could not load what is waiting",
-        message: describeError(board.error, "The waiting board did not load"),
-      });
-    }
-  }, [board.error]);
-
+  const failure = usePolledReadFailure(board, slug, board.data !== undefined && waitingCount(board.data) > 0);
   const title = slug ? `Schedule · ${slug}` : "Schedule";
 
-  if (board.isError) {
+  if (failure.blocking) {
     return (
       <div className="schedule-page">
         <PageTopbar title={title} />
-        <div className="waiting-state" role="alert">
-          <p>{describeError(board.error, "The waiting board did not load")}</p>
-          <Button variant="primary" onClick={() => void board.refetch()}>
-            Retry
-          </Button>
-        </div>
+        <LoadFailed what="The schedule" error={failure.blocking.error} onRetry={board.refetch} />
       </div>
     );
   }
@@ -92,12 +77,14 @@ export function SchedulePage() {
     return (
       <div className="schedule-page">
         <PageTopbar title={title} />
-        <div className="waiting-state">
-          <p>Nothing is waiting. Every open ticket can move without anyone.</p>
-          <Link className="btn-secondary" to={pathForPage("work-items")}>
-            Open the board
-          </Link>
-        </div>
+        <AllClear
+          title="Nothing is waiting"
+          onward={
+            <Link className="btn-secondary" to={pathForPage("work-items")}>
+              Open the board
+            </Link>
+          }
+        />
       </div>
     );
   }
@@ -106,6 +93,13 @@ export function SchedulePage() {
   return (
     <div className="schedule-page">
       <PageTopbar title={title} />
+      {failure.stale ? (
+        <StaleReadNotice
+          lead="This may be out of date: the last refresh failed."
+          error={failure.stale.error}
+          fallback="The server did not answer."
+        />
+      ) : null}
       {overdue.length > 0 ? (
         <section className="waiting-overdue" aria-labelledby="waiting-overdue-title">
           <h2 id="waiting-overdue-title">
