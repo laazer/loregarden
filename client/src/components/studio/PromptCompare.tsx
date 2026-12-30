@@ -1,35 +1,35 @@
-/** The prompt an agent runs on beside the file it came from, and the one way to put the file's back. */
+/** The live text of an agent or a skill beside the file it came from, and the one way to put the file's back. */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, type StudioAgent } from "../../api/client";
 import { useHeldFailure } from "../../hooks/useHeldFailure";
 import { LoadFailed } from "../garden/GardenState";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
-import { AgentPromptReplaceDialog } from "./AgentPromptReplaceDialog";
 import { PromptDiffView } from "./PromptDiffView";
-import { refreshAgent, updatesEffect } from "./roleFile";
+import { PROMPT_SOURCES, promptKeys, refreshPrompt, updatesEffect, type PromptRecord } from "./promptRecord";
+import { PromptReplaceDialog } from "./PromptReplaceDialog";
 
 interface Props {
-  agent: StudioAgent;
+  record: PromptRecord;
   /** The editor holds edits replacing the prompt would drop. */
   dirty: boolean;
-  /** The live prompt is its file's now, so there is nothing left to compare. */
+  /** The live text is its file's now, so there is nothing left to compare. */
   onReplaced: () => void;
 }
 
-export function AgentPromptCompare({ agent, dirty, onReplaced }: Props) {
+export function PromptCompare({ record, dirty, onReplaced }: Props) {
   const client = useQueryClient();
+  const source = PROMPT_SOURCES[record.kind];
   const [confirming, setConfirming] = useState(false);
   const comparison = useQuery({
     // The failure is drawn where the comparison would be.
     meta: { suppressErrorToast: true },
-    queryKey: ["studio-agent-role-file", agent.slug],
-    queryFn: () => api.studioAgentRoleFile(agent.slug),
+    queryKey: promptKeys.file(record),
+    queryFn: () => source.compare(record.slug),
   });
-  const failure = useHeldFailure(comparison, agent.slug);
+  const failure = useHeldFailure(comparison, record.slug);
   const data = comparison.data;
   if (!data) {
     return failure ? (
@@ -59,21 +59,24 @@ export function AgentPromptCompare({ agent, dirty, onReplaced }: Props) {
           </Button>
         }
       />
-      <AgentPromptReplaceDialog
+      <PromptReplaceDialog
         open={confirming}
-        agent={agent}
+        record={record}
         title="Use the file’s version?"
         confirmLabel="Use the file’s version"
         dirty={dirty}
         consequences={[
           "The next run uses the file’s text.",
+          data.file_cut
+            ? `${data.file_cut.toLocaleString()} ${data.file_cut === 1 ? "character" : "characters"} at its end will be cut off before an agent reads it.`
+            : null,
           edited ? "The edits made here stay in version history only." : null,
-          updatesEffect(agent, data.file_text, data.file_text),
+          updatesEffect(record, data.file_text, data.file_text),
         ]}
-        replace={() => api.adoptStudioAgentRoleFile(agent.slug)}
+        replace={() => source.adoptFile(record.slug)}
         onDone={() => {
           setConfirming(false);
-          void refreshAgent(client, agent.slug).then(onReplaced);
+          void refreshPrompt(client, record).then(onReplaced);
         }}
         onClose={() => setConfirming(false)}
       />

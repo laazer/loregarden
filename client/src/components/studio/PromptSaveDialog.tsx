@@ -6,16 +6,15 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 
-import { api, type StudioAgent } from "../../api/client";
 import { failureReason } from "../../lib/failureReason";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { ModalShell } from "../ui/ModalShell";
-import { updatesEffect } from "./roleFile";
+import { PROMPT_SOURCES, promptKeys, updatesEffect, type PromptRecord } from "./promptRecord";
 
 interface Props {
   open: boolean;
-  agent: StudioAgent;
+  record: PromptRecord;
   /** The prompt about to be saved. */
   nextPrompt: string;
   /** Saves with the reason given; rejects when the save fails. */
@@ -24,7 +23,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function AgentPromptSaveDialog({ open, agent, nextPrompt, onSave, onSaved, onClose }: Props) {
+export function PromptSaveDialog({ open, record, nextPrompt, onSave, onSaved, onClose }: Props) {
   const id = useId();
   const field = useRef<HTMLInputElement>(null);
   const [reason, setReason] = useState("");
@@ -32,9 +31,9 @@ export function AgentPromptSaveDialog({ open, agent, nextPrompt, onSave, onSaved
   // Whether updates stop depends on the file's text; a failed read is not worth a toast here.
   const file = useQuery({
     meta: { suppressErrorToast: true },
-    queryKey: ["studio-agent-role-file", agent.slug],
-    queryFn: () => api.studioAgentRoleFile(agent.slug),
-    enabled: open && agent.built_in,
+    queryKey: promptKeys.file(record),
+    queryFn: () => PROMPT_SOURCES[record.kind].compare(record.slug),
+    enabled: open && record.built_in,
   });
   const save = useMutation({
     meta: { suppressErrorToast: true },
@@ -44,7 +43,7 @@ export function AgentPromptSaveDialog({ open, agent, nextPrompt, onSave, onSaved
       onSaved();
     },
   });
-  const effect = agent.built_in && !file.isPending ? updatesEffect(agent, nextPrompt, file.data?.file_text) : null;
+  const effect = record.built_in && !file.isPending ? updatesEffect(record, nextPrompt, file.data?.file_text) : null;
   const close = () => {
     save.reset();
     setRefused(false);
@@ -69,7 +68,7 @@ export function AgentPromptSaveDialog({ open, agent, nextPrompt, onSave, onSaved
       >
         <div className="modal-header">
           <h2 id={`${id}-title`} className="modal-title">
-            Save {agent.name}
+            Save {record.name}
           </h2>
         </div>
         <div className="modal-body agent-save-body">

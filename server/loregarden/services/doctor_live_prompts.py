@@ -23,8 +23,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.config import settings
-from loregarden.db.versions.resync_method_skills import skill_editors
 from loregarden.models.domain import (
     DoctorCheck,
     DoctorFinding,
@@ -33,8 +31,8 @@ from loregarden.models.domain import (
     StudioAgent,
     Workspace,
 )
-from loregarden.services.skill_service import parse_skill_markdown
-from loregarden.services.studio_role_file import edit_owners, role_file_of, role_file_owners
+from loregarden.services.studio_role_file import role_file_of, role_file_owners
+from loregarden.services.studio_skill_file import skill_file_of, skill_file_owners
 from sqlmodel import Session, col, select
 
 
@@ -64,15 +62,13 @@ def _drifted_roles(session: Session) -> Iterator[DriftedPrompt]:
 
 
 def _drifted_skills(session: Session) -> Iterator[DriftedPrompt]:
-    conn = session.connection()
     for skill in session.exec(select(Skill).order_by(col(Skill.slug))).all():
-        path = settings.seed_context_dir / "skills" / skill.slug / "SKILL.md"
-        if not path.is_file():
+        skill_file = skill_file_of(skill.slug)
+        if not skill_file:
             continue  # An installed or operator-written skill has no file to match.
-        parsed = parse_skill_markdown(skill.slug, path.read_text(encoding="utf-8"))
-        if parsed.body.strip() != skill.body.strip():
-            owners = edit_owners(skill.built_in, skill_editors(conn, skill.id))
-            yield DriftedPrompt(f"skill {skill.slug}", f"skills/{skill.slug}/SKILL.md", owners)
+        owners = skill_file_owners(session, skill, skill_file)
+        if owners is not None:
+            yield DriftedPrompt(f"skill {skill.slug}", skill_file, owners)
 
 
 def check_live_prompts_current(
