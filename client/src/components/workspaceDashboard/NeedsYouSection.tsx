@@ -239,7 +239,10 @@ export function NeedsYouSection({
                   <span className="wsd-row-title">{row.pull_request.title}</span>
                 </a>
                 <span className="wsd-row-aside">
-                  <span className={`wsd-tag wsd-tag--${row.tier}`}>
+                  <span
+                    className={`wsd-tag wsd-tag--${row.tier}`}
+                    title={row.tier === "conflicting" ? `Conflicts with ${row.pull_request.base}` : undefined}
+                  >
                     {row.tier === "conflicting"
                       ? `Conflicts with ${row.pull_request.base}`
                       : row.ci === "failing"

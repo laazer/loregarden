@@ -51,16 +51,14 @@
   min-width: 0;
 }
 
+/* The first child starts from nothing, so whatever follows it keeps its full
+   width without `flex: none`, which would also catch a line's only child. */
 .home-run-line > :first-child {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.home-run-line > :last-child {
-  flex: none;
 }
 
 .home-run-title {

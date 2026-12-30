@@ -182,6 +182,14 @@
   white-space: nowrap;
 }
 
+/* It can name a home milestone: the row's title keeps the larger share. */
+.initiative-milestone > .initiative-ws-pill {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .initiative-attach {
   display: flex;
   gap: 8px;

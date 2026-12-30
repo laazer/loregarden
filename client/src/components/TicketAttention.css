@@ -38,13 +38,17 @@
 
 /* Leaf-shaped, like the primary buttons (`--leaf`): the label is the app's own
    mark, not a generic pill. */
+/* It can name a base branch, so it is capped. */
 .attn-label {
   flex: none;
+  max-width: 45%;
   padding: 4px 12px;
   border-radius: var(--leaf);
   font-size: var(--fs-micro);
   font-weight: 600;
   line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--txm);
   background: var(--bg3);

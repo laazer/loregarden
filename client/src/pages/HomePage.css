@@ -348,7 +348,7 @@
 
 /* The chip column is one width, so titles start on one line. */
 .home-needs-row {
-  grid-template-columns: 84px minmax(0, 1fr) auto;
+  grid-template-columns: 84px minmax(0, 1fr) fit-content(45%);
 }
 
 .home-needs-row .status-chip {
@@ -395,6 +395,8 @@
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--txl);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

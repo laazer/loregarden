@@ -146,7 +146,9 @@ export function HomeNeedsYou({
                     <span className="home-needs-count">×{row.count}</span>
                   ) : null}
                 </span>
-                <span className="home-needs-where">{row.where}</span>
+                <span className="home-needs-where" title={row.where}>
+                  {row.where}
+                </span>
                 <span className="home-needs-act" aria-hidden="true">
                   {row.kind === "approval"
                     ? row.count > 1

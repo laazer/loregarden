@@ -277,8 +277,11 @@ a.prp-check-name:focus-visible {
   text-decoration: underline;
 }
 
+/* A cleanup step's outcome is a sentence, so it wraps beside its name. */
 .prp-outcome {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 65%;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--prp-tone);
