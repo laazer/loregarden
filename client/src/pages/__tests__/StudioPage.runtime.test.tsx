@@ -29,6 +29,8 @@ jest.mock("../../api/client", () => {
       studioDefaults: jest.fn(),
       mcpServers: jest.fn(),
       studioAgents: jest.fn(),
+      studioAgentRules: jest.fn(),
+      studioAgentRuleBreaks: jest.fn(),
       studioAgentRunRecord: jest.fn(),
       studioWorkflows: jest.fn(),
       skills: jest.fn(),
@@ -87,6 +89,8 @@ function mockStudioApis() {
     },
   ] as unknown as StudioAgent[]);
   mockedApi.studioAgentRunRecord.mockResolvedValue({ agent_id: "reviewer", stages: [], recent: [] });
+  mockedApi.studioAgentRules.mockResolvedValue({ own_rules: [], every_agent_rules: [] });
+  mockedApi.studioAgentRuleBreaks.mockResolvedValue({ runs: [] });
   mockedApi.studioWorkflows.mockResolvedValue([]);
   mockedApi.skills.mockResolvedValue(["plan", "implement"]);
   mockedApi.workspaces.mockResolvedValue([]);
@@ -195,6 +199,37 @@ describe("Studio Agents Runtime (R8)", () => {
     expect(await screen.findByText("Runtime")).toBeInTheDocument();
     expect(screen.getAllByText("Runtime")).toHaveLength(1);
     expect(screen.getByLabelText("Default model").tagName).toBe("SELECT");
+  });
+
+  it("has no GateHandoffEditor and points gate and hand-off checks at the Rules tab", async () => {
+    await openRuntimeTab();
+    await screen.findByText("Runtime");
+    expect(screen.queryByText("Gate checks")).toBeNull();
+    expect(screen.queryByText(/Prompt text — nothing enforces it/)).toBeNull();
+    expect(screen.getByText("Gate and hand-off checks are on the Rules tab")).toBeInTheDocument();
+  });
+});
+
+describe("Studio Agents Rules tab (R4, D2)", () => {
+  it("selects Rules from ?tab=rules and places it after Overview", async () => {
+    renderStudio("/studio/agents/planner?tab=rules");
+    const tablist = await screen.findByRole("tablist", { name: "Planner sections" });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Rules",
+      "Instructions",
+      "Runtime & tools",
+      "Prompt",
+    ]);
+    expect(within(tablist).getByRole("tab", { name: "Rules" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("gives an unsaved duplicate no Rules tab", async () => {
+    renderStudio("/studio/agents/new");
+    await screen.findByRole("tab", { name: "Instructions" });
+    expect(screen.queryByRole("tab", { name: "Rules" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Overview" })).toBeNull();
   });
 });
 

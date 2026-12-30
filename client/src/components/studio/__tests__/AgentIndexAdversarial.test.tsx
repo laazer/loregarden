@@ -31,6 +31,19 @@ import { MemoryRouter } from "react-router-dom";
 import type { AgentRunStats, StudioAgent } from "../../../api/types";
 import { AgentIndex } from "../AgentIndex";
 
+type RuleBreaksQuery = {
+  data: Record<string, number> | undefined;
+  isPending: boolean;
+  isError: boolean;
+  error: Error | null;
+  refetch: jest.Mock;
+};
+
+/** AgentIndex does not accept ruleBreaks until implement; tests still pin the prop. */
+type AgentIndexProps = ComponentProps<typeof AgentIndex> & {
+  ruleBreaks?: RuleBreaksQuery;
+};
+
 function agent(slug: string, extra: Partial<StudioAgent> = {}): StudioAgent {
   return { slug, name: slug, description: "", built_in: true, ...extra } as StudioAgent;
 }
@@ -115,10 +128,11 @@ function failed() {
   };
 }
 
-function renderIndex(overrides: Partial<ComponentProps<typeof AgentIndex>> = {}) {
-  const props: ComponentProps<typeof AgentIndex> = {
+function renderIndex(overrides: Partial<AgentIndexProps> = {}) {
+  const props: AgentIndexProps = {
     agents: ok(AGENTS),
     stats: ok(STATS),
+    ruleBreaks: ok({}),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,

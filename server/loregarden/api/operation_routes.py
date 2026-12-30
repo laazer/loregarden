@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
+from loregarden.services.agent_rules.view import AgentRulesNotFound
 from loregarden.services.capacity.capacity_priority import LeaseNotWaiting
 from loregarden.services.capacity.docker_leases import UnknownLease
 from loregarden.services.dependency_hold import DependencyHold
@@ -73,6 +74,7 @@ class _Status(NamedTuple):
 _STATUSES: Mapping[type[Exception], _Status] = {
     OperationUnavailable: _Status(404),
     TicketNotFound: _Status(404, when_empty="Ticket not found"),
+    AgentRulesNotFound: _Status(404),
     RunNotFound: _Status(404),
     PlanNotFound: _Status(404),
     # 409, as on the ticket routes: the same request with

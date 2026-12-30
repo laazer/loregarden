@@ -51,6 +51,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     WorkflowTemplateVersion,
 )
+from loregarden.services.agent_rules.fill import drop_own_rows, fill_missing, refresh_gate_handoff
 from loregarden.services.mcp_registry import registered_mcp_server_names
 from loregarden.services.skill_service import SkillService
 from loregarden.services.studio_agent_config import (
@@ -683,6 +684,7 @@ class StudioService:
         _write_agent_version(self.session, agent, created_by="studio-ui")
         self.session.commit()
         self.session.refresh(agent)
+        fill_missing(self.session)
         return self._agent_view_with_warnings(agent)
 
     def update_agent(self, slug: str, body: StudioAgentUpdate) -> StudioAgentView:
@@ -724,6 +726,9 @@ class StudioService:
         record_agents_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(agent)
+        if "gate_checks_json" in values or "handoff_checks_json" in values:
+            refresh_gate_handoff(self.session, agent)
+            self.session.commit()
         return self._agent_view_with_warnings(agent)
 
     def delete_agent(self, slug: str) -> None:
@@ -748,6 +753,7 @@ class StudioService:
         ).all():
             self.session.delete(version)
         self.session.flush()
+        drop_own_rows(self.session, slug)
         self.session.delete(agent)
         self.session.commit()
 
@@ -914,6 +920,8 @@ class StudioService:
         record_agents_matching_files(self.session.connection())
         self.session.commit()
         self.session.refresh(agent)
+        refresh_gate_handoff(self.session, agent)
+        self.session.commit()
         return self._agent_view_with_warnings(agent)
 
     def list_workflows(self) -> list[StudioWorkflowView]:

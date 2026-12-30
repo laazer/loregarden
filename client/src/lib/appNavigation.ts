@@ -178,13 +178,14 @@ export function studioResourcePath(section: StudioSection, resourceId: string): 
   return `${studioPath(section)}/${encodeURIComponent(resourceId)}`;
 }
 
-export function studioAgentPath(slug: string): string {
-  return studioResourcePath("agents", slug);
+export function studioAgentPath(slug: string, tab?: string): string {
+  const path = studioResourcePath("agents", slug);
+  return tab ? `${path}?tab=${encodeURIComponent(tab)}` : path;
 }
 
 /** An agent's Instructions, open on its prompt beside its file. */
 export function studioAgentComparePath(slug: string): string {
-  return `${studioAgentPath(slug)}?tab=instructions&view=compare`;
+  return `${studioAgentPath(slug, "instructions")}&view=compare`;
 }
 
 export function studioSkillPath(slug: string): string {

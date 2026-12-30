@@ -16,6 +16,7 @@ from loregarden.models.domain import (
     StudioWorkflowCreate,
     StudioWorkflowUpdate,
 )
+from loregarden.services.agent_rules.fill import fill_missing
 from loregarden.services.agent_run_record import AgentRunRecord, agent_run_record
 from loregarden.services.agent_run_stats import AgentRunStats, agent_run_stats
 from loregarden.services.exit_actions import requirement_catalog
@@ -87,7 +88,13 @@ def generate_studio_agent(
 
 @router.get("/agents")
 def list_studio_agents(session: Session = Depends(get_session)) -> list[dict]:
+    fill_missing(session)
     return [item.model_dump() for item in StudioService(session).list_agents()]
+
+
+@router.get("/agent-rule-breaks")
+def list_agent_rule_breaks(session: Session = Depends(get_session)) -> dict:
+    return run_rest_operation(session, OperationId.AGENT_RULE_BREAK_INDEX, {})
 
 
 @router.get("/agent-run-stats")
@@ -102,6 +109,20 @@ def get_agent_run_record(agent_id: str, session: Session = Depends(get_session))
     """Where and why one agent fails, for its page in Agent Studio. Keyed by
     agent id, as runs record it, so an agent deleted since still answers."""
     return agent_run_record(session, agent_id)
+
+
+@router.get("/agents/{slug}/rules")
+def get_studio_agent_rules(slug: str, session: Session = Depends(get_session)) -> dict:
+    return run_rest_operation(session, OperationId.AGENT_RULES_VIEW, {"slug": slug})
+
+
+@router.get("/agents/{slug}/rules/{rule_id}/breaks")
+def get_studio_agent_rule_breaks(
+    slug: str, rule_id: str, session: Session = Depends(get_session)
+) -> dict:
+    return run_rest_operation(
+        session, OperationId.AGENT_RULE_BREAKS, {"slug": slug, "rule_id": rule_id}
+    )
 
 
 @router.get("/agents/{slug}")

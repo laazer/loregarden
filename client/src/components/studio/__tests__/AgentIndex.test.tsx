@@ -13,9 +13,13 @@
  * Column order, pinned by position rather than by header copy. Seven headers;
  * the first is the agent name, which each body row carries as its rowheader, so
  * `cells()` (the row's `<td>`s) is indexed from the second:
- *   th Agent · 0 Runs · 1 Not clean · 2 rate + interval · 3 dominant rung ·
+ *   th Agent · 0 Runs · 1 Rule breaks · 2 rate + interval · 3 dominant rung ·
  *   4 fails most at · 5 last run
  */
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -24,6 +28,19 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { AgentRunStats, StudioAgent } from "../../../api/types";
 import { AgentIndex } from "../AgentIndex";
+
+type RuleBreaksQuery = {
+  data: Record<string, number> | undefined;
+  isPending: boolean;
+  isError: boolean;
+  error: Error | null;
+  refetch: jest.Mock;
+};
+
+/** AgentIndex does not accept ruleBreaks until implement; tests still pin the prop. */
+type AgentIndexProps = ComponentProps<typeof AgentIndex> & {
+  ruleBreaks?: RuleBreaksQuery;
+};
 
 function agent(slug: string, extra: Partial<StudioAgent> = {}): StudioAgent {
   return { slug, name: slug, description: "", built_in: true, ...extra } as StudioAgent;
@@ -102,10 +119,19 @@ function failed() {
   return { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("boom"), refetch: jest.fn() };
 }
 
-function renderIndex(overrides: Partial<ComponentProps<typeof AgentIndex>> = {}) {
-  const props: ComponentProps<typeof AgentIndex> = {
+const RULE_BREAKS: Record<string, number> = {
+  repair: 4,
+  ticket_scoper: 1,
+  python_reviewer: 0,
+  "my-agent": 0,
+  blog_post: 0,
+};
+
+function renderIndex(overrides: Partial<AgentIndexProps> = {}) {
+  const props: AgentIndexProps = {
     agents: ok(AGENTS),
     stats: ok(STATS),
+    ruleBreaks: ok(RULE_BREAKS),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,
@@ -147,11 +173,26 @@ describe("the table", () => {
     expect(headers.flatMap((h) => [...h.querySelectorAll("button")])).toHaveLength(6);
   });
 
-  it("counts the not-clean runs in their own column", () => {
+  it("replaces Not clean with a Rule breaks column linking to the Rules tab", () => {
     renderIndex();
 
-    expect(cells("repair")[1]).toHaveTextContent("133");
-    expect(cells("python_reviewer")[1]).toHaveTextContent("0");
+    expect(screen.getByRole("columnheader", { name: "Rule breaks" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Not clean" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Not-clean rate" })).toBeInTheDocument();
+    const repair = within(cells("repair")[1]).getByRole("link");
+    expect(repair).toHaveTextContent("4");
+    expect(repair).toHaveAttribute("href", "/studio/agents/repair?tab=rules");
+    const never = within(cells("blog_post")[1]).getByRole("link");
+    expect(never).toHaveTextContent("0");
+    expect(never).toHaveAttribute("href", "/studio/agents/blog_post?tab=rules");
+  });
+
+  it("sorts Rule breaks descending on the first click", async () => {
+    renderIndex();
+    const header = screen.getByRole("columnheader", { name: "Rule breaks" });
+    await userEvent.click(within(header).getByRole("button"));
+    expect(header).toHaveAttribute("aria-sort", "descending");
+    expect(slugs()[0]).toBe("repair");
   });
 
   it("names the dominant non-clean rung and how often it happened", () => {
@@ -313,6 +354,29 @@ describe("the five states", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Agents didn’t load");
   });
 
+  it("warns when Rule-break counts fail and prints an em dash in that column", async () => {
+    const ruleBreaks = failed();
+    renderIndex({ ruleBreaks });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Rule-break counts did not load");
+    expect(cells("repair")[1]).toHaveTextContent("—");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(ruleBreaks.refetch).toHaveBeenCalled();
+  });
+
+  it("says Rule-break counts are loading, apart from the failed em dash", () => {
+    renderIndex({
+      ruleBreaks: { data: undefined, isPending: true, isError: false, isFetching: false, error: null, refetch: jest.fn() },
+    });
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading rule-break counts…");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(cells("repair")[1]).toHaveTextContent("Loading…");
+    expect(cells("repair")[1]).toHaveAttribute("aria-busy", "true");
+    expect(cells("repair")[1]).not.toHaveTextContent("—");
+    expect(within(cells("repair")[1]).queryByRole("link")).toBeNull();
+  });
+
   it("still lists every agent when only the outcomes fail, so the editor stays one click away", async () => {
     const stats = failed();
     renderIndex({ stats });
@@ -362,6 +426,16 @@ describe("the keyboard and the one action control", () => {
     );
   });
 
+  it("follows a Rule breaks link to the Rules tab from the keyboard", async () => {
+    const user = userEvent.setup();
+    renderIndex();
+    const link = within(cells("blog_post")[1]).getByRole("link");
+    link.focus();
+    expect(link).toHaveFocus();
+    expect(link).toHaveAttribute("href", "/studio/agents/blog_post?tab=rules");
+    await user.keyboard("{Enter}");
+  });
+
   it("puts every sort control on a real button inside its header cell", () => {
     // The surface is read-only, so nothing is disabled and nothing needs a
     // double-submit guard; what it does need is to be reachable by tab.
@@ -381,5 +455,24 @@ describe("the keyboard and the one action control", () => {
     renderIndex();
 
     expect(within(table()).getAllByRole("row")).toHaveLength(AGENTS.length + 1);
+  });
+
+  it("keeps sort labels on one line so Last run cannot squeeze at 1024px", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../StudioIndex.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*white-space:\s*nowrap/);
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*overflow:\s*hidden/);
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
+  it("keeps Mostly and Fails most at wide enough that a rung name does not break mid-word", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../AgentIndex.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.agent-index-category\s*\{[^}]*min-width:\s*6\.5rem/);
+    expect(css).toMatch(/\.agent-index-category\s*\{[^}]*overflow-wrap:\s*break-word/);
   });
 });

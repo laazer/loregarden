@@ -205,15 +205,16 @@ describe("agentIndex ranking and the alert", () => {
     expect(isFailureAlert(row)).toBe(false);
   });
 
-  it("sorts by name, by runs, and by the not-clean count", () => {
+  it("sorts by name, by runs, and by the rule-break count", () => {
     const rows = agentIndexRows(
       [agent("b"), agent("a"), agent("c")],
       [stat("b", { runs: 5, not_clean: 1 }), stat("c", { runs: 9, not_clean: 4 })],
+      { b: 1, c: 4 },
     );
 
     expect(names(sortAgentRows(rows, "name", "ascending"))).toEqual(["a", "b", "c"]);
     expect(names(sortAgentRows(rows, "runs", "descending"))).toEqual(["c", "b", "a"]);
-    expect(names(sortAgentRows(rows, "notClean", "descending"))).toEqual(["c", "b", "a"]);
+    expect(names(sortAgentRows(rows, "ruleBreaks", "descending"))).toEqual(["c", "b", "a"]);
   });
 
   it("filters on name, slug and description", () => {

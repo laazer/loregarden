@@ -2,6 +2,7 @@
 
 .studio-index {
   padding: 22px 24px;
+  overflow-x: auto;
   overflow-y: auto;
   min-height: 0;
   flex: 1;
@@ -101,6 +102,11 @@
 .studio-index-sort {
   font: inherit;
   color: inherit;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .studio-index-table th.num .studio-index-sort {

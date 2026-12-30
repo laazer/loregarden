@@ -40,13 +40,16 @@ export interface AgentIndexRow {
   lastRunAt: string | null;
   /** Where it fails most, and how often; null with no failure. */
   worstStage: { stage: string; failed: number } | null;
+  /** Unstopped rule breaks; 0 when none, including a never-run agent. */
+  ruleBreaks: number;
 }
 
-export type AgentSortKey = "name" | "runs" | "notClean" | "rate" | "worst" | "lastRun";
+export type AgentSortKey = "name" | "runs" | "ruleBreaks" | "rate" | "worst" | "lastRun";
 
 export function agentIndexRows(
   agents: readonly StudioAgent[],
   stats: readonly AgentRunStats[],
+  ruleBreaks: Readonly<Record<string, number>> = {},
 ): AgentIndexRow[] {
   const byId = new Map(stats.map((row) => [row.agent_id, row]));
   return agents.map((agent) => {
@@ -57,6 +60,7 @@ export function agentIndexRows(
       graded: row?.graded ?? 0,
       ungraded: row?.ungraded ?? 0,
       notClean: row?.not_clean ?? 0,
+      ruleBreaks: ruleBreaks[agent.slug] ?? 0,
       rate: row?.observed_rate ?? null,
       lowerBound: row?.lower_bound ?? null,
       upperBound: row?.upper_bound ?? null,
@@ -104,7 +108,7 @@ function unranked(row: AgentIndexRow): number {
 const COMPARE: Record<AgentSortKey, (a: AgentIndexRow, b: AgentIndexRow) => number> = {
   name: (a, b) => a.agent.name.localeCompare(b.agent.name),
   runs: (a, b) => a.runs - b.runs,
-  notClean: (a, b) => a.notClean - b.notClean,
+  ruleBreaks: (a, b) => a.ruleBreaks - b.ruleBreaks,
   // The credible lower bound, never the mean and never the interval's width: a
   // wide interval is less evidence, not a worse agent.
   rate: (a, b) => (a.lowerBound ?? 0) - (b.lowerBound ?? 0),

@@ -33,6 +33,7 @@ import { readAgentDeleteRefusal, resolveWorkflowDestination, type AgentDeleteRef
 import { agentUpdateBody, draftFromAgent, EMPTY_AGENT, type AgentDraft } from "./agentDraft";
 import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
+import { AgentRulesTab } from "./AgentRulesTab";
 import { AgentPreviewContent } from "./AgentPreviewContent";
 import { agentPrompt, refreshPrompt, roleFileTag } from "./promptRecord";
 import { PromptSaveDialog } from "./PromptSaveDialog";
@@ -40,12 +41,13 @@ import { RecordTag, StudioEditorShell, type EditorTab } from "./StudioEditorShel
 
 const EXISTING_TABS: EditorTab<AgentTab>[] = [
   { id: "overview", label: "Overview" },
+  { id: "rules", label: "Rules" },
   { id: "instructions", label: "Instructions" },
   { id: "runtime", label: "Runtime & tools" },
   { id: "prompt", label: "Prompt" },
 ];
-/** A duplicate not yet saved has no runs to show. */
-const NEW_TABS = EXISTING_TABS.filter((tab) => tab.id !== "overview");
+/** A duplicate not yet saved has no runs or stored rules to show. */
+const NEW_TABS = EXISTING_TABS.filter((tab) => tab.id !== "overview" && tab.id !== "rules");
 
 /** The tab the URL names; a saved agent opens on its Overview, a duplicate on what to change. */
 function tabFromSearch(slug: string | null, params: URLSearchParams): AgentTab {
@@ -68,8 +70,8 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
   // versioned); kept so a locked agent still renders as a read view.
   const readOnly = Boolean(agent?.read_only);
 
-  const [draft, setDraft] = useState<AgentDraft>({ ...EMPTY_AGENT });
   const [searchParams, setSearchParams] = useSearchParams();
+  const [draft, setDraft] = useState<AgentDraft>({ ...EMPTY_AGENT });
   const [newTab, setNewTab] = useState<AgentTab>("instructions");
   const tab = slug ? tabFromSearch(slug, searchParams) : newTab;
   const comparing = searchParams.get("view") === "compare";
@@ -83,6 +85,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     setSearchParams(params, { replace: true });
   };
   const [askReason, setAskReason] = useState(false);
+  const [breaksRuleId, setBreaksRuleId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // Set the moment the operator confirms, not when the mutation reports itself
   // pending: react-query flips `isPending` a microtask later, and an Escape
@@ -103,6 +106,16 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     queryFn: () => api.studioAgentRunRecord(slug!),
     enabled: Boolean(slug),
   });
+  const rules = useQuery({
+    queryKey: ["studio-agent-rules", slug],
+    queryFn: () => api.studioAgentRules(slug!),
+    enabled: Boolean(slug) && tab === "rules",
+  });
+  const breaks = useQuery({
+    queryKey: ["studio-agent-rule-breaks", slug, breaksRuleId],
+    queryFn: () => api.studioAgentRuleBreaks(slug!, breaksRuleId!),
+    enabled: Boolean(slug && breaksRuleId),
+  });
 
   // Hydrate on a selection or a new saved version, not on every refetch of the
   // list (a new object each time), which would discard unsaved edits. An
@@ -120,6 +133,9 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     setDeleteRefusal(null);
     setConfirmDelete(false);
   }, [slug]);
+
+  // Leaving the Rules tab, by Back as well as by its own controls, closes its dialog.
+  useEffect(() => setBreaksRuleId(null), [slug, tab]);
 
   // The refusal stands until the operator acts: keyed on the draft's identity,
   // so a field added later cannot forget to clear it.
@@ -286,6 +302,15 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       />
 
       {tab === "overview" && agent ? <AgentOverview agent={agent} record={record} dirty={dirty} onEdit={(next) => openTab(next)} /> : null}
+      {tab === "rules" && slug ? (
+        <AgentRulesTab
+          slug={slug}
+          rules={rules}
+          breaks={breaks}
+          onOpenBreaks={setBreaksRuleId}
+          onCloseBreaks={() => setBreaksRuleId(null)}
+        />
+      ) : null}
       {tab === "instructions" ? (
         <AgentInstructionsTab
           draft={draft}
