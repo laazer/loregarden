@@ -358,6 +358,46 @@ def test_gate_studio_edit_shows_on_the_next_rules_read(client: TestClient):
             assert row["stopped_by"] == "Nothing"
 
 
+def test_planner_rules_show_the_joined_premises_sentence(client: TestClient):
+    # Criterion 9 / R15: the row that used to end `a list of` is the joined sentence.
+    client.get("/api/studio/agents")
+    texts = [row["text"] for row in _rules(client, "planner")["own_rules"]]
+    joined = (
+        "The plan artifact's content must carry premises_checked, a list of "
+        '{"claim", "checked", "holds", "correction"}: checked is where you looked '
+        "(file:line, a command). The attach is refused without it."
+    )
+    assert joined in texts
+    assert "The plan artifact's content must carry `premises_checked`, a list of" not in texts
+    assert not any(text.endswith("a list of") for text in texts)
+
+
+def test_every_agent_rules_show_the_joined_stdio_sentence(client: TestClient):
+    client.get("/api/studio/agents")
+    texts = [row["text"] for row in _rules(client, "planner")["every_agent_rules"]]
+    joined = (
+        'Config uses "type": "stdio" or "type": "http" — never a bare url alone '
+        "(Claude Code schema validation fails)."
+    )
+    assert joined in texts
+    assert not any(text.endswith("(Claude Code") for text in texts)
+
+
+def test_planner_and_every_agent_prompt_rows_show_neither_bold_nor_backtick(
+    client: TestClient,
+):
+    # Planner omits chat-only embeds; triage lists them.
+    client.get("/api/studio/agents")
+    prompt_kinds = {"role_body", "every_agent_embed", "checkout_file"}
+    dirty = [
+        row["text"]
+        for slug in ("planner", "triage")
+        for row in _all_rows(_rules(client, slug))
+        if row.get("source_kind") in prompt_kinds and ("**" in row["text"] or "`" in row["text"])
+    ]
+    assert dirty == []
+
+
 def test_prompt_patch_does_not_rewrite_role_body_rows(client: TestClient):
     client.get("/api/studio/agents")
     before = [

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from loregarden.agents.guard_coverage import RuntimeGuard
-from loregarden.models.domain import AgentRule, StudioAgent, StudioAgentUpdate, Workspace
+from loregarden.models.domain import AgentRule, StudioAgent, StudioAgentUpdate, Workspace, utcnow
 from loregarden.services.seed import seed_database
 from loregarden.services.studio_service import StudioService
 from sqlmodel import Session, select
@@ -288,3 +289,255 @@ def test_stage_only_agent_every_agent_rows_omit_chat_only_embed_lines(session):
     assert any(text.startswith("Never tell the operator something is fixed") for text in triage), (
         "triage runs chat and must still receive the chat posture line"
     )
+
+
+# --- R15 first fill and one-time repair of already-stored prompt text ---
+
+PREMISES_FRAGMENT = "The plan artifact's content must carry `premises_checked`, a list of"
+PREMISES_SENTENCE = (
+    "The plan artifact's content must carry premises_checked, a list of "
+    '{"claim", "checked", "holds", "correction"}: checked is where you looked '
+    "(file:line, a command). The attach is refused without it."
+)
+MCP_FRAGMENT = (
+    'Config uses `"type": "stdio"` or `"type": "http"` — never a bare `url` alone (Claude Code'
+)
+MCP_STDIO_SENTENCE = (
+    'Config uses "type": "stdio" or "type": "http" — never a bare url alone '
+    "(Claude Code schema validation fails)."
+)
+INDEPENDENT_SENTENCE = (
+    "All tasks must be independent and executable once dependencies are satisfied."
+)
+
+
+def _prompt_texts(session, slug: str) -> set[str]:
+    own = {
+        row.text
+        for row in own_rows(session, slug)
+        if str(getattr(row.source_kind, "value", row.source_kind)) == "role_body"
+    }
+    every = {
+        row.text
+        for row in every_agent_rows(session)
+        if str(getattr(row.source_kind, "value", row.source_kind))
+        in {"every_agent_embed", "checkout_file"}
+    }
+    return own | every
+
+
+def test_first_fill_stores_the_joined_planner_premises_sentence(session):
+    fill_missing(session)
+    texts = {row.text for row in own_rows(session, "planner")}
+    assert PREMISES_SENTENCE in texts
+    assert PREMISES_FRAGMENT not in texts
+
+
+def test_first_fill_stores_the_joined_mcp_stdio_sentence(session):
+    fill_missing(session)
+    texts = {row.text for row in every_agent_rows(session)}
+    assert MCP_STDIO_SENTENCE in texts
+    assert MCP_FRAGMENT not in texts
+
+
+def test_first_fill_strips_bold_markers_from_the_planner_independent_row(session):
+    fill_missing(session)
+    texts = {row.text for row in own_rows(session, "planner")}
+    assert INDEPENDENT_SENTENCE in texts
+    assert (
+        "All tasks must be **independent** and executable once dependencies are satisfied."
+        not in texts
+    )
+
+
+def test_first_fill_prompt_rows_show_neither_bold_nor_backtick_markers(session):
+    fill_missing(session)
+    dirty = [text for text in _prompt_texts(session, "planner") if "**" in text or "`" in text]
+    assert dirty == []
+
+
+def test_create_agent_fills_a_wrapped_marked_item_as_one_stripped_sentence(session):
+    from loregarden.models.domain.schemas import StudioAgentCreate
+
+    StudioService(session).create_agent(
+        StudioAgentCreate(
+            slug="rules-wrap-probe",
+            name="Rules Wrap Probe",
+            role_body="- Never store **markers** or a wrapped\n  continuation.\n",
+        )
+    )
+    rows = own_rows(session, "rules-wrap-probe")
+    assert any(row.text == "Never store markers or a wrapped continuation." for row in rows)
+    assert not any("**" in row.text or "`" in row.text for row in rows)
+
+
+def test_checkout_first_fill_joins_a_wrapped_instruction_item(session):
+    checkout = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+    path = Path(checkout.repo_path) / "CLAUDE.md"
+    path.write_text(
+        "- Never skip\n  hooks on a wrapped checkout line.\n",
+        encoding="utf-8",
+    )
+    fill_missing(session)
+    texts = {
+        row.text
+        for row in every_agent_rows(session)
+        if str(getattr(row.source_kind, "value", row.source_kind)) == "checkout_file"
+    }
+    assert "Never skip hooks on a wrapped checkout line." in texts
+    assert "Never skip" not in texts
+
+
+def test_fill_missing_repairs_already_stored_pre_r15_prompt_text(session):
+    # R15: fill_missing skips an agent that already has own rows, so extractor
+    # change alone leaves the live tab wrong. Mutation: repairing only empty fills.
+    fill_missing(session)
+    row = next(
+        item
+        for item in own_rows(session, "planner")
+        if item.text in {PREMISES_FRAGMENT, PREMISES_SENTENCE} or "premises_checked" in item.text
+    )
+    row.text = PREMISES_FRAGMENT
+    session.add(row)
+    session.commit()
+    fill_missing(session)
+    texts = {item.text for item in own_rows(session, "planner")}
+    assert PREMISES_SENTENCE in texts
+    assert PREMISES_FRAGMENT not in texts
+
+
+def test_fill_missing_repairs_already_stored_every_agent_embed_text(session):
+    fill_missing(session)
+    row = next(
+        item
+        for item in every_agent_rows(session)
+        if item.text in {MCP_FRAGMENT, MCP_STDIO_SENTENCE} or "never a bare" in item.text
+    )
+    row.text = MCP_FRAGMENT
+    session.add(row)
+    session.commit()
+    fill_missing(session)
+    texts = {item.text for item in every_agent_rows(session)}
+    assert MCP_STDIO_SENTENCE in texts
+    assert MCP_FRAGMENT not in texts
+
+
+def test_repair_does_not_insert_prompt_rows_the_old_extractor_missed(session):
+    # R15: do not insert prompt rows the old extractor missed.
+    fill_missing(session)
+    for row in own_rows(session, "planner"):
+        session.delete(row)
+    session.commit()
+    session.add(
+        AgentRule(
+            every_agent=False,
+            agent_slug="planner",
+            source_kind="role_body",
+            text=PREMISES_FRAGMENT,
+            stopped_by="Nothing",
+            created_at=utcnow(),
+        )
+    )
+    session.commit()
+    fill_missing(session)
+    texts = [row.text for row in own_rows(session, "planner")]
+    assert texts == [PREMISES_SENTENCE]
+
+
+def test_repair_leaves_a_stored_row_no_live_source_still_produces(session):
+    fill_missing(session)
+    session.add(
+        AgentRule(
+            every_agent=False,
+            agent_slug="planner",
+            source_kind="role_body",
+            text="A hand-kept row that must stay as stored.",
+            stopped_by="Nothing",
+            created_at=utcnow(),
+        )
+    )
+    session.commit()
+    fill_missing(session)
+    texts = {row.text for row in own_rows(session, "planner")}
+    assert "A hand-kept row that must stay as stored." in texts
+
+
+def test_repair_keeps_one_row_when_rewrite_collides_on_the_dedup_key(session):
+    fill_missing(session)
+    session.add(
+        AgentRule(
+            every_agent=False,
+            agent_slug="planner",
+            source_kind="role_body",
+            text=PREMISES_FRAGMENT,
+            stopped_by="Nothing",
+            created_at=utcnow(),
+        )
+    )
+    session.commit()
+    fill_missing(session)
+    matches = [
+        row.text
+        for row in own_rows(session, "planner")
+        if row.text in {PREMISES_FRAGMENT, PREMISES_SENTENCE}
+    ]
+    assert matches == [PREMISES_SENTENCE]
+
+
+def test_repair_does_not_rewrite_guard_folder_gate_or_handoff_texts(session):
+    fill_missing(session)
+    before = {
+        (row.source_kind, row.agent_slug, row.guard_key, row.text)
+        for row in own_rows(session, "backend_implementer")
+        + own_rows(session, "godot-ddd-migrator")
+        + every_agent_rows(session)
+        if str(getattr(row.source_kind, "value", row.source_kind))
+        in {"guard", "folder_limit", "gate_check", "handoff_check"}
+    }
+    row = next(
+        item
+        for item in own_rows(session, "planner")
+        if "premises_checked" in item.text or item.text == PREMISES_FRAGMENT
+    )
+    row.text = PREMISES_FRAGMENT
+    session.add(row)
+    session.commit()
+    fill_missing(session)
+    after = {
+        (row.source_kind, row.agent_slug, row.guard_key, row.text)
+        for row in own_rows(session, "backend_implementer")
+        + own_rows(session, "godot-ddd-migrator")
+        + every_agent_rows(session)
+        if str(getattr(row.source_kind, "value", row.source_kind))
+        in {"guard", "folder_limit", "gate_check", "handoff_check"}
+    }
+    assert after == before
+
+
+def test_repair_recomputes_needs_a_reviewer_from_the_repaired_text(session):
+    # A wrap can hide the judgment token on the continuation line.
+    fill_missing(session)
+    agent = session.exec(select(StudioAgent).where(StudioAgent.slug == "planner")).one()
+    agent.role_body = (agent.role_body or "") + "\n- Never\n  assume missing behavior.\n"
+    session.add(agent)
+    session.add(
+        AgentRule(
+            every_agent=False,
+            agent_slug="planner",
+            source_kind="role_body",
+            text="Never",
+            stopped_by="Nothing",
+            reviewer_only=False,
+            created_at=utcnow(),
+        )
+    )
+    session.commit()
+    fill_missing(session)
+    rows = [
+        row
+        for row in own_rows(session, "planner")
+        if row.text in {"Never", "Never assume missing behavior."}
+    ]
+    assert [row.text for row in rows] == ["Never assume missing behavior."]
+    assert rows[0].reviewer_only is True
+    assert rows[0].stopped_by == "Needs a reviewer"

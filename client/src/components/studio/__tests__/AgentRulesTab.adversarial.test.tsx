@@ -176,6 +176,27 @@ describe("wrong implementations the first suite would miss", () => {
     expect(findUsabilityProblems(container)).toEqual([]);
   });
 
+  it("prints stored Rule text as text, including markers the payload still carries — mutation: rendering markdown in the cell", () => {
+    // R15: AgentRulesTab prints row.text as text and does not render markdown.
+    // Criterion 9 is met by storing a stripped sentence; stripping only in the
+    // cell would hide a stored marker from the operator and from this assertion.
+    renderTab({
+      own_rules: [
+        {
+          id: "md",
+          text: "All tasks must be **independent** and call `fill_missing`.",
+          stopped_by: "Nothing",
+          broken_label: "Not measured",
+        },
+      ],
+      every_agent_rules: [],
+    });
+    expect(
+      screen.getByText("All tasks must be **independent** and call `fill_missing`."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("All tasks must be independent and call fill_missing.")).toBeNull();
+  });
+
   it("links a ticketless run with neither chat surface as run_code text", async () => {
     renderTab(
       {
