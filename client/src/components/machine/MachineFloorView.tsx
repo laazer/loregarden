@@ -25,8 +25,8 @@
  *    last successful update, the floor dimmed, and every character's activity
  *    rendered as "no current activity" so a stalled feed cannot read as twelve
  *    busy agents.
- *  - **error with nothing ever received** — a full pane in a `role="alert"`
- *    region, because otherwise a cold failure renders as a dimmed empty office
+ *  - **error with nothing ever received** — `LoadFailed` in the floor's place,
+ *    with no toast repeating it, because otherwise a cold failure renders as a dimmed empty office
  *    with a badge, which is exactly what empty must be distinguishable from.
  *  - **keyboard** — the list is the path to the floor: each row a tab stop in
  *    feed order, the characters carrying the same name with `tabIndex={-1}`.
@@ -41,19 +41,18 @@ import { hiveBodiesFromRuns, type HiveRunBody } from "../../lib/hive/runBodies";
 import { buildHiveWorld } from "../../lib/hive/worldModel";
 import { navigateToTicket } from "../../lib/useAppNavigation";
 import { useQueueStatus } from "../../state/QueueStatusContext";
-import { describeError, pushToast } from "../../state/toastStore";
+import { failureReason } from "../../lib/failureReason";
+import { pushToast } from "../../state/toastStore";
 import { useUiStore } from "../../state/uiStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { Button } from "../ui/Button";
 import { MachineFloorList, opensInbox } from "./MachineFloorList";
-import { NothingYet } from "../garden/GardenState";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./MachineFloorView.css";
 
 /** The question this surface answers, in the operator's own words. */
 export const MACHINE_FLOOR_QUESTION =
   "Who is working right now, and which of them is stuck waiting for you?";
-
-const LOAD_FAILURE = "Could not load the floor";
 
 /** Where a character's click came from, so focus goes back to it. */
 type Opener = { runId: string; origin: "row" | "character" };
@@ -66,7 +65,7 @@ function clockTime(at: number): string {
 }
 
 export function MachineFloorView() {
-  const { activeRuns, loading, error } = useQueueStatus();
+  const { activeRuns, loading, error, failure, reload } = useQueueStatus();
   const hiveSkin = useUiStore((s) => s.hiveSkin);
   const inboxOpen = useUiStore((s) => s.inboxOpen);
   const inboxFocusRun = useUiStore((s) => s.inboxFocusRun);
@@ -138,10 +137,10 @@ export function MachineFloorView() {
   useEffect(() => {
     const previous = reportedError.current;
     reportedError.current = error;
-    if (error && !previous) {
-      pushToast({ tone: "error", title: describeError(error, LOAD_FAILURE) });
+    if (error && !previous && !coldFailure) {
+      pushToast({ tone: "error", title: "The floor stopped updating", message: failureReason(failure) });
     }
-  }, [error]);
+  }, [error, failure, coldFailure]);
 
   const registerRow = useCallback((id: string, element: HTMLElement | null) => {
     if (element === null) rows.current.delete(id);
@@ -221,9 +220,7 @@ export function MachineFloorView() {
       </div>
 
       {coldFailure ? (
-        <p className="machine-floor__cold" role="alert">
-          {describeError(error, LOAD_FAILURE)}
-        </p>
+        <LoadFailed what="The floor" error={failure} onRetry={reload} />
       ) : (
         <>
           <p className="machine-floor__summary" data-testid="floor-summary">

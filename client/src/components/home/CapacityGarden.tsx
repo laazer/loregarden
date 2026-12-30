@@ -4,7 +4,6 @@ import type { CapacityPoolSummary, DockerLeaseRow } from "../../api/dockerTypes"
 import {
   bookedBy,
   formatCpus,
-  formatMemory,
   holderStatus,
   holderWarning,
   jobActivity,
@@ -173,32 +172,6 @@ export function CapacityGarden({
           ))}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-/** Memory is what the garden is watered with: a channel along it, filled as far as it is reserved. */
-export function MemoryBar({ host }: { host: CapacityPoolSummary }) {
-  const used = host.in_use.memory_mb;
-  const total = host.ceiling.memory_mb;
-  const text = `${formatMemory(used)} of ${formatMemory(total)} reserved`;
-  return (
-    <div className="plots-memory">
-      <span>Memory</span>
-      <span
-        className="plots-memory-bar"
-        role="meter"
-        aria-label="Memory"
-        aria-valuemin={0}
-        aria-valuemax={Math.max(total, used)}
-        aria-valuenow={used}
-        aria-valuetext={text}
-      >
-        <span style={{ width: `${total > 0 ? Math.min(100, (used / total) * 100) : 0}%` }} />
-      </span>
-      <span aria-hidden>
-        {formatMemory(used)} of {formatMemory(total)}
-      </span>
     </div>
   );
 }

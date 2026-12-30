@@ -33,6 +33,8 @@ import type {
   DockerCapacityStatus,
   DockerLeaseRow,
 } from "../api/dockerTypes";
+import { LoadFailed } from "./garden/GardenState";
+import { StaleReadNotice } from "./ui/StaleReadNotice";
 import { useLeaseRelease } from "../hooks/useLeaseRelease";
 import { ticketPath } from "../lib/appNavigation";
 import {
@@ -94,7 +96,7 @@ function PoolMeters({
           format={formatCpus}
         />
         <CapacityMeter
-          label={`${title} memory`}
+          label={`${title} memory reserved`}
           used={inUse.memory_mb}
           total={ceiling.memory_mb}
           format={formatMemory}
@@ -411,7 +413,7 @@ export function DockerQueueBoard({
   onChanged,
 }: {
   status: DockerCapacityStatus | null;
-  error: string;
+  error: unknown;
   loading: boolean;
   headerSlot?: ReactNode;
   /**
@@ -421,8 +423,8 @@ export function DockerQueueBoard({
   attention?: (ending: LeaseEnding) => ReactNode;
   /** More meters after the two pools' (the disk's, on the Machine page). */
   meters?: ReactNode;
-  /** Re-read the ledger after the board changed it. */
-  onChanged: () => void;
+  /** Re-read the ledger: after the board changed it, or after a failed read. */
+  onChanged: () => Promise<unknown>;
 }) {
   const { confirming, setConfirming, pendingId, confirm } = useLeaseRelease(status, onChanged);
   const attentionBand = attention?.({ onEnd: setConfirming, pendingId }) ?? null;
@@ -440,9 +442,11 @@ export function DockerQueueBoard({
         </div>
         {attentionBand}
         {meters}
-        <div className="queue-idle" role={loading ? "status" : undefined}>
-          {loading ? "Reading the ledger…" : error || "Capacity is unavailable."}
-        </div>
+        {loading ? (
+          <div className="queue-idle" role="status">Reading the ledger…</div>
+        ) : (
+          <LoadFailed line what="The capacity ledger" error={error} onRetry={onChanged} />
+        )}
       </div>
     );
   }
@@ -492,6 +496,13 @@ export function DockerQueueBoard({
         </div>
       </div>
 
+      {error ? (
+        <StaleReadNotice
+          lead="This may be out of date: the last re-read failed."
+          error={error}
+          fallback="The ledger gave no answer."
+        />
+      ) : null}
       {attentionBand}
 
       <PoolMeters title="Machine" summary={host} leasesLabel="slots" />

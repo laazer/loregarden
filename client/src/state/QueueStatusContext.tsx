@@ -61,6 +61,10 @@ export interface QueueStatusValue {
    * not be the same pixel — see `deriveAgentPresence`.
    */
   error: string | null;
+  /** What that failed read threw, for a surface that says why. */
+  failure: unknown;
+  /** Read again now; never rejects. */
+  reload: () => Promise<void>;
 
   /** Subscribe to forwarded queue events; returns an unsubscribe. */
   onQueueEvent: (listener: (event: QueueEvent) => void) => () => void;
@@ -80,6 +84,8 @@ const EMPTY_VALUE: QueueStatusValue = {
   isWebSocket: false,
   loading: false,
   error: null,
+  failure: null,
+  reload: async () => {},
   onQueueEvent: () => () => {},
 };
 
@@ -155,6 +161,8 @@ export function QueueStatusProvider({ children }: { children: ReactNode }) {
       isWebSocket: status.isWebSocket,
       loading: status.loading,
       error: status.error,
+      failure: status.failure,
+      reload: status.reload,
       onQueueEvent,
     }),
     [workspaces.data, workspaces.isLoading, status, onQueueEvent],

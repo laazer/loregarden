@@ -16,14 +16,14 @@ import { useCallback, useEffect, useState } from "react";
 
 import { dockerApi } from "../api/dockerApi";
 import type { DockerCapacityStatus } from "../api/dockerTypes";
-import { describeError } from "../state/toastStore";
 
 /** While the tab is open the ledger is worth re-reading; it is closed the rest of the time. */
 const REFRESH_MS = 10_000;
 
 export interface DockerCapacityState {
   status: DockerCapacityStatus | null;
-  error: string;
+  /** What the last failed read threw, or null. */
+  error: unknown;
   loading: boolean;
   /** Settles when the read does; a failure lands in `error`, never as a rejection. */
   reload: () => Promise<void>;
@@ -31,15 +31,15 @@ export interface DockerCapacityState {
 
 export function useDockerCapacity(): DockerCapacityState {
   const [status, setStatus] = useState<DockerCapacityStatus | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
       setStatus(await dockerApi.capacity());
-      setError("");
+      setError(null);
     } catch (err) {
-      setError(describeError(err, "Failed to read docker capacity"));
+      setError(err);
     } finally {
       setLoading(false);
     }

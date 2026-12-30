@@ -308,7 +308,6 @@ describe("GateStudioPanel", () => {
   ];
 
   const FIX_THE_FILE = "Fix that file, then try again.";
-  const CHECK_THE_CONTROL_PLANE = "Check that the control plane is reachable, then try again.";
   const LEAD = "Gate settings for blobert could not be loaded.";
 
   /** A promise the test resolves, so an in-flight read can be asserted (AC5). */
@@ -418,7 +417,6 @@ describe("GateStudioPanel", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(FIX_THE_FILE);
     expect(alert.textContent).toContain(UNREADABLE_PROFILE_PATH);
-    expect(alert.textContent).not.toContain(CHECK_THE_CONTROL_PLANE);
   });
 
   // AC7(b). An aborted or offline request is what a down control plane looks
@@ -431,8 +429,12 @@ describe("GateStudioPanel", () => {
 
     const alert = await screen.findByRole("alert");
     const text = alert.textContent ?? "";
-    expect(text).toContain("Failed to fetch.");
-    expect(text).toContain(CHECK_THE_CONTROL_PLANE);
+    expect(text).toContain("Gate settings for blobert didn’t load");
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeEnabled();
+    // The raw words are kept, one step away.
+    expect(text).not.toContain("Failed to fetch");
+    fireEvent.click(within(alert).getByRole("button", { name: /^See the error/ }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Failed to fetch");
     // Neither the instruction being replaced nor any other way of telling them
     // to fix a file. The correct copy contains neither word, so this oracle can
     // be honest rather than banning a word the fix needs.
@@ -453,8 +455,9 @@ describe("GateStudioPanel", () => {
     renderAt("/studio/gates/blobert");
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(CHECK_THE_CONTROL_PLANE);
+    expect(alert.textContent).toContain("Gate settings for blobert didn’t load");
     expect(alert.textContent).not.toContain(FIX_THE_FILE);
+    expect(alert.textContent).not.toContain(UNREADABLE_PROFILE_PATH);
   });
 
   // AC2, adversarial. Every other fixture on this branch routes to `blobert`,
@@ -555,22 +558,31 @@ describe("GateStudioPanel", () => {
     expect(text).toContain(FIX_THE_FILE);
   });
 
-  // AC2, adversarial. The fallback is part of the pinned copy and no oracle
-  // above reaches it: every fixture throws an Error or an ApiError carrying a
-  // message. react-query rejects with whatever the promise rejected with, and
-  // a thrown non-Error lands on `describeError`'s `fallback` argument — so a
-  // branch that dropped the argument renders `describeError`'s own default,
-  // "Unexpected error", and passes everything else.
-  it("uses this branch's own fallback when the failure carries no message", async () => {
+  // AC2, adversarial. Every fixture above throws an Error or an ApiError
+  // carrying a message; react-query rejects with whatever the promise rejected
+  // with, so a thrown non-Error must still read as a failure to load.
+  it("still says what did not load when the failure carries no message", async () => {
     api.orchestrationProfile.mockRejectedValue({ nope: true });
     renderAt("/studio/gates/blobert");
 
     const alert = await screen.findByRole("alert");
     const text = alert.textContent ?? "";
-    expect(text).toContain("the request failed.");
-    expect(text).not.toContain("Unexpected error");
+    expect(text).toContain("Gate settings for blobert didn’t load");
+    expect(text).not.toContain("[object Object]");
     // Not an ApiError, so no status and no file was named.
-    expect(text).toContain(CHECK_THE_CONTROL_PLANE);
+    expect(text).not.toContain(FIX_THE_FILE);
+  });
+
+  it("offers the agents again when only their read failed, and keeps the gates", async () => {
+    api.studioAgents.mockRejectedValueOnce(new ApiError(500, "database is locked"));
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The agents’ own checks didn’t load");
+    expect(alert).not.toHaveTextContent("database is locked");
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   // AC1 + AC3, adversarial. `endSentence` returns "" for input that is empty

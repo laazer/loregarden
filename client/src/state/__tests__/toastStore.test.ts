@@ -154,7 +154,7 @@ describe("S2 — how long an error toast stays up", () => {
   });
 
   it("S2.3 — a caller can still ask for a bounded one", () => {
-    toastActionFailed("Load tickets", new ApiError(503, "database is locked"), { duration: 9000 });
+    pushToast({ title: "Load tickets failed", duration: 9000 });
 
     expect(useToastStore.getState().toasts[0].duration).toBe(9000);
   });

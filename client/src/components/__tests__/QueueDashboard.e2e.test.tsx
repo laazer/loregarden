@@ -78,6 +78,8 @@ const baseStatus: QueueStatusValue = {
   estimatedWaitSeconds: null,
   isWebSocket: true,
   error: null,
+  failure: null,
+  reload: async () => {},
   loading: false,
   // The whole dashboard is the shared slot pool — no per-workspace rail filter.
   workspaces: [{ id: 'ws-1', slug: 'loregarden', name: 'loregarden' }] as QueueStatusValue['workspaces'],

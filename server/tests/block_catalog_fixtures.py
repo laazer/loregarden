@@ -31,7 +31,6 @@ REAL_PACKAGE_NAME = "@lore-eden/ui"
 #: and its docblock is the usage contract the ticket argues a one-line label
 #: would not have replaced.
 ANCHOR_EXPORT = "ConfirmDialog"
-ANCHOR_MODULE_SUFFIX = "controls/dialog.tsx"
 
 
 def real_kit_root() -> Path:

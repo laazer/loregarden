@@ -2,12 +2,12 @@
  * How busy the machine is: a level, not a queue (spec R7). Nothing here feeds a
  * queue's state, and no queue adapter reads what this reads (spec R8).
  *
- * There is no machine-status endpoint: cpu and memory are the capacity ledger's
- * host pool, disk is the disk overview's one volume.
+ * There is no machine-status endpoint: cpu is the capacity ledger's host pool,
+ * memory the measurement served beside it, disk the disk overview's one volume.
  */
 
 import type { DiskOverview } from "../../api/diskTypes";
-import type { DockerCapacityStatus } from "../../api/dockerTypes";
+import type { DockerCapacityStatus, HostMemory } from "../../api/dockerTypes";
 import { unavailableReasonOf } from "./sourceRead";
 import type { MachineLevel, ResourceLevel, SourceRead } from "./types";
 
@@ -18,6 +18,12 @@ function level(used: number, total: number, basis: string): ResourceLevel {
 
 function unavailable(reason: string): ResourceLevel {
   return { kind: "unavailable", reason };
+}
+
+/** The same measurement Home's memory bar draws, not what leases booked. */
+function memoryLevel({ total_mb, used_mb, error }: HostMemory): ResourceLevel {
+  if (total_mb === null || used_mb === null) return unavailable(error || "memory not measured");
+  return level(used_mb, total_mb, "measured in use, reserved or not");
 }
 
 function hostLevels(read: SourceRead<DockerCapacityStatus>): Pick<MachineLevel, "cpu" | "memory"> {
@@ -32,7 +38,7 @@ function hostLevels(read: SourceRead<DockerCapacityStatus>): Pick<MachineLevel, 
   const host = status.host;
   return {
     cpu: level(host.in_use.cpus + host.external_cpus, host.ceiling.cpus, "ledger plus outside load"),
-    memory: level(host.in_use.memory_mb, host.ceiling.memory_mb, "booked by leases, not measured"),
+    memory: memoryLevel(host.memory),
   };
 }
 

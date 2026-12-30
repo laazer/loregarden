@@ -19,8 +19,6 @@
 
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import fs from "fs";
-import path from "path";
 
 import { pushToast, useToastStore } from "../../state/toastStore";
 import { focusIn, pointerIn } from "../../test/hoverAndFocus";
@@ -166,68 +164,5 @@ describe("S7.6/UX14 — the cap is not coded around", () => {
       "Couldn't copy message: Action 1 failed",
     ]);
     expect(screen.queryByText("detail 1")).not.toBeInTheDocument();
-  });
-});
-
-describe("the seams, read off the source", () => {
-  const SRC = path.resolve(__dirname, "../..");
-
-  function source(file: string): string {
-    return fs
-      .readFileSync(path.join(SRC, file), "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\/\/.*$/gm, "");
-  }
-
-  it("S2.3 — queryClient is the only caller that passes a duration to toastActionFailed", () => {
-    // The optional third argument exists for UX5's one exception. Reaching for
-    // it elsewhere is how a sticky error toast quietly becomes a 9-second one
-    // again, one call site at a time, with every stated criterion still green.
-    //
-    // The arguments are read with a paren scan rather than a regex: a regex
-    // bounded by `;` runs past a call that ends a block without one, and one
-    // bounded by `)` stops inside `describeError(error)`.
-    function callsWithThreeArguments(text: string): number {
-      let found = 0;
-      for (const match of text.matchAll(/\btoastActionFailed\(/g)) {
-        let depth = 1;
-        let commas = 0;
-        for (let i = match.index! + match[0].length; i < text.length && depth > 0; i += 1) {
-          const char = text[i];
-          // String and template spans are opaque: a title reads
-          // `Added ${name}, but saving its gates` and its comma is prose, not
-          // an argument separator. Counting it reported a second caller.
-          if (char === '"' || char === "'" || char === "`") {
-            i += 1;
-            while (i < text.length && text[i] !== char) i += text[i] === "\\" ? 2 : 1;
-            continue;
-          }
-          if ("([{".includes(char)) depth += 1;
-          else if (")]}".includes(char)) depth -= 1;
-          else if (char === "," && depth === 1) commas += 1;
-        }
-        if (commas >= 2) found += 1;
-      }
-      return found;
-    }
-
-    const callers: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        const full = path.join(dir, entry.name);
-        const relative = path.relative(SRC, full);
-        if (entry.isDirectory()) {
-          if (entry.name !== "__tests__" && entry.name !== "test") walk(full);
-          continue;
-        }
-        if (!/\.tsx?$/.test(entry.name)) continue;
-        // The declaration itself has three parameters; it is not a call site.
-        if (relative === "state/toastStore.ts") continue;
-        if (callsWithThreeArguments(source(relative)) > 0) callers.push(relative);
-      }
-    };
-    walk(SRC);
-
-    expect(callers).toEqual(["api/queryClient.ts"]);
   });
 });

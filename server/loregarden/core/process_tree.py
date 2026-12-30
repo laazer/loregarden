@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 _SWEEPS = 3
 
 
-def _parents() -> dict[int, int]:
+def read_parents() -> dict[int, int]:
     """Every process's parent, from `ps`. Raises RuntimeError when `ps` cannot answer."""
     listed = subprocess.run(  # noqa: S603 - fixed argv, no shell
         ["ps", "-A", "-o", "pid=,ppid="],  # noqa: S607 - ps is on every POSIX PATH
@@ -79,7 +79,7 @@ def kill_tree(root: int) -> None:
     stopped: set[int] = set()
     try:
         for _ in range(_SWEEPS):
-            found = ({root} | descendants(root, _parents())) - stopped
+            found = ({root} | descendants(root, read_parents())) - stopped
             if not found:
                 break
             for pid in found:

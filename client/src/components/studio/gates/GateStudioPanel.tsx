@@ -51,7 +51,7 @@ interface ProfileState {
   isError: boolean;
   error: unknown;
   /** The alert's own control: re-read the profile without reloading the browser. */
-  refetch: () => void;
+  refetch: () => Promise<unknown>;
   isFetching: boolean;
 }
 
@@ -107,6 +107,7 @@ export function GateStudioPanel({
   });
   const workflows = useQuery({ queryKey: ["studio-workflows"], queryFn: api.studioWorkflows });
   const agents = useQuery({ queryKey: ["studio-agents"], queryFn: api.studioAgents });
+  const agentsFailure = useHeldFailure(agents, "studio-agents");
   const usage = useQuery({ queryKey: ["studio-workflow-usage"], queryFn: api.studioWorkflowUsage });
 
   useEffect(() => {
@@ -209,7 +210,8 @@ export function GateStudioPanel({
         workflows={sortedWorkflows}
         agents={agents.data}
         agentsLoading={agents.isLoading}
-        agentsError={agents.isError ? agents.error : null}
+        agentsError={agentsFailure?.error ?? null}
+        onRetryAgents={agents.refetch}
         dirty={dirty}
         onDirtyChange={setDirty}
         guard={guard}
@@ -237,6 +239,7 @@ function GateStudioMain({
   agents,
   agentsLoading,
   agentsError,
+  onRetryAgents,
   dirty,
   onDirtyChange,
   guard,
@@ -259,6 +262,7 @@ function GateStudioMain({
   agents: StudioAgent[] | undefined;
   agentsLoading: boolean;
   agentsError: unknown;
+  onRetryAgents: () => Promise<unknown>;
   dirty: boolean;
   onDirtyChange: (dirty: boolean) => void;
   guard: (next: GateStudioTarget, event: MouseEvent) => void;
@@ -357,6 +361,16 @@ function GateStudioMain({
   // set?" was shown an empty list, the one answer that stops them finding out.
   // After the 403 branch, not before it: a general branch in front would tell
   // them to go and fix a file they are not allowed to read.
+  // Only a 400 names a file for the operator to fix, so only it prints the
+  // server's own words; any other failure is the shared one, with those words
+  // behind a button. The status decides, never the message text: on this route
+  // a 400 is the only failure that resolved a path (`ProfileUnreadableError`),
+  // and a transport failure is not an ApiError at all.
+  if (failure && errorStatus(failure.error) !== 400) {
+    return withPicker(
+      <LoadFailed what={`Gate settings for ${workspace.slug}`} error={failure.error} onRetry={profile.refetch} />,
+    );
+  }
   if (failure) {
     // Three blocks, not one spliced line: the detail is the server's own text,
     // 4-7 lines of it for a pydantic ValidationError, and it carries no
@@ -365,18 +379,11 @@ function GateStudioMain({
     // words "could not be read as an orchestration profile" and the lead must
     // not say them again two words ahead of it.
     const detail = endSentence(describeError(failure.error, "the request failed"));
-    // The status decides, never the message text: on this route a 400 is the
-    // only failure that named a file (`ProfileUnreadableError` resolves the
-    // path), and a transport failure is not an ApiError at all.
-    const instruction =
-      errorStatus(failure.error) === 400
-        ? "Fix that file, then try again."
-        : "Check that the control plane is reachable, then try again.";
     return withPicker(
       <div className="gate-load-error gate-load-error-stacked" role="alert">
         <p>Gate settings for {workspace.slug} could not be loaded.</p>
         {detail ? <p className="gate-load-error-detail">{detail}</p> : null}
-        <p>{instruction}</p>
+        <p>Fix that file, then try again.</p>
         <Button variant="secondary" onClick={() => profile.refetch()} disabled={profile.isFetching}>
           {profile.isFetching ? "Trying again…" : "Try again"}
         </Button>
@@ -472,9 +479,7 @@ function GateStudioMain({
     children: (
     <>
       {agentsError ? (
-        <p className="gate-load-error" role="alert">
-          Couldn't load the agents, so their checks are missing below: {describeError(agentsError, "the request failed")}
-        </p>
+        <LoadFailed line what="The agents’ own checks" error={agentsError} onRetry={onRetryAgents} />
       ) : null}
       <WorkflowGatesView
         key={`${workspace.slug}/${workflow.slug}`}

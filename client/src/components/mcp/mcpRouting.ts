@@ -290,16 +290,16 @@ export interface GatewayMetric {
 }
 
 export function gatewayMetrics(
-  /** `undefined` until the registry has been read: the tiles say "—", never 0. */
+  /** `undefined` until the registry has been read: the tiles say "—", never 0. Agents likewise. */
   registry: McpServerView[] | undefined,
-  agents: StudioAgent[],
+  agents: StudioAgent[] | undefined,
   telemetry: McpTelemetry | undefined,
 ): GatewayMetric[] {
   const servers = registry ?? [];
   const enabled = servers.filter((s) => s.enabled);
   const listed = enabled.filter((s) => s.tools_listed_at);
   const toolCount = listed.reduce((n, s) => n + s.tools.length, 0);
-  const reaching = agents.filter((a) => a.mcp_enabled).length;
+  const reaching = agents?.filter((a) => a.mcp_enabled).length;
   const window = telemetry?.window_minutes ?? 60;
 
   return [
@@ -325,9 +325,12 @@ export function gatewayMetrics(
     },
     {
       label: "Agents",
-      value: `${reaching}`,
+      value: reaching === undefined ? "—" : `${reaching}`,
       tone: "neutral",
-      title: "Agents with MCP enabled — each reaches every enabled server",
+      title:
+        reaching === undefined
+          ? "The agents have not loaded"
+          : "Agents with MCP enabled — each reaches every enabled server",
     },
     {
       label: "Calls/min",

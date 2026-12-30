@@ -68,6 +68,10 @@ CLIENT_PORT_RANGE = (5180, 5299)
 SERVER_READY_TIMEOUT_SECONDS = 300.0
 #: A fresh worktree runs `npm ci` before Vite starts.
 CLIENT_READY_TIMEOUT_SECONDS = 600.0
+#: How long a stopped branch server waits for requests still being answered. Without
+#: a limit uvicorn waits for them forever, so a stop during one slow request sat out
+#: lore-eden's whole 10 s SIGTERM grace and ended in SIGKILL. Kept under that grace.
+SERVER_GRACEFUL_SHUTDOWN_SECONDS = 5
 
 
 class DatabaseMode(StrEnum):
@@ -283,6 +287,8 @@ class ServerTemplate:
                 "{host}",
                 "--port",
                 "{port}",
+                "--timeout-graceful-shutdown",
+                str(SERVER_GRACEFUL_SHUTDOWN_SECONDS),
             ],
             cwd=server_dir,
             env={

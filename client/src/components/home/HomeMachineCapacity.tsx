@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 
 import type { DockerCapacityStatus } from "../../api/dockerTypes";
+import { StaleReadNotice } from "../ui/StaleReadNotice";
 import { useDockerCapacity } from "../../hooks/useDockerCapacity";
 import { useLeaseRelease } from "../../hooks/useLeaseRelease";
 import { usePicked } from "../../hooks/usePicked";
@@ -17,8 +18,9 @@ import {
 } from "../../lib/capacityLease";
 import { DockerLeaseReleaseDialog } from "../DockerLeaseReleaseDialog";
 import { CapacityMeter } from "../ui/CapacityMeter";
-import { CapacityGarden, MemoryBar } from "./CapacityGarden";
+import { CapacityGarden } from "./CapacityGarden";
 import { HomeHolderRow, HomeWaiterRow } from "./HomeLeaseRow";
+import { MemoryBar } from "./MemoryBar";
 import { WaitingBench } from "./WaitingBench";
 import { AllClear, LoadFailed } from "../garden/GardenState";
 import "./HomeMachineCapacity.css";
@@ -46,7 +48,7 @@ export function HomeMachineCapacity({ titles }: { titles: TicketTitles }) {
         Reading the ledger…
       </p>
     ) : (
-      <LoadFailed line what="Machine capacity" error={error || "The ledger gave no answer."} onRetry={reload} />
+      <LoadFailed line what="Machine capacity" error={error} onRetry={reload} />
     );
   } else if (!status.enabled) {
     body = (
@@ -74,9 +76,11 @@ export function HomeMachineCapacity({ titles }: { titles: TicketTitles }) {
         </Link>
       </div>
       {status && error ? (
-        <p className="home-empty home-empty--error" role="status">
-          This may be out of date: the last re-read failed ({error}). Retrying.
-        </p>
+        <StaleReadNotice
+          lead="This may be out of date: the last re-read failed."
+          error={error}
+          fallback="The ledger gave no answer."
+        />
       ) : null}
       {body}
       <DockerLeaseReleaseDialog
@@ -121,7 +125,7 @@ function CapacitySummary({
           pickedId={picked?.lease_id}
           onPick={pick}
         />
-        {status.host.ceiling.memory_mb > 0 ? <MemoryBar host={status.host} /> : null}
+        <MemoryBar host={status.host} />
         <WaitingBench
           waiting={waiting}
           shortfall={status.head_shortfall ?? []}
@@ -136,7 +140,7 @@ function CapacitySummary({
         <div className="home-capacity-meters">
           <CapacityMeter label="Docker CPU" used={status.in_use.cpus} total={status.ceiling.cpus} format={formatCpus} />
           <CapacityMeter
-            label="Docker mem"
+            label="Docker mem reserved"
             used={status.in_use.memory_mb}
             total={status.ceiling.memory_mb}
             format={formatMemory}

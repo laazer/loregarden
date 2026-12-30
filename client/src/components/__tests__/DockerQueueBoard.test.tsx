@@ -41,12 +41,12 @@ function render(ui: ReactElement) {
   };
 }
 
-const onChanged = jest.fn();
+const onChanged = jest.fn(async () => undefined);
 const idle = { error: "", loading: false, onChanged };
 
 beforeEach(() => {
   releaseLease.mockReset();
-  onChanged.mockReset();
+  onChanged.mockClear();
   (pushToast as jest.Mock).mockReset();
 });
 
@@ -548,6 +548,21 @@ describe("DockerQueueBoard", () => {
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Release" }));
     expect(releaseLease).toHaveBeenCalledWith("lease-1", expect.any(String));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("says the ledger did not load, and reads it again", async () => {
+    render(<DockerQueueBoard {...idle} status={null} error={new Error("database is locked")} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("The capacity ledger didn’t load");
+    expect(alert).not.toHaveTextContent("database is locked");
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last ledger and says it may be old when a re-read fails", () => {
+    render(<DockerQueueBoard {...idle} status={status({ holders: [lease()] })} error={new Error("database is locked")} />);
+    expect(screen.getByTestId("docker-slot-grid")).toBeInTheDocument();
+    expect(screen.getByText(/This may be out of date/)).toBeInTheDocument();
   });
 
   it("draws the attention slot while the first read is still in flight", () => {

@@ -20,7 +20,7 @@ from loregarden.agents.mcp_context import resolve_api_base_url
 from loregarden.agents.shared_stash_guard import denial as stash_denial
 from loregarden.agents.unleased_suite_guard import denial as suite_denial
 from loregarden.models.domain import AgentRun, McpToolCall, comparable_utc, utcnow
-from loregarden.models.domain.agent_rules_tables import AgentRule
+from loregarden.models.domain.agent_rules_tables import AgentRule, RuleCheckKind
 from loregarden.services.agent_rules.transcript import scan_transcript
 from loregarden.services.agent_scope import crossed_paths
 from loregarden.services.stages.stage_report import parse_stage_report
@@ -50,10 +50,7 @@ class MatchOutcome(StrEnum):
     UNJUDGEABLE = "unjudgeable"
 
 
-class MatcherKind(StrEnum):
-    FILES = "files"
-    COMMANDS = "commands"
-    REQUIRED_TOOL = "required_tool"
+MatcherKind = RuleCheckKind
 
 
 class MatcherSpec(BaseModel):
