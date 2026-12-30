@@ -108,10 +108,18 @@ class ReadArgs(BaseModel):
         return [value for value in (self.file_path, self.notebook_path, self.path) if value]
 
 
+class CursorRejected(BaseModel):
+    """A hook or permission refusal Cursor records as result.rejected."""
+
+    command: str = ""
+    reason: str = ""
+
+
 class CursorCallResult(BaseModel):
     """The outcome a cursor `completed` tool call records."""
 
     error: str = ""
+    rejected: CursorRejected | None = None
 
 
 class CursorCallBody(BaseModel):

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n?", re.DOTALL)
 _LIST_MARKER = re.compile(r"^(?:[-*]\s+|\d+\.\s+)")
 _OBLIGATION = re.compile(r"\b(never|always|do not|don't|must not|must|shall not)\b", re.I)
 _JUDGMENT = re.compile(r"\b(assume|guess|invent|infer)\b", re.I)
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_BACKTICK = re.compile(r"`([^`]+)`")
 # A path has an extension, a trailing slash, two or more segments, or a leading
 # ./ ../ /. `ticket/agent` is a pair of names, not a file.
 _FILE = re.compile(
@@ -26,6 +29,14 @@ _COMMAND = re.compile(
 _TOOL = re.compile(r"\bloregarden_[a-z0-9_]+\b", re.I)
 
 
+class PromptItem(NamedTuple):
+    """One source item: R15 sentence, pre-R15 first line, and that physical line."""
+
+    r15: str
+    pre_r15: str
+    first_line: str
+
+
 def _strip_frontmatter(text: str) -> str:
     return _FRONTMATTER.sub("", text, count=1)
 
@@ -34,26 +45,102 @@ def _normalize(text: str) -> str:
     return " ".join(text.split())
 
 
-def extract_obligation_lines(text: str) -> list[str]:
-    """Keep list items and Always/Never openers; skip headings, tables, prose."""
-    found: list[str] = []
+def strip_rule_markers(text: str) -> str:
+    """Drop ** pairs and backtick pairs; keep the inner words.
+
+    Code spans go first so a glob such as `/tests/**` does not close a bold
+    pair. Criterion 9 still forbids a leftover `**` or backtick, so those
+    sequences are removed after the pair replacements.
+    """
+    stripped = _BACKTICK.sub(r"\1", text)
+    previous = None
+    while previous != stripped:
+        previous = stripped
+        stripped = _BOLD.sub(r"\1", stripped)
+    return _normalize(stripped.replace("**", "").replace("`", ""))
+
+
+def _starts_always_or_never(text: str) -> bool:
+    return text.startswith("Always") or text.startswith("Never")
+
+
+def _is_boundary(stripped: str) -> bool:
+    if not stripped:
+        return True
+    if stripped.startswith("#") or stripped.startswith("|") or stripped.startswith("```"):
+        return True
+    return bool(_LIST_MARKER.match(stripped))
+
+
+def _pre_r15_line(body: str, listed: bool) -> str:
+    """The first-fill text the line-by-line extractor stored for this opener."""
+    starts = _starts_always_or_never(body)
+    if not listed and not starts:
+        return ""
+    if not starts and not _OBLIGATION.search(body):
+        return ""
+    return _normalize(body)
+
+
+def _item_body(stripped: str) -> tuple[str, bool]:
+    listed = bool(_LIST_MARKER.match(stripped))
+    body = _LIST_MARKER.sub("", stripped, count=1) if listed else stripped
+    return body, listed
+
+
+def _keep_r15(joined: str) -> bool:
+    if not joined:
+        return False
+    if _starts_always_or_never(joined):
+        return True
+    return bool(_OBLIGATION.search(joined))
+
+
+def extract_prompt_items(text: str) -> list[PromptItem]:
+    """Join wrapped list items and Always/Never openers, then strip markers."""
+    lines = _strip_frontmatter(text).splitlines()
+    found: list[PromptItem] = []
     seen: set[str] = set()
-    for raw in _strip_frontmatter(text).splitlines():
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("|"):
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if _is_boundary(stripped) and not _LIST_MARKER.match(stripped):
+            index += 1
             continue
-        listed = bool(_LIST_MARKER.match(stripped))
-        body = _LIST_MARKER.sub("", stripped, count=1) if listed else stripped
-        starts = body.startswith("Always") or body.startswith("Never")
-        if not listed and not starts:
+        body, listed = _item_body(stripped)
+        opener = strip_rule_markers(body)
+        if not listed and not _starts_always_or_never(opener):
+            index += 1
             continue
-        if not starts and not _OBLIGATION.search(body):
+        parts = [body]
+        index += 1
+        while index < len(lines) and not _is_boundary(lines[index].strip()):
+            parts.append(lines[index].strip())
+            index += 1
+        first_line = _normalize(body)
+        r15 = strip_rule_markers(" ".join(parts))
+        if not _keep_r15(r15) or r15 in seen:
             continue
-        line = _normalize(body)
-        if line and line not in seen:
-            seen.add(line)
-            found.append(line)
+        seen.add(r15)
+        found.append(
+            PromptItem(r15=r15, pre_r15=_pre_r15_line(body, listed), first_line=first_line)
+        )
     return found
+
+
+def extract_obligation_lines(text: str) -> list[str]:
+    """Keep list items and Always/Never openers as whole stripped sentences."""
+    return [item.r15 for item in extract_prompt_items(text)]
+
+
+def prompt_rewrite_map(text: str) -> dict[str, str]:
+    """Map a stored pre-R15 fragment to the R15 sentence of the same item."""
+    mapping: dict[str, str] = {}
+    for item in extract_prompt_items(text):
+        for old in (item.r15, item.pre_r15, item.first_line):
+            if old:
+                mapping.setdefault(old, item.r15)
+    return mapping
 
 
 def is_reviewer_only(text: str) -> bool:

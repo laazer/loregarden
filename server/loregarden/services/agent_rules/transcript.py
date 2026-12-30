@@ -189,7 +189,7 @@ def _cursor_denied(event: TranscriptEvent) -> set[str]:
             parsed = CursorCallBody.model_validate(body)
         except ValidationError:
             continue
-        if parsed.result.error:
+        if parsed.result.error or parsed.result.rejected is not None:
             return {event.call_id}
     return set()
 

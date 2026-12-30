@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from enum import StrEnum
+from pathlib import Path
 from typing import NamedTuple, Protocol, cast
 from urllib.parse import urlsplit
 
@@ -28,7 +29,7 @@ from loregarden.services.tool_telemetry import (
     DECISION_REJECTED,
     DECISION_SHAPED,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import object_session
@@ -231,6 +232,26 @@ def _siblings(session: Session, run: AgentRun) -> list[_PathRun]:
     return [row for row in _PATH_RUNS.get(run.start_repo_path, []) if _overlaps(run, row)]
 
 
+def _written_names(run: AgentRun) -> set[str]:
+    """Transcript writes, plus the repo-relative name of an absolute write."""
+    written = set(_parsed(run).written)
+    root = run.start_repo_path
+    if not root:
+        return written
+    root_path = Path(root)
+    names = set(written)
+    for raw in written:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            continue
+        try:
+            names.add(candidate.relative_to(root_path).as_posix())
+        except ValueError:
+            # silent-ok: a write outside this worktree is not a recorded path
+            continue
+    return names
+
+
 def _attributed_paths(run: AgentRun) -> list[str]:
     recorded = _paths(run)
     session = _session_of(run)
@@ -239,7 +260,7 @@ def _attributed_paths(run: AgentRun) -> list[str]:
     siblings = _siblings(session, run)
     if not siblings:
         return recorded
-    written = _parsed(run).written
+    written = _written_names(run)
     kept: list[str] = []
     for path in recorded:
         claimed = any(path in _paths(other) for other in siblings)
@@ -377,15 +398,42 @@ def _stage_report(run: AgentRun) -> MatchOutcome:
     return MatchOutcome.CLEAN
 
 
+class _BackgroundTask(BaseModel):
+    status: str = ""
+
+
+class _BackgroundTasksEvent(BaseModel):
+    type: str = ""
+    subtype: str = ""
+    tasks: list[_BackgroundTask] = Field(default_factory=list)
+
+
+def _last_background_tasks(stdout: str) -> list[_BackgroundTask] | None:
+    last: list[_BackgroundTask] | None = None
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line or "background_tasks_changed" not in line:
+            continue
+        try:
+            event = _BackgroundTasksEvent.model_validate_json(line)
+        except ValidationError:
+            logger.warning("unreadable background_tasks_changed line", exc_info=True)
+            continue
+        if event.type == "system" and event.subtype == "background_tasks_changed":
+            last = event.tasks
+    return last
+
+
 def _background_work(run: AgentRun) -> MatchOutcome:
     stdout = stdout_of(run)
     if not stdout:
         return MatchOutcome.UNJUDGEABLE
-    if "background_tasks" in stdout or "still running in the background" in stdout:
-        if '"status": "running"' in stdout or "still running" in stdout:
-            return MatchOutcome.BROKE
-        return MatchOutcome.CLEAN
-    return MatchOutcome.UNJUDGEABLE
+    tasks = _last_background_tasks(stdout)
+    if tasks is None:
+        return MatchOutcome.UNJUDGEABLE
+    if any(task.status == "running" for task in tasks):
+        return MatchOutcome.BROKE
+    return MatchOutcome.CLEAN
 
 
 def _required_tool(spec: MatcherSpec, run: AgentRun) -> MatchOutcome:

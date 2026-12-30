@@ -29,7 +29,11 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.agent_rules_tables import AgentRuleSourceKind
 from loregarden.models.domain.chat_rail_enums import ChatSurface
-from loregarden.services.agent_rules.extract import extract_obligation_lines, is_reviewer_only
+from loregarden.services.agent_rules.extract import (
+    extract_obligation_lines,
+    is_reviewer_only,
+    prompt_rewrite_map,
+)
 from loregarden.services.agent_scope import AGENT_PATH_SCOPES
 from loregarden.services.instruction_chain.reach import HARNESS_REACH
 from loregarden.services.provider_fallback import parse_chain
@@ -143,7 +147,7 @@ def _stage_embed_text() -> str:
         load_ui_primitives_doc(settings.agent_context_dir),
         load_stage_report_contract_doc(settings.agent_context_dir, audience=ContractAudience.OTHER),
     ]
-    return "\n".join(part for part in parts if part)
+    return "\n\n".join(part for part in parts if part)
 
 
 def _chat_embed_text() -> str:
@@ -151,7 +155,7 @@ def _chat_embed_text() -> str:
         *chat_posture_blocks(surface=ChatSurface.HOME, interactive=True),
         *chat_ui_primitives_blocks(),
     ]
-    return "\n".join(blocks)
+    return "\n\n".join(blocks)
 
 
 def _checkout_files(root: Path, adapters: set[str]) -> list[Path]:
@@ -289,6 +293,83 @@ def _repair_reviewer_flags(session: Session) -> None:
         session.add(row)
 
 
+def _merge_maps(*maps: dict[str, str]) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for mapping in maps:
+        for old, new in mapping.items():
+            merged.setdefault(old, new)
+    return merged
+
+
+def _checkout_rewrite_map(session: Session) -> dict[str, str]:
+    workspace = _workspace(session)
+    if workspace is None:
+        return {}
+    root = resolve_workspace_root(workspace)
+    if not root.is_dir():
+        logger.warning("checkout repair skipped; workspace root is not a directory: %s", root)
+        return {}
+    adapters = _adapters(workspace) or {adapter.value for adapter in CliAdapter}
+    mapping: dict[str, str] = {}
+    for path in _checkout_files(root, adapters):
+        mapping = _merge_maps(mapping, prompt_rewrite_map(_read_text(path)))
+    return mapping
+
+
+def _source_rewrite_map(
+    session: Session,
+    row: AgentRule,
+    agents: dict[str, StudioAgent],
+    embed_map: dict[str, str],
+    checkout_map: dict[str, str],
+) -> dict[str, str]:
+    if row.source_kind == AgentRuleSourceKind.ROLE_BODY:
+        agent = agents.get(row.agent_slug)
+        return prompt_rewrite_map(agent.role_body or "") if agent is not None else {}
+    if row.source_kind == AgentRuleSourceKind.EVERY_AGENT_EMBED:
+        return embed_map
+    if row.source_kind == AgentRuleSourceKind.CHECKOUT_FILE:
+        return checkout_map
+    return {}
+
+
+def _dedup_prompt_rows(session: Session) -> None:
+    kept: dict[tuple[bool, str, str, str], AgentRule] = {}
+    for row in session.exec(select(AgentRule)).all():
+        if row.source_kind not in _PROMPT_KINDS:
+            continue
+        key = (row.every_agent, row.agent_slug, str(row.source_kind), _norm(row.text))
+        prior = kept.get(key)
+        if prior is None:
+            kept[key] = row
+            continue
+        session.delete(row)
+
+
+def _repair_prompt_texts(session: Session) -> None:
+    """Rewrite stored pre-R15 prompt fragments to whole stripped sentences."""
+    agents = {agent.slug: agent for agent in session.exec(select(StudioAgent)).all()}
+    embed_map = _merge_maps(
+        prompt_rewrite_map(_stage_embed_text()),
+        prompt_rewrite_map(_chat_embed_text()),
+    )
+    checkout_map = _checkout_rewrite_map(session)
+    for row in session.exec(select(AgentRule)).all():
+        if row.source_kind not in _PROMPT_KINDS:
+            continue
+        mapping = _source_rewrite_map(session, row, agents, embed_map, checkout_map)
+        repaired = mapping.get(_norm(row.text), mapping.get(row.text, ""))
+        if not repaired or repaired == row.text:
+            continue
+        row.text = repaired
+        stopped, reviewer = _prompt_stopped(repaired)
+        row.stopped_by = stopped
+        row.reviewer_only = reviewer
+        session.add(row)
+    session.flush()
+    _dedup_prompt_rows(session)
+
+
 def _repair_guard_texts(session: Session) -> None:
     """Rewrite a first-fill fragment that stored the enum key as the rule."""
     for row in session.exec(
@@ -415,6 +496,7 @@ def fill_missing(session: Session) -> None:
     seen = _existing_keys(session)
     _fill_every_agent(session, seen)
     _repair_guard_texts(session)
+    _repair_prompt_texts(session)
     _repair_reviewer_flags(session)
     for agent in session.exec(select(StudioAgent)).all():
         _fill_own(session, agent, seen)
