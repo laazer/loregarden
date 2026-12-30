@@ -15,6 +15,7 @@ from loregarden.models.domain.enums import (
     GateOutcome,
     OrchestrationDriver,
     OrchestrationRunStatus,
+    RoleFileState,
     RunStatus,
     StageStatus,
     StructureArchetype,
@@ -22,6 +23,7 @@ from loregarden.models.domain.enums import (
     TicketState,
     ToolGrantWarningCode,
     ToolPosture,
+    VersionChange,
 )
 from loregarden.models.domain.enums_capacity import DockerFootprint
 from loregarden.models.domain.enums_exit_actions import (
@@ -1048,6 +1050,8 @@ class StudioAgentView(SQLModel):
     description: str
     role_body: str
     role_file: str = ""
+    #: None on a saved version: only the live row has a file to differ from.
+    role_file_state: RoleFileState | None
     default_model: str = ""
     timeout: int
     default_skill: str
@@ -1067,11 +1071,30 @@ class StudioAgentView(SQLModel):
     updated_at: datetime
 
 
+class RoleFileComparison(SQLModel):
+    """The prompt an agent runs on and the text of its file, both as stored."""
+
+    role_file: str
+    state: RoleFileState
+    live_text: str
+    file_text: str
+
+
 class StudioAgentVersionView(SQLModel):
     version: int
     created_by: str = ""
     change_note: str = ""
     created_at: datetime
+    #: False when startup or a migration wrote it.
+    by_person: bool
+    change: VersionChange
+    #: `StudioAgent` columns that differ from the version before, the prompt aside.
+    changed_settings: list[str]
+    added_tools: list[str]
+    #: These three are filled for one version, not in the list. `prompt` is None there
+    #: only for a version saved without it.
+    prompt: str | None = None
+    prompt_before: str | None = None
     snapshot: StudioAgentView | None = None
 
 

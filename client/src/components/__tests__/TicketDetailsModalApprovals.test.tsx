@@ -105,7 +105,7 @@ describe("TicketDetailsModal approvals", () => {
     mockApi.approvals.mockRejectedValue(new Error("server down"));
     renderModal();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not load this ticket.s approvals: server down/);
+    expect(await screen.findByText("This ticket’s approvals didn’t load")).toBeInTheDocument();
   });
 
   it("Escape in the Reject dialog closes only that dialog, not the ticket", async () => {

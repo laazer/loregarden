@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { CIStatus, WorkspacePullRequest, WorkspacePullRequests } from "../../api/workspaceDashboardApi";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { isStale, pullRequestHeadline, TIER_LABELS } from "../../lib/workspaceDashboard";
+import { NothingYet } from "../garden/GardenState";
 import { DashboardSection } from "./DashboardSection";
 import { MiniTicketCard } from "./MiniTicketCard";
 
@@ -50,9 +51,9 @@ export function PullRequestsSection({ query, now }: PullRequestsSectionProps) {
       title="Pull requests"
       count={query.data ? `${rows.length} open` : undefined}
       queries={[query]}
-      errorTitle="Could not list pull requests from GitHub"
+      what="Pull requests"
       empty={rows.length === 0}
-      emptyMessage="No open pull requests. A ticket that finishes its workflow opens one here."
+      emptyState={<NothingYet line title="No open pull requests" action={null} />}
     >
       <p className="wsd-headline">{pullRequestHeadline(rows, now)}</p>
       {query.data?.listing_state === "incomplete" ? (

@@ -61,7 +61,7 @@ describe('QueueLaneCount', () => {
     laneCount.mockRejectedValueOnce(new Error('down'));
     render(<QueueLaneCount />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
 
     expect(await screen.findByLabelText('Run at once')).toHaveValue(3);
   });

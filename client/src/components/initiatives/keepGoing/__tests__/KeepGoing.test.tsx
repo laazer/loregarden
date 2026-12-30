@@ -175,7 +175,7 @@ it("says it is loading, then names a failed load and retries it", async () => {
   renderStrip();
   expect(screen.getByText("Checking what runs by itself…")).toBeInTheDocument();
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent(/plan exploded/);
-  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  expect(alert).toHaveTextContent("What runs by itself didn’t load");
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await startSwitch()).toBeInTheDocument();
 });

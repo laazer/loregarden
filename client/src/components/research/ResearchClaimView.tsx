@@ -5,6 +5,7 @@ import { shortDate } from "../../lib/referenceLibrary";
 import { CLAIM_LABELS } from "../../lib/researchCandidates";
 import { Button } from "../ui/Button";
 import { RefuteClaimModal } from "./RefuteClaimModal";
+import { NothingYet } from "../garden/GardenState";
 import "./Research.css";
 
 /**
@@ -69,9 +70,7 @@ export function ResearchClaimView({ card }: { card: ResearchClaimCard }) {
           ) : null}
         </>
       ) : (
-        <p className="rs-empty">
-          Nothing is recorded for this yet. Ask Baxter to check it in the project's source.
-        </p>
+        <NothingYet line title="Nothing is recorded for this yet" action={null} />
       )}
       {refutedByPerson ? null : (
         <div className="rs-claim-actions">

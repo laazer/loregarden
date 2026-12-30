@@ -25,6 +25,7 @@ import { stageFanoutApi, type FanoutGroup, type FanoutList } from "../lib/stageF
 import { Button } from "./ui/Button";
 import { Select } from "./ui/Select";
 import { StaleReadNotice } from "./ui/StaleReadNotice";
+import { LoadFailed } from "./garden/GardenState";
 import "./StageFanoutPanel.css";
 
 interface StageOption {
@@ -55,6 +56,8 @@ export function StageFanoutPanel({ ticketId, stages }: Props) {
     queryKey: ["stage-fanout", ticketId],
     queryFn: () => stageFanoutApi.list(ticketId),
     enabled: !!ticketId,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
   const openId = list.data?.open_group_id ?? null;
@@ -119,12 +122,7 @@ export function StageFanoutPanel({ ticketId, stages }: Props) {
         // one announcement that page should make.
         <p className="fanout-panel__history">Loading this ticket's fan-outs…</p>
       ) : list.isError ? (
-        <div className="fanout-panel__error" role="alert">
-          {describeError(list.error, "Could not load this ticket's fan-outs")}{" "}
-          <Button variant="secondary" compact onClick={() => void list.refetch()}>
-            Try again
-          </Button>
-        </div>
+        <LoadFailed line what="This ticket’s fan-outs" error={list.error} onRetry={list.refetch} />
       ) : open ? (
         <>
           {liveFailure.stale ? (

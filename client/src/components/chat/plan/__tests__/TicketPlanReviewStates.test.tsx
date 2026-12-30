@@ -127,8 +127,7 @@ describe("loading", () => {
 
 // --- UI-STATE-EMPTY --------------------------------------------------------------
 
-const EMPTY_COPY =
-  "No draft items yet. Scope the brief to propose an initiative, its milestones and the tickets under them — one workspace at a time with “Expand”.";
+const EMPTY_COPY = "No draft items yet";
 
 describe("empty", () => {
   it("renders the empty copy verbatim with a live Scope the brief button", () => {
@@ -152,7 +151,7 @@ describe("empty", () => {
 
     await user.selectOptions(screen.getByLabelText(/Workspace/i), "tinkercg");
 
-    expect(screen.getByText("No items match these filters. 3 items in the draft.")).toBeTruthy();
+    expect(screen.getByText("None of the 3 items match these filters")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clear filters" })).not.toBeDisabled();
     expect(screen.queryByText(EMPTY_COPY)).toBeNull();
   });

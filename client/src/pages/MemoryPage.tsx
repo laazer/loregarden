@@ -16,8 +16,8 @@ import {
   memoryTabFromPath,
   type MemoryTab,
 } from "../lib/appNavigation";
-import { describeError } from "../state/toastStore";
 import { Select } from "../components/ui/Select";
+import { LoadFailed, NothingYet } from "../components/garden/GardenState";
 import "./MemoryPage.css";
 
 const TAB_LABELS: Record<MemoryTab, string> = {
@@ -67,15 +67,10 @@ export function MemoryPage() {
     body = <PaneSkeleton variant="list" rows={6} label="Loading workspaces…" />;
   } else if (!workspaces.data) {
     body = (
-      <div className="kb-state" role="alert">
-        <p>Could not load workspaces: {describeError(workspaces.error, "the request failed")}.</p>
-        <button type="button" className="btn-secondary" onClick={() => void workspaces.refetch()}>
-          Try again
-        </button>
-      </div>
+      <LoadFailed what="Workspaces" error={workspaces.error} onRetry={workspaces.refetch} />
     );
   } else if (!slug) {
-    body = <p className="kb-state">No workspaces yet. Add one to start recording memory.</p>;
+    body = <NothingYet title="No workspaces yet" action={null} />;
   } else {
     body = <ActiveTab tab={tab} slug={slug} />;
   }

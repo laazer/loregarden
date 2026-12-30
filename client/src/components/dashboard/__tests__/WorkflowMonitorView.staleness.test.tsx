@@ -7,7 +7,7 @@ import {
   deferred,
   dropFocus,
   finding,
-  reasonElement,
+  readReason,
   renderView,
 } from "./workflowMonitorFixtures";
 
@@ -73,7 +73,7 @@ describe("a failed re-read over findings already on screen", () => {
     expect(notice).toHaveAttribute("role", "status");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(
-      screen.queryByText(/could not load monitor findings/i),
+      screen.queryByText("The monitor’s findings didn’t load"),
     ).not.toBeInTheDocument();
   });
 
@@ -93,10 +93,10 @@ describe("a failed re-read over findings already on screen", () => {
     await poll();
 
     expect(
-      await screen.findByText(/could not load monitor findings/i),
+      await screen.findByText("The monitor’s findings didn’t load"),
     ).toBeInTheDocument();
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(reasonElement().textContent).toBe("monitor endpoint is down.");
+    expect(await readReason()).toBe("monitor endpoint is down");
     expect(screen.queryByTestId("wm-refresh-failed")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing to report")).not.toBeInTheDocument();
   });

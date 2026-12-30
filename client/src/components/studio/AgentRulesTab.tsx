@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 
 import type { AgentRuleRow, AgentRulesPayload } from "../../api/studioTypes";
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
-import { describeError } from "../../state/toastStore";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
@@ -38,7 +38,7 @@ export interface RulesQuery {
   isPending: boolean;
   isError: boolean;
   error: unknown;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 export interface AgentRulesTabProps {
@@ -174,26 +174,21 @@ export function AgentRulesTab({ rules, breaks, onOpenBreaks, onCloseBreaks }: Ag
     return <PaneSkeleton variant="list" rows={6} label="Loading this agent's rules…" />;
   }
   if (rules.isError || !rules.data) {
-    return (
-      <div className="agent-rules-error" role="alert">
-        <span>Could not load this agent's rules: {describeError(rules.error, "the request failed")}</span>
-        <Button variant="secondary" onClick={() => void rules.refetch()}>
-          Try again
-        </Button>
-      </div>
-    );
+    return <LoadFailed what="This agent’s rules" error={rules.error} onRetry={rules.refetch} />;
   }
 
   const own = rules.data.own_rules;
   const every = rules.data.every_agent_rules;
   if (own.length === 0 && every.length === 0) {
     return (
-      <div className="agent-rules-empty">
-        <p>No rules stored for this agent. Try again after the server has filled them.</p>
-        <Button variant="secondary" onClick={() => void rules.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <NothingYet
+        title="No rules stored for this agent"
+        action={
+          <Button variant="secondary" onClick={() => void rules.refetch()}>
+            Try again
+          </Button>
+        }
+      />
     );
   }
 

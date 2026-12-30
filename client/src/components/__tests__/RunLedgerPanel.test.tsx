@@ -132,7 +132,7 @@ it("reports a failure to load rather than showing an empty ledger", async () => 
   mockApi.ticketLedger.mockRejectedValue(new Error("boom"));
 
   renderPanel();
-  expect(await screen.findByText(/could not load this ticket/i)).toBeInTheDocument();
+  expect(await screen.findByText("This ticket’s runs didn’t load")).toBeInTheDocument();
 });
 
 // AC-2.2 (regression guard): the pre-existing single-attempt, non-parallel

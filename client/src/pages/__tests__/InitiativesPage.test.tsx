@@ -383,7 +383,7 @@ describe("an initiative at volume", () => {
     mockApi.initiatives.mockResolvedValue([initiative({ milestones: rows })]);
     renderPage();
 
-    expect(await screen.findByText("All 20 are resolved.")).toBeInTheDocument();
+    expect(await screen.findByText("All 20 are resolved")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show 20 resolved" })).toBeInTheDocument();
   });
 
@@ -663,8 +663,8 @@ describe("the card's autopilot switch", () => {
     renderPage();
 
     const pilotSection = await section();
-    expect(await pilotSection.findByRole("alert")).toHaveTextContent("Could not load the autopilot: boom");
-    await user.click(pilotSection.getByRole("button", { name: "Retry" }));
+    expect(await pilotSection.findByRole("alert")).toHaveTextContent("The autopilot didn’t load");
+    await user.click(pilotSection.getByRole("button", { name: "Try again" }));
     expect(await pilotSection.findByRole("button", { name: "Turn on" })).toBeInTheDocument();
   });
 

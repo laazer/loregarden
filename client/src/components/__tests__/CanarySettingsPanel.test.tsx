@@ -92,7 +92,7 @@ test("a failed load is shown with a retry", async () => {
   mockedSetting.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(setting({ enabled: true }));
   renderPanel();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the canary switch: offline");
+  expect(await screen.findByRole("alert")).toHaveTextContent("The canary switch didn’t load");
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("switch")).toBeChecked();
 });

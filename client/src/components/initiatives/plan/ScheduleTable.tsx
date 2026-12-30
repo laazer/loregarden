@@ -16,11 +16,11 @@ import {
   todayIso,
   type TimelineRange,
 } from "../../../lib/scheduleFormat";
-import { describeError } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { PhaseTree } from "./PhaseTree";
 import { StatusChip } from "./ScheduleSummary";
 import { TargetDateField } from "./TargetDateField";
+import { LoadFailed, NothingYet } from "../../garden/GardenState";
 
 const COUNT_LABEL: [NodeStatus, string][] = [
   ["running", "running"],
@@ -242,12 +242,7 @@ export function ScheduleTable({
   const rows = plan.milestones;
   if (rows.length === 0) {
     return (
-      <div className="plan-empty">
-        <p>
-          This initiative has no milestones yet. Attach milestones from the Initiatives list, or track a ticket below —
-          each one becomes a phase here, and its forecast follows from its tickets and how fast work is closing.
-        </p>
-      </div>
+      <NothingYet title="No milestones in this initiative yet" action={null} />
     );
   }
 
@@ -344,12 +339,7 @@ export function ScheduleTable({
         </tbody>
       </table>
       {tree.isError ? (
-        <p className="plan-alert" role="alert">
-          The work under each phase could not be loaded: {describeError(tree.error)}{" "}
-          <Button variant="plain" className="plan-inline-btn" onClick={() => void tree.refetch()}>
-            Retry
-          </Button>
-        </p>
+        <LoadFailed line what="The work under each phase" error={tree.error} onRetry={tree.refetch} />
       ) : null}
     </div>
   );

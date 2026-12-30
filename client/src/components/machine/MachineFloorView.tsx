@@ -46,6 +46,7 @@ import { useUiStore } from "../../state/uiStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { Button } from "../ui/Button";
 import { MachineFloorList, opensInbox } from "./MachineFloorList";
+import { NothingYet } from "../garden/GardenState";
 import "./MachineFloorView.css";
 
 /** The question this surface answers, in the operator's own words. */
@@ -265,10 +266,15 @@ export function MachineFloorView() {
           {showSkeleton ? (
             <PaneSkeleton variant="list" rows={3} label="Loading the floor…" />
           ) : shown.length === 0 ? (
-            <p className="machine-floor__empty">
-              No agents are running. Start a ticket from{" "}
-              <Link to="/machine/lanes">Lanes</Link> to staff the floor.
-            </p>
+            <NothingYet
+              line
+              title="No agents are running"
+              action={
+                <Link className="btn-secondary" to="/machine/lanes">
+                  Start a ticket in Lanes
+                </Link>
+              }
+            />
           ) : (
             <MachineFloorList
               bodies={shown}

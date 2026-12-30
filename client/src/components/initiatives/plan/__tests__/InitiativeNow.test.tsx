@@ -131,14 +131,14 @@ test("does not count a prerequisite outside the initiative", () => {
   render(<Now plan={plan} />);
 
   expect(screen.queryByTestId("initiative-running-prereq")).not.toBeInTheDocument();
-  expect(screen.getByText("Nothing of this initiative is running or queued.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing running or queued")).toBeInTheDocument();
 });
 
 test("says so when none of its tickets holds a lane", () => {
   withLanes([{ slot_number: 1, running: null, waiting: [waitingEntry] }]);
   render(<Now plan={plan} />);
 
-  expect(screen.getByText("Nothing of this initiative is running or queued.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing running or queued")).toBeInTheDocument();
 });
 
 test("lists a ticket that holds a lane without a slot, and not one a slot already shows", () => {

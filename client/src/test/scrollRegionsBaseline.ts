@@ -181,13 +181,13 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:188",
+        where: "components/UsageModal.tsx:189",
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:206",
+        where: "components/UsageModal.tsx:207",
         reason: "placeholder-site",
-        note: "the loading / nothing-reported branch (UsageModal.tsx:206), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:181).",
+        note: "the loading / nothing-reported branch (UsageModal.tsx:207), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:182).",
       },
       {
         where: "components/studio/AgentDeleteConfirm.tsx:60",
@@ -282,7 +282,7 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Link> components/DockerQueueBoard.tsx:251",
     sites: [
       {
-        where: "components/initiatives/plan/InitiativeNow.tsx:49",
+        where: "components/initiatives/plan/InitiativeNow.tsx:50",
         reason: "unmeasurable",
         note: "resolves to no declaration in this program: <StatusChip> with a spread attribute, components/QueueRunningSlot.tsx:92; <StatusChip> with a spread attribute, components/QueueRunningSlot.tsx:95",
       },
@@ -366,10 +366,6 @@ export const BASELINE: readonly BaselineEntry[] = [
   },
   {
     selector: ".tl-stderr",
-    reason: "tabbable",
-  },
-  {
-    selector: ".wm-error-reason",
     reason: "tabbable",
   },
   {
@@ -470,7 +466,7 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
-        where: "components/machine/DiskFoldersModal.tsx:131",
+        where: "components/machine/DiskFoldersModal.tsx:129",
         reason: "tabbable",
       },
     ],
@@ -625,13 +621,13 @@ export const BASELINE: readonly BaselineEntry[] = [
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:188",
+        where: "components/UsageModal.tsx:189",
         reason: "tabbable",
       },
       {
-        where: "components/UsageModal.tsx:206",
+        where: "components/UsageModal.tsx:207",
         reason: "placeholder-site",
-        note: "the loading / nothing-reported branch (UsageModal.tsx:206), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:181).",
+        note: "the loading / nothing-reported branch (UsageModal.tsx:207), one line of text with no control and no collection. It replaces the fixed region above rather than living inside it, because a tab stop announcing \"Usage by provider\" over the word \"Loading…\" is the dead stop AC8 forbids. The error line is NOT one of its states: react-query keeps stale data across a failed refetch, so it renders beside the region instead (UsageModal.tsx:182).",
       },
       {
         where: "components/studio/AgentDeleteConfirm.tsx:60",

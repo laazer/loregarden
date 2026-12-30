@@ -20,6 +20,17 @@ export interface StudioHandoffCheck {
   prompt: string;
 }
 
+/** A live prompt against its file. Mirrors the server `RoleFileState` enum. */
+export type RoleFileState = "matches" | "edited" | "out_of_date" | "no_file" | "unreadable";
+
+/** The live prompt and its file's text, both exactly as stored. */
+export interface RoleFileComparison {
+  role_file: string;
+  state: RoleFileState;
+  live_text: string;
+  file_text: string;
+}
+
 export interface StudioAgent {
   id: string;
   slug: string;
@@ -27,6 +38,8 @@ export interface StudioAgent {
   description: string;
   role_body: string;
   role_file?: string;
+  /** Null on a saved version: only the live prompt has a file to differ from. */
+  role_file_state?: RoleFileState | null;
   default_model: string;
   timeout: number;
   default_skill: string;
@@ -89,11 +102,23 @@ export interface ToolGrantWarning {
   tools: string[];
 }
 
+/** What a version changed. Mirrors the server `VersionChange` enum. */
+export type VersionChange = "first" | "prompt" | "settings" | "tools";
+
 export interface StudioAgentVersion {
   version: number;
   created_by: string;
   change_note: string;
   created_at: string;
+  /** False when startup or a migration wrote it. */
+  by_person: boolean;
+  change: VersionChange;
+  /** Columns that differ from the version before, the prompt aside. */
+  changed_settings: string[];
+  added_tools: string[];
+  /** Read with one version, not with the list. Null there: it was saved without its prompt. */
+  prompt?: string | null;
+  prompt_before?: string | null;
   snapshot?: StudioAgent | null;
 }
 

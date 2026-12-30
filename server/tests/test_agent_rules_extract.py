@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests.agent_rules_support import extract_lines, reviewer_only
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 FRONTMATTER = """---
 description: A role
@@ -135,7 +135,7 @@ PROMPT_SOURCES = (
 
 
 def _source(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    return (OWN_CHECKOUT_ROOT / rel).read_text(encoding="utf-8")
 
 
 def test_a_wrapped_list_item_is_one_whole_sentence():

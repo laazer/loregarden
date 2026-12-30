@@ -4,11 +4,10 @@ import { api } from "../../../api/client";
 import type { BaxterChatSessionBinding } from "../../../hooks/useBaxterChatSession";
 import { planQueryKey } from "../../../hooks/useInitiativePlanner";
 import { usePolledReadFailure } from "../../../hooks/usePolledReadFailure";
-import { describeError } from "../../../state/toastStore";
-import { Button } from "../../ui/Button";
 import { StaleReadNotice } from "../../ui/StaleReadNotice";
 import { AskBaxterToFinish } from "./AskBaxterToFinish";
 import { KeepGoing } from "./KeepGoing";
+import { LoadFailed } from "../../garden/GardenState";
 
 /**
  * The switches above the initiative's Baxter thread, always in view: in the
@@ -27,12 +26,7 @@ export function KeepGoingStrip({ initiativeId, chat }: { initiativeId: string; c
   if (failure.blocking) {
     return (
       <div className="keep-going keep-going--strip">
-        <p className="keep-going-alert" role="alert">
-          Could not load what runs by itself: {describeError(failure.blocking.error, "the request failed")}{" "}
-          <Button variant="secondary" compact onClick={() => void plan.refetch()}>
-            Retry
-          </Button>
-        </p>
+        <LoadFailed line what="What runs by itself" error={failure.blocking.error} onRetry={plan.refetch} />
       </div>
     );
   }

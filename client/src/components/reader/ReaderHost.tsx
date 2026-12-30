@@ -14,6 +14,7 @@ import { DocumentFreshnessChip } from "../ui/DocumentFreshnessChip";
 
 import { DocumentReanchorModal, type DocumentReanchorInput } from "./DocumentReanchorModal";
 import { StructuredContent } from "./StructuredContent";
+import { LoadFailed } from "../garden/GardenState";
 import "./Reader.css";
 
 function sourceText(content: unknown): string {
@@ -202,15 +203,7 @@ export function ReaderHost() {
             {failedRest ? (
               // Inline, not a toast: this is a modal over an overlay and the
               // operator is looking straight at the thing that failed.
-              <div className="reader-fill reader-fill--error" role="alert">
-                <span>
-                  Could not load the rest of this output.{" "}
-                  {describeError(rest.error, "The artifact request failed.")}
-                </span>
-                <Button variant="secondary" compact onClick={() => void rest.refetch()}>
-                  Try again
-                </Button>
-              </div>
+              <LoadFailed line what="The rest of this output" error={rest.error} onRetry={rest.refetch} />
             ) : loadingRest && partial ? (
               <div className="reader-fill" role="status">
                 {fillLine(partial)}

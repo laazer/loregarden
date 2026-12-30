@@ -294,10 +294,4 @@
   flex-basis: 100%;
 }
 
-.queue-lane-count-error {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* Where the Machine view went: a plain link in the board header. */

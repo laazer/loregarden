@@ -8,7 +8,7 @@ import { Link } from "react-router-dom";
 
 import type { AgentRuleBreakRun, AgentRuleBreaksPayload } from "../../api/studioTypes";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
+import { LoadFailed } from "../garden/GardenState";
 import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
@@ -19,7 +19,7 @@ export interface BreaksQuery {
   isPending: boolean;
   isError: boolean;
   error: unknown;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 interface Props {
@@ -58,14 +58,7 @@ export function RuleBreaksDialog({ open, ruleText, breaks, onClose }: Props) {
         {breaks.isPending ? (
           <PaneSkeleton variant="list" rows={4} label="Loading the runs that broke this rule…" />
         ) : breaks.isError ? (
-          <div className="agent-rules-error" role="alert">
-            <span>
-              Could not load the runs that broke this rule: {describeError(breaks.error, "the request failed")}
-            </span>
-            <Button variant="secondary" compact onClick={() => void breaks.refetch()}>
-              Try again
-            </Button>
-          </div>
+          <LoadFailed line what="Those runs" error={breaks.error} onRetry={breaks.refetch} />
         ) : (
           <>
             <ul className="agent-rule-breaks-list">

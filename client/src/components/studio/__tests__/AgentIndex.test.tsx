@@ -362,7 +362,7 @@ describe("the five states", () => {
 
   it("says Rule-break counts are loading, apart from the failed em dash", () => {
     renderIndex({
-      ruleBreaks: { data: undefined, isPending: true, isError: false, error: null, refetch: jest.fn() },
+      ruleBreaks: { data: undefined, isPending: true, isError: false, isFetching: false, error: null, refetch: jest.fn() },
     });
 
     expect(screen.getByRole("status")).toHaveTextContent("Loading rule-break counts…");

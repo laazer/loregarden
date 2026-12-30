@@ -15,6 +15,7 @@ import { machinePath, ticketPath } from "../../lib/appNavigation";
 import { formatDiskBytes } from "../../lib/diskUsage";
 import { diskUsedFraction, type AttentionItem } from "../../lib/machineAttention";
 import { Button } from "../ui/Button";
+import { AllClear } from "../garden/GardenState";
 import "./MachineAttention.css";
 
 function formatHours(seconds: number): string {
@@ -252,9 +253,7 @@ export function MachineAttention({ items, diskError, onRetryDisk, checking, ...p
             Checking the disk and the capacity ledger…
           </p>
         ) : (
-          <p className="machine-attention-empty">
-            Nothing needs you: the disk has room, and every lease is accounted for.
-          </p>
+          <AllClear line title="Nothing needs you" />
         )
       ) : (
         <ul className="machine-attention-list">

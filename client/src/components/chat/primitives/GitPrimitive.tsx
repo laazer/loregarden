@@ -11,6 +11,7 @@ import {
   OpenIdeButton,
 } from "./ResourceActionButton";
 import type { BranchHistoryPart, CommitPart } from "./types";
+import { NothingYet } from "../../garden/GardenState";
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -68,7 +69,7 @@ export function BranchHistoryPrimitive({ part }: { part: BranchHistoryPart }) {
           ))}
         </ol>
       ) : (
-        <p className="lg-primitive-card-sub">No commits on this branch yet.</p>
+        <NothingYet line title="No commits on this branch yet" action={null} />
       )}
     </PrimitiveCard>
   );

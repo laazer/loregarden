@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import uuid4
 
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.enums import str_enum_column, utcnow
 from sqlmodel import Field, SQLModel
 
 
@@ -33,7 +33,9 @@ class AgentRule(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     every_agent: bool = Field(default=False, index=True)
     agent_slug: str = Field(default="", index=True)
-    source_kind: AgentRuleSourceKind = Field(index=True)
+    source_kind: AgentRuleSourceKind = Field(
+        sa_column=str_enum_column(AgentRuleSourceKind, index=True)
+    )
     text: str
     stopped_by: str
     matcher_json: str | None = None

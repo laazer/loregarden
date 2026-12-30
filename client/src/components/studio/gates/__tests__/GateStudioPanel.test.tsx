@@ -45,8 +45,8 @@ function renderAt(
     workspaces = [workspace()],
     active,
     error = null,
-    retry = () => {},
-  }: { workspaces?: WorkspaceSummary[]; active?: string; error?: unknown; retry?: () => void } = {},
+    retry = async () => {},
+  }: { workspaces?: WorkspaceSummary[]; active?: string; error?: unknown; retry?: () => Promise<unknown> } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
@@ -248,8 +248,8 @@ describe("GateStudioPanel", () => {
   });
 
   it.each([
-    ["/studio/gates/nope", /No workspace named nope/],
-    ["/studio/gates/blobert/missing-flow", /No workflow named missing-flow for blobert/],
+    ["/studio/gates/nope", /No workspace is named nope/],
+    ["/studio/gates/blobert/missing-flow", /blobert has no workflow named missing-flow/],
     ["/studio/gates/blobert/blobert-tdd/gate-stage:gone", /Nothing named gate-stage:gone in blobert-tdd/],
   ])("names what was not found at %s", async (path, message) => {
     renderAt(path);
@@ -800,10 +800,10 @@ describe("GateStudioPanel", () => {
   });
 
   it("says the workspace list failed rather than that there are none, and retries", () => {
-    const retry = jest.fn();
+    const retry = jest.fn(async () => undefined);
     renderAt("/studio/gates", { workspaces: [], error: new Error("502 Bad Gateway"), retry });
 
-    expect(screen.getByText(/Couldn't load the workspaces.*502/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Workspaces didn’t load");
     expect(screen.queryByText(/No workspaces yet/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalled();

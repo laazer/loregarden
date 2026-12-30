@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { LibraryDetail } from "../../api/referenceLibraryApi";
 import { researchProjectKey } from "../../lib/researchCandidates";
-import { describeError } from "../../state/toastStore";
 import { ResearchProjectView } from "../research/ResearchProjectView";
+import { LoadFailed } from "../garden/GardenState";
 
 /**
  * What research established about this source, capability by capability, with
@@ -24,9 +24,7 @@ export function ReferenceSourceCapabilities({ detail }: { detail: LibraryDetail 
     return (
       <section className="rl-section" aria-labelledby="rl-capabilities-heading">
         <h3 id="rl-capabilities-heading">Capabilities</h3>
-        <p className="rl-warn" role="alert">
-          What research found about this source did not load: {describeError(project.error, "the request failed")}.
-        </p>
+        <LoadFailed line what="What research found" error={project.error} onRetry={project.refetch} />
       </section>
     );
   }

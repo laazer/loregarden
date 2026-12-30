@@ -53,8 +53,13 @@
  *    headline, draw or name the parts that need a look, and put the full text
  *    in a `WhyDialog` or behind a <details>, where asking for it is a choice.
  *
+ * 11. An empty or failed read worded in bare markup ("Could not load …", "No …
+ *    yet", "No … matches") where the app has shared states. 200 screens each
+ *    wrote their own, and five of them showed a failed read as an empty list
+ *    (#1666); `LoadFailed` cannot be drawn without its retry.
+ *
  * The rules live in `ux_rules_controls.cjs` (1-3), `ux_rules_drivable.cjs` (5-8)
- * and `ux_rules_content.cjs` (4, 9, 10). A new rule goes in the module whose
+ * and `ux_rules_content.cjs` (4, 9-11). A new rule goes in the module whose
  * question it answers, and into RULES below; this file only runs them.
  *
  * A case that is genuinely fine says so on the line, with a reason:
@@ -89,6 +94,7 @@ const RULES = [
   drivable.interactiveCanvasErrors,
   contentRules.inlineFormErrors,
   contentRules.machineTextErrors,
+  contentRules.oneOffStateErrors,
 ];
 
 const invocation = parseArgv(process.argv.slice(2));

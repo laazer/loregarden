@@ -9,7 +9,8 @@ import {
   type GithubLinkSyncResult,
 } from "../api/githubIssueApi";
 import { describeLinkSync, syncFieldList } from "../lib/githubSyncSummary";
-import { describeError, pushToast } from "../state/toastStore";
+import { pushToast } from "../state/toastStore";
+import { LoadFailed } from "./garden/GardenState";
 
 interface TicketGithubIssueProps {
   ticket: TicketDetail;
@@ -69,9 +70,7 @@ export function TicketGithubIssue({ ticket }: TicketGithubIssueProps) {
     body = <p className="modal-hint">Checking for a linked issue…</p>;
   } else if (linkQuery.isError) {
     body = (
-      <p className="modal-hint" style={{ color: "var(--red)" }}>
-        Could not read the GitHub link: {describeError(linkQuery.error, "request failed")}
-      </p>
+      <LoadFailed line what="The GitHub link" error={linkQuery.error} onRetry={linkQuery.refetch} />
     );
   } else if (!link) {
     body = (

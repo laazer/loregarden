@@ -9,6 +9,7 @@ import { Button } from "../../ui/Button";
 import { OpenTicketButton } from "./ResourceActionButton";
 import { MonthGrid } from "../../calendar/MonthGrid";
 import { addDays, monthGridDays, parseDate, sameDay, startOfMonth } from "../../../lib/calendarDates";
+import { NothingYet } from "../../garden/GardenState";
 
 function formatTime(value: Date): string {
   return value.toLocaleTimeString(undefined, {
@@ -93,10 +94,7 @@ function DayAgenda({ day, events }: { day: Date; events: CalendarEventItem[] }) 
       </header>
 
       {ordered.length === 0 ? (
-        <p className="lg-primitive-calendar-day-empty">
-          Nothing scheduled for this day. Runs, queued work, and ticket activity will appear here
-          when the workspace calendar has data.
-        </p>
+        <NothingYet line title="Nothing scheduled for this day" action={null} />
       ) : (
         <ol className="lg-primitive-calendar-agenda">
           {ordered.map((event, i) => {

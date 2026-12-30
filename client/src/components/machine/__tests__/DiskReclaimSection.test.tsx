@@ -235,7 +235,7 @@ describe("Docker card", () => {
     );
     renderSection();
     const alert = await within(card(/docker/i)).findByRole("alert");
-    expect(alert.textContent).toMatch(/not understood/);
+    expect(alert.textContent).toContain("What Docker can free didn’t load");
     expect(within(alert).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });

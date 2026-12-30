@@ -107,15 +107,15 @@ describe("TicketCriteriaList", () => {
     mockApi.ticketCriteria.mockResolvedValue({ criteria: [] });
     renderWith(<TicketCriteriaList ticketId="t1" />);
 
-    expect(await screen.findByText(/No acceptance criteria written/)).toBeInTheDocument();
+    expect(await screen.findByText("No acceptance criteria yet")).toBeInTheDocument();
   });
 
   it("names a failed read and retries it", async () => {
     mockApi.ticketCriteria.mockRejectedValueOnce(new Error("boom"));
     renderWith(<TicketCriteriaList ticketId="t1" />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The criteria didn’t load");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/1 of 3 answered for/)).toBeInTheDocument();
   });
 });

@@ -264,19 +264,6 @@
   color: var(--txm);
 }
 
-.plan-review-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.plan-review-empty p {
-  margin: 0;
-}
-
 .plan-review-doc-heading {
   margin: 0 0 6px;
   font: 600 var(--fs-micro) / 1.5 var(--ui);

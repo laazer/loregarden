@@ -762,23 +762,6 @@
 
 /* Shared states */
 
-.plan-empty {
-  border: 1px dashed var(--bd2);
-  border-radius: 10px;
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  color: var(--txm);
-  font-size: var(--fs-small);
-}
-
-.plan-empty p {
-  margin: 0;
-  max-width: 70ch;
-}
-
 .plan-skeleton {
   border-radius: 10px;
   background: var(--bg2);

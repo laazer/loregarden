@@ -18,7 +18,7 @@ from tests.agent_rules_support import (
     ended_run,
     utc,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 def _rules(client: TestClient, slug: str) -> dict:
@@ -422,7 +422,7 @@ def test_prompt_patch_does_not_rewrite_role_body_rows(client: TestClient):
 def test_new_rules_routes_are_operations_not_ledger_additions(client: TestClient):
     assert client.get(RULES_PATH.format(slug="planner")).status_code == 200
     assert client.get(INDEX_COUNTS_PATH).status_code == 200
-    ledger = (REPO_ROOT / "server/tests/operation_ledger/rest_routes.txt").read_text()
+    ledger = (OWN_CHECKOUT_ROOT / "server/tests/operation_ledger/rest_routes.txt").read_text()
     assert "agents/{slug}/rules" not in ledger
     assert "agent-rule-breaks" not in ledger
 

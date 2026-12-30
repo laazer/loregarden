@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
-from loregarden.api.operation_routes import run_rest_operation
+from loregarden.api.operation_routes import refusal, run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     StudioAgentCreate,
@@ -249,6 +249,28 @@ def restore_studio_skill_version(
         return StudioService(session).restore_skill_version(slug, version, body).model_dump()
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/agents/{slug}/role-file")
+def compare_studio_agent_role_file(slug: str, session: Session = Depends(get_session)) -> dict:
+    """The agent's live prompt beside the text of the file it came from."""
+    return run_rest_operation(
+        session,
+        OperationId.STUDIO_ROLE_FILE_COMPARE,
+        {"slug": slug},
+        refusals={ValueError: refusal(404)},
+    )
+
+
+@router.post("/agents/{slug}/role-file/use")
+def use_studio_agent_role_file(slug: str, session: Session = Depends(get_session)) -> dict:
+    """Make the file's text the live prompt, as a new version."""
+    return run_rest_operation(
+        session,
+        OperationId.STUDIO_ROLE_FILE_USE,
+        {"slug": slug},
+        refusals={ValueError: refusal(404)},
+    )
 
 
 @router.get("/agents/{slug}/versions")

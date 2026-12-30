@@ -74,7 +74,7 @@ it("says no sibling shares the files, naming how many it claims", async () => {
   reply(view({ claimed_paths: 3, outcome: "empty", siblings_considered: 2 }));
   renderCard();
 
-  expect(await screen.findByText(/any of the 3 files/)).toBeInTheDocument();
+  expect(await screen.findByText("No open sibling shares its 3 files")).toBeInTheDocument();
 });
 
 it("at the largest live volume, lists every sibling with its files, folding past four", async () => {
@@ -170,7 +170,7 @@ it("a failed request says so where the answer would be, and retries", async () =
   mockApi.siblingClaims.mockRejectedValueOnce(new Error("database is locked"));
   renderCard();
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("database is locked");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Shared files didn’t load");
   reply(view());
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument();

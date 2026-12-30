@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
 import type { TicketDetail } from "../../api/client";
 import { InlineCodeDiffReview } from "../InlineCodeDiffReview";
 import { TicketPullRequestPanel } from "./TicketPullRequestPanel";
+import { NothingYet } from "../garden/GardenState";
 
 /**
  * The Diff and PR tabs. Everything about a ticket's history — runs, errors,
@@ -25,7 +25,7 @@ export function ArtifactView({
   isCommittingPush?: boolean;
 }) {
   if (!ticket) {
-    return <div style={{ padding: 40, color: "var(--txl)", textAlign: "center" }}>No ticket selected</div>;
+    return <NothingYet title="No ticket selected" action={null} />;
   }
   const art = ticket.artifacts ?? {};
 
@@ -33,9 +33,7 @@ export function ArtifactView({
     const diff = art.diff;
     if (!diff) {
       return (
-        <EmptyArtifacts label="No diff captured yet">
-          Shows git changes in the workspace repo (vs main) after agent runs, or when you open this tab.
-        </EmptyArtifacts>
+        <NothingYet title="No diff captured yet" action={null} />
       );
     }
     return (
@@ -67,26 +65,5 @@ export function ArtifactView({
     );
   }
 
-  return <EmptyArtifacts />;
-}
-
-function EmptyArtifacts({
-  label = "No artifacts yet",
-  children,
-}: {
-  label?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div style={{ height: "100%", minHeight: 340, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", color: "var(--txl)", gap: 12, padding: 24 }}>
-      <div style={{ fontFamily: "var(--ui)", fontWeight: 600, fontSize: "var(--fs-body)", color: "var(--txm)" }}>{label}</div>
-      {children ? (
-        <div style={{ fontSize: "var(--fs-small)", textAlign: "center", maxWidth: 320, lineHeight: 1.55 }}>{children}</div>
-      ) : (
-        label === "No artifacts yet" && (
-          <div style={{ fontSize: "var(--fs-small)", textAlign: "center", maxWidth: 280 }}>Artifacts appear when agent runs complete</div>
-        )
-      )}
-    </div>
-  );
+  return <NothingYet title="No artifacts yet" action={null} />;
 }

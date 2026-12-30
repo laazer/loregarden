@@ -6,6 +6,7 @@ import type { AutoFixAttempt, AutoFixStatusValue, CIRunResult } from "../../api/
 import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { LoadFailed } from "../garden/GardenState";
 
 /** An attempt in flight settles when its fix turn does: minutes, not seconds. */
 const IN_FLIGHT_POLL_MS = 30_000;
@@ -55,6 +56,8 @@ export function TicketCIAutoFix({ ticketId, isOpen }: { ticketId: string; isOpen
         data?.ci_status?.status === "pending" || data?.auto_fix_history.some((attempt) => IN_FLIGHT.has(attempt.status));
       return busy ? IN_FLIGHT_POLL_MS : false;
     },
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const settled = () => {
     void qc.invalidateQueries({ queryKey: ciStatusKey(ticketId) });
@@ -67,18 +70,11 @@ export function TicketCIAutoFix({ ticketId, isOpen }: { ticketId: string; isOpen
   if (status.isPending) return null;
   if (status.isError) {
     return (
-      <section className="prp-section" aria-labelledby="prp-autofix-heading" role="alert">
+      <section className="prp-section" aria-labelledby="prp-autofix-heading">
         <h4 id="prp-autofix-heading" className="prp-section-title">
           Auto-fix
         </h4>
-        <p className="prp-muted">
-          Could not load this ticket&rsquo;s CI fix attempts: {describeError(status.error, "the request failed")}
-        </p>
-        <div className="prp-actions prp-actions--start">
-          <Button variant="secondary" compact disabled={status.isFetching} onClick={() => void status.refetch()}>
-            {status.isFetching ? "Checking…" : "Try again"}
-          </Button>
-        </div>
+        <LoadFailed line what="CI fix attempts" error={status.error} onRetry={status.refetch} />
       </section>
     );
   }

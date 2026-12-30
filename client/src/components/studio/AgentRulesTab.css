@@ -31,14 +31,6 @@
   color: var(--ac);
 }
 
-.agent-rules-error,
-.agent-rules-empty {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
 .agent-rule-breaks-list {
   list-style: none;
   margin: 0;

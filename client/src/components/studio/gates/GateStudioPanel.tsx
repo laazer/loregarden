@@ -41,6 +41,7 @@ import {
   runsHere,
   type GateControl,
 } from "./gateControlModel";
+import { Gone, LoadFailed, NothingYet } from "../../garden/GardenState";
 
 type LinkFn = (next: GateStudioTarget, label: string, extra?: { inline?: boolean }) => ReactElement;
 
@@ -76,7 +77,7 @@ export function GateStudioPanel({
   workspacesLoading: boolean;
   /** A failed workspace list is not an empty one: said, with a retry. */
   workspacesError: unknown;
-  onRetryWorkspaces: () => void;
+  onRetryWorkspaces: () => Promise<unknown>;
   /** The app-wide workspace, where a bare /studio/gates opens. */
   activeWorkspaceSlug?: string;
 }) {
@@ -246,7 +247,7 @@ function GateStudioMain({
   workspaces: WorkspaceSummary[];
   workspacesLoading: boolean;
   workspacesError: unknown;
-  onRetryWorkspaces: () => void;
+  onRetryWorkspaces: () => Promise<unknown>;
   onPickWorkspace: (slug: string) => void;
   profile: ProfileState;
   workflow: StudioWorkflow | null;
@@ -313,23 +314,18 @@ function GateStudioMain({
   if (workspacesLoading) return <p className="studio-preview-hint">Loading workspaces…</p>;
   if (workspacesError) {
     return (
-      <div className="gate-load-error" role="alert">
-        <p>Couldn't load the workspaces: {describeError(workspacesError, "the request failed")}</p>
-        <Button variant="secondary" onClick={onRetryWorkspaces}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="Workspaces" error={workspacesError} onRetry={onRetryWorkspaces} />
     );
   }
   if (!target.workspaceSlug) {
-    return <p className="studio-preview-hint">No workspaces yet — add one from the Workspaces page.</p>;
+    return <NothingYet title="No workspaces yet" action={null} />;
   }
   if (!workspace) {
     return (
-      <div className="gate-load-error" role="alert">
-        <p>No workspace named {target.workspaceSlug}.</p>
-        {link({ workspaceSlug: workspaces[0]?.slug ?? null, workflowSlug: null, controlId: null }, "Open Gates")}
-      </div>
+      <Gone
+        title={`No workspace is named ${target.workspaceSlug}`}
+        wayBack={link({ workspaceSlug: workspaces[0]?.slug ?? null, workflowSlug: null, controlId: null }, "Open Gates")}
+      />
     );
   }
   const onIndex = !target.workflowSlug && !target.workspaceWide && !target.controlId;
@@ -391,10 +387,7 @@ function GateStudioMain({
     return workflowsLoading ? (
       <p className="studio-preview-hint">Loading workflow {target.workflowSlug}…</p>
     ) : (
-      <div className="gate-load-error" role="alert">
-        <p>No workflow named {target.workflowSlug} for {workspace.slug}.</p>
-        {link(indexTarget, "Back to Gates")}
-      </div>
+      <Gone title={`${workspace.slug} has no workflow named ${target.workflowSlug}`} wayBack={link(indexTarget, "Back to Gates")} />
     );
   }
 

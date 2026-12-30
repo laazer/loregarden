@@ -29,7 +29,7 @@ import {
   type AgentIndexRow,
   type AgentSortKey,
 } from "../../lib/agentIndex";
-import { studioAgentPath } from "../../lib/appNavigation";
+import { studioAgentComparePath, studioAgentPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import {
@@ -44,6 +44,7 @@ import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
 import { NothingYet } from "../garden/GardenState";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { Button } from "../ui/Button";
+import { roleFileTag } from "./roleFile";
 import "./AgentIndex.css";
 
 /**
@@ -94,6 +95,22 @@ function RateCell({ row }: { row: AgentIndexRow }) {
         ({ratePercent(row.lowerBound)}–{ratePercent(row.upperBound)}%)
       </span>
     </span>
+  );
+}
+
+/** Shown only for a prompt that differs from its file; opens the two side by side. */
+function RoleFileLink({ agent }: { agent: StudioAgent }) {
+  const tag = roleFileTag(agent);
+  if (!tag) return null;
+  return (
+    <Link
+      className="studio-record-tag role-file-tag"
+      data-state={agent.role_file_state}
+      to={studioAgentComparePath(agent.slug)}
+      aria-label={`${tag}: compare ${agent.name} with its file`}
+    >
+      {tag}
+    </Link>
   );
 }
 
@@ -169,6 +186,7 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
                     {row.agent.slug}
                     {row.agent.built_in ? "" : " · custom"}
                   </span>
+                  <RoleFileLink agent={row.agent} />
                 </th>
                 <td className="num" data-label="Runs">
                   {statsReady ? (

@@ -35,6 +35,7 @@ import { canHaveChildren } from "../lib/workItemHierarchy";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useUiStore } from "../state/uiStore";
 import { describeError } from "../state/toastStore";
+import { Gone } from "../components/garden/GardenState";
 
 import "./TicketPage.css";
 
@@ -361,9 +362,13 @@ function TicketPageFallback({
     );
   }
   return (
-    <div className="ticket-page-fallback">
-      <p>No ticket here. Pick one from the Console.</p>
-      <Link to="/console">Open the Console</Link>
-    </div>
+    <Gone
+      title="No ticket here"
+      wayBack={
+        <Link className="btn-secondary" to="/console">
+          Open the Console
+        </Link>
+      }
+    />
   );
 }

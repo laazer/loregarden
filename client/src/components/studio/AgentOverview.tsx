@@ -13,10 +13,10 @@ import { ratePercent } from "../../lib/agentIndex";
 import { failureKindLabel } from "../../lib/agentRunRecord";
 import { ticketPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { AgentVersionHistory } from "./AgentVersionHistory";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./AgentOverview.css";
 
 export type AgentTab = "overview" | "rules" | "instructions" | "runtime" | "prompt";
@@ -24,6 +24,8 @@ export type AgentTab = "overview" | "rules" | "instructions" | "runtime" | "prom
 interface Props {
   agent: StudioAgent;
   record: UseQueryResult<AgentRunRecord>;
+  /** The editor holds edits not saved yet. */
+  dirty: boolean;
   onEdit: (tab: AgentTab) => void;
 }
 
@@ -31,9 +33,7 @@ function WhereItFails({ record }: { record: AgentRunRecord }) {
   const [showAll, setShowAll] = useState(false);
   if (!record.stages.length) {
     return (
-      <p className="studio-record-muted">
-        No finished runs yet. A stage that names this agent runs it; its record starts with the first one.
-      </p>
+      <NothingYet line title="No finished runs yet" action={null} />
     );
   }
   // Stages it never failed at answer nothing here; they fold under one line.
@@ -91,7 +91,7 @@ function WhereItFails({ record }: { record: AgentRunRecord }) {
 }
 
 function RecentRuns({ record }: { record: AgentRunRecord }) {
-  if (!record.recent.length) return <p className="studio-record-muted">No runs yet.</p>;
+  if (!record.recent.length) return <NothingYet line title="No runs yet" action={null} />;
   return (
     <ul className="agent-record-runs">
       {record.recent.map((run) => {
@@ -157,7 +157,7 @@ function Configuration({ agent, onEdit }: { agent: StudioAgent; onEdit: Props["o
   );
 }
 
-export function AgentOverview({ agent, record, onEdit }: Props) {
+export function AgentOverview({ agent, record, dirty, onEdit }: Props) {
   return (
     <>
       {agent.description ? <p className="studio-record-description">{agent.description}</p> : null}
@@ -170,12 +170,7 @@ export function AgentOverview({ agent, record, onEdit }: Props) {
             {record.isPending ? (
               <PaneSkeleton variant="list" rows={4} label="Loading this agent's runs…" />
             ) : record.isError ? (
-              <div className="agent-record-error" role="alert">
-                <span>Could not load this agent's runs: {describeError(record.error, "the request failed")}</span>
-                <Button variant="secondary" compact onClick={() => void record.refetch()}>
-                  Try again
-                </Button>
-              </div>
+              <LoadFailed line what="This agent’s runs" error={record.error} onRetry={record.refetch} />
             ) : (
               <WhereItFails record={record.data} />
             )}
@@ -196,9 +191,9 @@ export function AgentOverview({ agent, record, onEdit }: Props) {
             </h3>
             <Configuration agent={agent} onEdit={onEdit} />
           </section>
-          <AgentVersionHistory slug={agent.slug} currentVersion={agent.version} />
         </div>
       </div>
+      <AgentVersionHistory agent={agent} dirty={dirty} />
     </>
   );
 }

@@ -93,9 +93,9 @@ describe("CanarySection", () => {
     render();
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Could not read the canary history");
+    expect(alert.textContent).toContain("The canary history didn’t load");
     expect(screen.queryByText(/No canary has run/)).toBeNull();
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("table", { name: "Nightly canaries, newest first" })).toBeInTheDocument();
   });
 

@@ -280,8 +280,8 @@ test("a failed draft offers a retry", async () => {
   renderPage();
 
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("boom");
-  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  expect(alert).toHaveTextContent("Suggestions didn’t load");
+  await user.click(within(alert).getByRole("button", { name: "Try again" }));
   expect(await screen.findByDisplayValue("Canvas work")).toBeInTheDocument();
 });
 

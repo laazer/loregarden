@@ -6,6 +6,7 @@ import type { TemplateSpec, WorkspaceTemplateEntry, WorkspaceTemplates } from ".
 import { describeError, pushToast, toastActionFailed } from "../../state/toastStore";
 import { INSTANCES_KEY } from "../../hooks/useLocalInstances";
 import { TemplateEditor } from "./TemplateEditor";
+import { NothingYet } from "../garden/GardenState";
 
 const ORIGIN_LABEL = { code: "built in", file: "repo file", stored: "saved here" } as const;
 
@@ -105,10 +106,7 @@ export function WorkspaceTemplatesPanel({ workspace }: WorkspaceTemplatesPanelPr
       )}
 
       {workspace.entries.length === 0 ? (
-        <p className="modal-hint">
-          No templates yet. Commit <code>.loregarden/instances.yaml</code> to the repo, or create one here with New
-          template.
-        </p>
+        <NothingYet line title="No templates yet" action={null} />
       ) : (
         <table className="instances-table">
           <caption className="visually-hidden">Templates for {workspace.name}</caption>

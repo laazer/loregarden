@@ -143,7 +143,7 @@ describe("the filter", () => {
     fireEvent.change(await screen.findByLabelText("Filter handoffs by agent or ticket"), {
       target: { value: "nobody" },
     });
-    expect(await screen.findByText("No handoff in loregarden matches “nobody”.")).toBeInTheDocument();
+    expect(await screen.findByText("No handoff in loregarden matches “nobody”")).toBeInTheDocument();
     expect(screen.getByLabelText("Filter handoffs by agent or ticket")).toHaveValue("nobody");
   });
 
@@ -192,7 +192,7 @@ describe("the other states", () => {
     renderTab({ ticketId: "t1" });
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("database is locked");
+    expect(alert).toHaveTextContent("Handoffs didn’t load");
     expect(screen.queryByText(/No handoffs/)).not.toBeInTheDocument();
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("list", { name: "Handoffs between agents, newest first" })).toBeInTheDocument();

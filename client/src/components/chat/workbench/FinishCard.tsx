@@ -7,10 +7,10 @@ import { planQueryKey } from "../../../hooks/useInitiativePlanner";
 import { isInitiativeDrivePath } from "../../../lib/appNavigation";
 import { DRIVE_TO_DONE_PROMPT } from "../../../lib/dockChatPrompts";
 import { navigateToTicket } from "../../../lib/useAppNavigation";
-import { describeError } from "../../../state/toastStore";
 import { KeepGoing } from "../../initiatives/keepGoing/KeepGoing";
 import { Button } from "../../ui/Button";
 import { WorkbenchCard } from "./WorkbenchCard";
+import { LoadFailed } from "../../garden/GardenState";
 
 /** Tickets named per group before "and N more": a group is a pointer, not a list to read. */
 const NAMED = 4;
@@ -99,12 +99,7 @@ function InitiativeLedger({
   }
   if (plan.isError) {
     return (
-      <p className="chat-wb-warn" role="alert">
-        {describeError(plan.error, `the ledger for ${title} did not load`)}{" "}
-        <Button variant="plain" className="chat-side-card-link" onClick={() => void plan.refetch()}>
-          Retry
-        </Button>
-      </p>
+      <LoadFailed line what="Progress on main" error={plan.error} onRetry={plan.refetch} />
     );
   }
   const ledger = plan.data.done_ledger;

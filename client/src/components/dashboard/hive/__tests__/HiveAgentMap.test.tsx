@@ -119,7 +119,7 @@ it("says how to get a run when the ticket has none", async () => {
 it("shows a ledger error that does not look like the empty state", async () => {
   mockApi.ticketLedger.mockRejectedValue(new Error("down"));
   renderMap();
-  expect((await screen.findByRole("alert")).textContent).toContain("Couldn't load this ticket's agent runs");
+  expect((await screen.findByRole("alert")).textContent).toContain("This ticket’s agent runs didn’t load");
 });
 
 it("lists the running agent and its calls, and opens its log from either list", async () => {

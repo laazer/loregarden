@@ -1,15 +1,18 @@
 import type { ReactNode } from "react";
 
-import { describeError } from "../../state/toastStore";
-import { Button } from "../ui/Button";
+import { useHeldFailure } from "../../hooks/useHeldFailure";
+import { LoadFailed } from "../garden/GardenState";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { StaleReadNotice } from "../ui/StaleReadNotice";
 
 export interface SectionQuery {
   isPending: boolean;
   isError: boolean;
   error: unknown;
   isFetching: boolean;
-  refetch: () => unknown;
+  /** What the last good read returned. With it held, a failed re-read keeps the rows. */
+  data?: unknown;
+  refetch: () => Promise<unknown>;
 }
 
 interface DashboardSectionProps {
@@ -21,12 +24,14 @@ interface DashboardSectionProps {
   actions?: ReactNode;
   /** The read(s) this section renders; their loading and error states are drawn here. */
   queries: SectionQuery[];
-  /** What failed, for the error line: "Could not list pull requests". */
-  errorTitle: string;
+  /** What is missing when a read fails, as it starts a sentence: "Pull requests". */
+  what: string;
+  /** What the reads vary on beside the workspace (a time window), so one window's failure is not shown under another. */
+  subject?: string;
   /** True when the data loaded and there is nothing to show. */
   empty: boolean;
-  /** What would be here, and how to get one. Must not read like an error. */
-  emptyMessage: ReactNode;
+  /** The garden state drawn in the rows' place: `NothingYet`, `AllClear` or `NoMatches`. */
+  emptyState: ReactNode;
   skeletonRows?: number;
   children: ReactNode;
 }
@@ -36,8 +41,9 @@ interface DashboardSectionProps {
  *
  * Every section reads its own endpoint, so one slow or failing read (GitHub,
  * typically) leaves the rest of the page usable. A failure is drawn in place,
- * naming what failed with a Retry, rather than as a toast that is gone before
- * the operator scrolls to the empty box it explains.
+ * naming what failed with a retry, rather than as a toast that is gone before
+ * the operator scrolls to the empty box it explains. A re-read that fails over
+ * rows already here keeps them, under a notice.
  */
 export function DashboardSection({
   id,
@@ -45,32 +51,30 @@ export function DashboardSection({
   count,
   actions,
   queries,
-  errorTitle,
+  what,
+  subject = "",
   empty,
-  emptyMessage,
+  emptyState,
   skeletonRows = 4,
   children,
 }: DashboardSectionProps) {
   const failed = queries.find((query) => query.isError);
+  const failure = useHeldFailure(
+    { isError: failed !== undefined, error: failed?.error, isFetching: queries.some((query) => query.isFetching) },
+    subject,
+  );
+  const blocked = failure !== null && queries.some((query) => query.data === undefined);
+  const retry = () => Promise.all(queries.filter((query) => query.isError).map((query) => query.refetch()));
   const pending = queries.some((query) => query.isPending);
   const headingId = `${id}-heading`;
 
   let body: ReactNode;
-  if (failed) {
-    body = (
-      <div className="wsd-section-error" role="alert">
-        <p>
-          {errorTitle}: {describeError(failed.error)}
-        </p>
-        <Button variant="secondary" compact disabled={failed.isFetching} onClick={() => void failed.refetch()}>
-          {failed.isFetching ? "Retrying…" : "Retry"}
-        </Button>
-      </div>
-    );
+  if (blocked) {
+    body = <LoadFailed line what={what} error={failure.error} onRetry={retry} />;
   } else if (pending) {
     body = <PaneSkeleton variant="list" rows={skeletonRows} label={`Loading ${title.toLowerCase()}…`} />;
   } else if (empty) {
-    body = <p className="wsd-section-empty">{emptyMessage}</p>;
+    body = emptyState;
   } else {
     body = children;
   }
@@ -81,10 +85,17 @@ export function DashboardSection({
         {/* Focusable by script only: where focus goes when a control in the body removes itself. */}
         <h2 id={headingId} tabIndex={-1}>
           {title}
-          {count !== undefined && !pending && !failed ? <span className="wsd-section-count"> {count}</span> : null}
+          {count !== undefined && !pending && !blocked ? <span className="wsd-section-count"> {count}</span> : null}
         </h2>
         {actions ? <div className="wsd-section-actions">{actions}</div> : null}
       </header>
+      {failure && !blocked ? (
+        <StaleReadNotice
+          lead={`${what} may be out of date: the last refresh failed.`}
+          error={failure.error}
+          fallback="The server did not answer."
+        />
+      ) : null}
       {body}
     </section>
   );

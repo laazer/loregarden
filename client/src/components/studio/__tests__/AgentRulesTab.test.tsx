@@ -221,10 +221,10 @@ describe("broken-runs dialog (R9, D7)", () => {
   });
 
   it("shows a retryable error inside the dialog", async () => {
-    const refetch = jest.fn();
+    const refetch = jest.fn().mockResolvedValue(undefined);
     renderTab(query({ data: PAYLOAD }), query({ isError: true, error: new Error("boom"), refetch }));
     await userEvent.click(screen.getByRole("button", { name: "Show the 2 runs that broke this rule" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the runs that broke this rule");
+    expect(screen.getByRole("alert")).toHaveTextContent("Those runs didn’t load");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refetch).toHaveBeenCalled();
   });
@@ -256,7 +256,7 @@ describe("five states (R12, D10)", () => {
   });
 
   it("offers Try again when both tables are empty after a fill", async () => {
-    const refetch = jest.fn();
+    const refetch = jest.fn().mockResolvedValue(undefined);
     renderTab(query({ data: { own_rules: [], every_agent_rules: [] }, refetch }));
     expect(screen.getByText(/No rules stored for this agent/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -264,9 +264,9 @@ describe("five states (R12, D10)", () => {
   });
 
   it("reports a failed load with Try again and no dismiss", async () => {
-    const refetch = jest.fn();
+    const refetch = jest.fn().mockResolvedValue(undefined);
     renderTab(query({ isError: true, error: new Error("boom"), refetch }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not load this agent's rules");
+    expect(screen.getByRole("alert")).toHaveTextContent("This agent’s rules didn’t load");
     expect(screen.queryByRole("button", { name: /dismiss/i })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refetch).toHaveBeenCalled();

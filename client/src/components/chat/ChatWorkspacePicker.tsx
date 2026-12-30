@@ -5,10 +5,10 @@ import { api } from "../../api/client";
 import { useAnchoredPanelPosition } from "../../hooks/useAnchoredPanelPosition";
 import { useDismissOnOutside } from "../../hooks/useDismissOnOutside";
 import { selectionLabel, type ChatWorkspaceSelection } from "../../lib/chatWorkspaces";
-import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { AddWorkspaceFlow } from "../workspaces/AddWorkspaceFlow";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./ChatWorkspacePicker.css";
 
 /**
@@ -72,13 +72,11 @@ export function ChatWorkspacePicker({
     options = <p className="chat-ws-picker-note">Loading workspaces…</p>;
   } else if (workspacesQ.isError) {
     options = (
-      <p className="chat-ws-picker-note chat-ws-picker-note--error" role="alert">
-        {describeError(workspacesQ.error, "Could not list workspaces")}. Close and reopen to retry.
-      </p>
+      <LoadFailed line what="Workspaces" error={workspacesQ.error} onRetry={workspacesQ.refetch} />
     );
   } else if (active.length === 0) {
     options = (
-      <p className="chat-ws-picker-note">No workspaces yet. Add a project for Baxter to work in.</p>
+      <NothingYet line title="No workspaces yet" action={null} />
     );
   } else {
     options = (

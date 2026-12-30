@@ -5,6 +5,7 @@ import { peekTicket } from "../../state/ticketPeekStore";
 import { Button } from "../ui/Button";
 import { TICKET_STATE_COLORS, ticketStateChip } from "../../lib/ticketStates";
 import { StatusChip } from "../ui/StatusChip";
+import { AllClear } from "../garden/GardenState";
 
 const RESOLVED = new Set(["done", "wont_do"]);
 
@@ -64,11 +65,7 @@ export function UnassignedMilestones({ milestones, selected, onToggle, onGroup, 
       </header>
 
       {byWorkspace.length === 0 ? (
-        <p className="initiative-hint">
-          {milestones.length === 0
-            ? "Every milestone already belongs to an initiative. New milestones appear here until one claims them."
-            : "Every milestone without an initiative is finished. Tick “Show finished” to see them."}
-        </p>
+        <AllClear line title={milestones.length === 0 ? "Every milestone belongs to an initiative" : "Every milestone without an initiative is finished"} />
       ) : (
         <div className="initiative-unassigned-grid">
           {byWorkspace.map(([workspace, rows]) => (

@@ -4,6 +4,7 @@ import { api } from "../../api/client";
 import { baxterChatSessionsKey } from "../../hooks/useBaxterChatSession";
 import { ChatArchiveCapNote } from "./ChatArchiveCapNote";
 import { relativeTime } from "./relativeTime";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /**
  * The chat archive in the dock's rail — the slot the openers use when the
@@ -43,12 +44,10 @@ export function ChatHistoryRail({
         <p className="copilot-dock-rail-note">Loading conversations…</p>
       ) : null}
       {sessions.isError ? (
-        <p className="copilot-dock-rail-note">Could not load your conversations.</p>
+        <LoadFailed line what="Your conversations" error={sessions.error} onRetry={sessions.refetch} />
       ) : null}
       {!sessions.isLoading && !sessions.isError && entries.length === 0 ? (
-        <p className="copilot-dock-rail-note">
-          No conversations yet. Ask Baxter something and it will be saved here.
-        </p>
+        <NothingYet line title="No conversations yet" action={null} />
       ) : null}
 
       {entries.map((entry) => (

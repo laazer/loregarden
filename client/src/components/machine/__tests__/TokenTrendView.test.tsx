@@ -146,7 +146,7 @@ describe("TokenTrendView", () => {
     });
     renderView();
     expect(
-      await screen.findByText(/No finished agent runs match/),
+      await screen.findByText(/^No runs (finished )?in the last/),
     ).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
@@ -156,8 +156,8 @@ describe("TokenTrendView", () => {
       .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValueOnce(LIVE);
     renderView();
-    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The token trend didn’t load");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/Up 74\.6%/)).toBeInTheDocument();
   });
 });

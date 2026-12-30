@@ -116,16 +116,16 @@ describe("ChatArtifactsPanel", () => {
   it("says when no stage has attached a screenshot, and names an unreadable record with where to look", () => {
     renderPanel(read({ ticket_id: TICKET, items: [], unreadable: ["art-9"] }));
 
-    expect(screen.getByText(/No stage has attached screenshots to this ticket yet/)).toBeInTheDocument();
+    expect(screen.getByText("No screenshots on this ticket yet")).toBeInTheDocument();
     expect(screen.getByText(/One evidence record's screenshots could not be read/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /outputs/ })).toHaveAttribute("href", `/tickets/${TICKET}/outputs`);
   });
 
   it("a first read that fails names the failure and can be retried", () => {
-    const refetch = jest.fn();
+    const refetch = jest.fn(async () => undefined);
     renderPanel(read(undefined, { isPending: false, isError: true, error: new Error("server said no"), refetch }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent("server said no");
+    expect(screen.getByRole("alert")).toHaveTextContent("Screenshots didn’t load");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refetch).toHaveBeenCalled();
   });

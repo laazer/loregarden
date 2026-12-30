@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 from loregarden.agents.tool_grants import analyze_tool_grants, parse_tool_grants
 from loregarden.models.domain import (
+    RoleFileState,
     StudioAgent,
     StudioAgentToolGrants,
     StudioAgentView,
@@ -28,9 +29,15 @@ from loregarden.services.studio_agent_config import (
     resolve_studio_mcp_tools,
 )
 from loregarden.services.studio_generation import tool_names
+from loregarden.services.studio_role_file import role_file_of
 
 
-def agent_view(agent: StudioAgent, *, registered_servers: frozenset[str]) -> StudioAgentView:
+def agent_view(
+    agent: StudioAgent,
+    *,
+    registered_servers: frozenset[str],
+    file_state: RoleFileState,
+) -> StudioAgentView:
     """Render a stored agent for the API.
 
     ``registered_servers`` is required and keyword-only on purpose. The warnings
@@ -49,7 +56,8 @@ def agent_view(agent: StudioAgent, *, registered_servers: frozenset[str]) -> Stu
         name=agent.name,
         description=agent.description,
         role_body=ensure_studio_role_preamble(agent.role_body),
-        role_file="",
+        role_file=role_file_of(agent.slug),
+        role_file_state=file_state,
         default_model=agent.default_model,
         timeout=agent.timeout,
         default_skill=agent.default_skill,
@@ -87,6 +95,7 @@ def agent_snapshot_view(
         description=snap.get("description", ""),
         role_body=ensure_studio_role_preamble(snap.get("role_body", "")),
         role_file="",
+        role_file_state=None,
         default_model=snap.get("default_model", ""),
         timeout=int(snap.get("timeout", 600)),
         default_skill=snap.get("default_skill", ""),
@@ -125,6 +134,7 @@ def builtin_agent_view(
         description=excerpt or "Built-in registry agent",
         role_body=role_body,
         role_file=role_file,
+        role_file_state=RoleFileState.MATCHES if role_body else RoleFileState.UNREADABLE,
         default_model=str(cfg.get("default_model", "")),
         timeout=int(cfg.get("timeout", 600)),
         default_skill="",

@@ -15,6 +15,8 @@ import { describeError } from "../state/toastStore";
 import { codexModelChoices } from "./codexModelChoices";
 import { Button } from "./ui/Button";
 import { Select } from "./ui/Select";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { LoadFailed } from "./garden/GardenState";
 import "./FallbackChainFields.css";
 
 /** Adapters that are not a provider to fall back to: no opinion, and the stub. */
@@ -107,8 +109,11 @@ export function FallbackChainFields({
     queryKey: fallbackChainQueryKey(workspaceSlug),
     queryFn: () => api.fallbackChain(workspaceSlug),
     enabled: Boolean(workspaceSlug),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const saved = chain.data?.entries;
+  const failure = usePolledReadFailure(chain, workspaceSlug, saved !== undefined).blocking;
 
   // Reset the draft to what the server holds on load, on a workspace switch,
   // and after a save; a refetch that returns the same order leaves edits alone.
@@ -175,7 +180,7 @@ export function FallbackChainFields({
 
   const saveError = save.error ? describeError(save.error, "Could not save the fallback order") : null;
 
-  if (chain.isPending) {
+  if (chain.isPending && !failure) {
     return (
       <section className="fc" aria-labelledby={headingId}>
         <h3 id={headingId} className="modal-section-title">Fallback order</h3>
@@ -190,12 +195,7 @@ export function FallbackChainFields({
     return (
       <section className="fc" aria-labelledby={headingId}>
         <h3 id={headingId} className="modal-section-title">Fallback order</h3>
-        <p className="fc-error" role="alert">
-          {describeError(chain.error, "Could not read this workspace's fallback order")}
-        </p>
-        <Button variant="secondary" onClick={() => void chain.refetch()}>
-          Try again
-        </Button>
+        <LoadFailed line what="The fallback order" error={failure?.error} onRetry={chain.refetch} />
       </section>
     );
   }

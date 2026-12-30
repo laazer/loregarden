@@ -6,6 +6,7 @@ import { initiativePath } from "../../lib/appNavigation";
 import { linkTargetsSummary } from "../../lib/referenceLibrary";
 import { InitiativeUnlink } from "./ReferenceInitiativeUnlink";
 import { ReferenceLinkButton } from "./ReferenceLinkModal";
+import { NothingYet } from "../garden/GardenState";
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -47,10 +48,7 @@ export function ReferenceSourceInitiatives({ detail }: { detail: LibraryDetail }
         Initiatives following it <span className="count-pill">{detail.initiatives.length}</span>
       </h3>
       {detail.initiatives.length === 0 ? (
-        <p className="rl-muted">
-          No initiative follows this source. Link one and its open tickets join the initiative, now and as later
-          passes add more; settled tickets stay out.
-        </p>
+        <NothingYet line title="No initiative follows this source yet" action={null} />
       ) : (
         <ul className="rl-plain">
           {detail.initiatives.map((initiative) => (

@@ -150,7 +150,7 @@ describe("TicketCIAutoFix", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error");
+    expect(await screen.findByRole("alert")).toHaveTextContent("CI fix attempts didn’t load");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/has not recorded CI for this PR yet/)).toBeInTheDocument();
   });

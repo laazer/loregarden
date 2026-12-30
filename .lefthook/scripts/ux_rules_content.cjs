@@ -1,12 +1,13 @@
 /**
- * UX gate, rules 4, 9 and 10: what a page puts in front of its reader. An empty
- * list says so, a form opens in a dialog, and a program's own text waits until
- * it is asked for.
+ * UX gate, rules 4, 9, 10 and 11: what a page puts in front of its reader. An
+ * empty list says so, a form opens in a dialog, a program's own text waits until
+ * it is asked for, and every empty or failed read looks like the others.
  */
 
+const fs = require("fs");
 const path = require("path");
 
-const { walk, walkElements, elementName, attributeValue } = require("./gate_jsx.cjs");
+const { walk, walkElements, elementName, attributeValue, isIntrinsic } = require("./gate_jsx.cjs");
 const { spanTouched } = require("./gate_waivers.cjs");
 
 // Any of these appearing in a file is a handled empty case. Deliberately broad:
@@ -257,8 +258,84 @@ function childExpressions(node) {
   });
 }
 
+const SHARED_STATES = path.join("components", "garden", "GardenState.tsx");
+
+/**
+ * Whether the app this file belongs to has the shared states to use instead. The
+ * gate also runs in workspaces that do not, where the rule would have no remedy.
+ */
+function hasSharedStates(filePath) {
+  let dir = path.dirname(path.resolve(filePath));
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, SHARED_STATES))) return true;
+    dir = path.dirname(dir);
+  }
+  return false;
+}
+
+// Narrow on purpose: each names a whole state. "No milestone" in a cell is a
+// value, "Could not save" is an action's outcome, and "no run history yet" in lower
+// case is a caption under a figure; none of them is one.
+const ONE_OFF_STATES = [
+  { shape: /^(?:Could not|Couldn.?t|Failed to|Unable to) (?:load|read|fetch)\b/, use: "LoadFailed" },
+  { shape: /^(?:No|Nothing|None)\b.*\bmatch(?:es)?\b/, use: "NoMatches" },
+  { shape: /^(?:No|Nothing|None)\b.*\byet\b/, use: "NothingYet" },
+];
+
+/** Every wording an expression can put on screen; a value inside one reads as "…". */
+function wordings(node) {
+  if (!node) return [];
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" ? [node.value] : [];
+    case "TemplateLiteral":
+      return [node.quasis.map((part) => part.value.cooked).join("…")];
+    case "ConditionalExpression":
+      return [...wordings(node.consequent), ...wordings(node.alternate)];
+    case "LogicalExpression":
+      return [...wordings(node.left), ...wordings(node.right)];
+    default:
+      return [];
+  }
+}
+
+/** What an element says itself: its run of text, then each wording an expression may add. */
+function elementWordings(element) {
+  const run = element.children
+    .map((child) => (child.type === "JSXText" ? child.value : "…"))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chosen = childExpressions(element).flatMap((child) => wordings(child.expression));
+  return [run, ...chosen];
+}
+
+/** 11. An empty or failed read worded in bare markup instead of the shared states. */
+function oneOffStateErrors({ filePath, ast, added, waivers }) {
+  if (path.basename(filePath) === path.basename(SHARED_STATES) || !hasSharedStates(filePath)) return [];
+  const found = [];
+  walkElements(ast, (element) => {
+    const name = elementName(element.openingElement);
+    if (!isIntrinsic(name) || name === "option") return;
+    const said = elementWordings(element);
+    const state = ONE_OFF_STATES.find(({ shape }) => said.some((text) => shape.test(text)));
+    if (!state) return;
+    const start = element.loc.start.line;
+    const end = element.loc.end.line;
+    if (!spanTouched(added, start, end) || waivers.waived(start, end)) return;
+    found.push(
+      `${filePath}:${start}: this <${name}> words an empty or failed read by hand — render ` +
+        `<${state.use}> from components/garden/GardenState (\`line\` for a panel, a picker or a ` +
+        `dialog), so it looks like the others and keeps its way out; or waive with 'ux-ok:' and ` +
+        `why this is a value beside other content rather than the state of the whole surface`,
+    );
+  });
+  return found;
+}
+
 module.exports = {
   missingEmptyStateErrors,
   inlineFormErrors,
   machineTextErrors,
+  oneOffStateErrors,
 };

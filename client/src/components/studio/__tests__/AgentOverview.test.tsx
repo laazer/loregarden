@@ -73,7 +73,7 @@ function query<T>(over: Partial<UseQueryResult<T>>): UseQueryResult<T> {
 function renderOverview(record: UseQueryResult<AgentRunRecord>, onEdit = jest.fn()) {
   render(
     <MemoryRouter>
-      <AgentOverview agent={AGENT} record={record} onEdit={onEdit} />
+      <AgentOverview agent={AGENT} record={record} dirty={false} onEdit={onEdit} />
     </MemoryRouter>,
   );
   return onEdit;
@@ -117,10 +117,10 @@ describe("AgentOverview", () => {
   });
 
   it("reports a failed load with a retry, not an empty record", async () => {
-    const refetch = jest.fn();
+    const refetch = jest.fn().mockResolvedValue(undefined);
     renderOverview(query<AgentRunRecord>({ isError: true, error: new Error("boom"), refetch }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/could not load this agent's runs/i);
+    expect(screen.getByRole("alert")).toHaveTextContent("This agent’s runs didn’t load");
     expect(screen.queryByText(/no finished runs yet/i)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refetch).toHaveBeenCalled();

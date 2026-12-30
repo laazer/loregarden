@@ -187,7 +187,7 @@ test("a refused removal renders amber and leaves the worktree in the list", asyn
   expect(document.querySelectorAll(".branch-worktrees-row")).toHaveLength(1);
   expect(screen.getAllByText(PATH_ONE).length).toBeGreaterThan(0);
   expect(
-    screen.queryByText("No worktrees are checked out for this branch."),
+    screen.queryByText("No worktrees are checked out for this branch"),
   ).not.toBeInTheDocument();
 });
 
@@ -443,7 +443,7 @@ describe("the worktree path's keyboard path", () => {
     // Zero rows means the list is replaced by one line in its place, so there
     // is no named region with nothing behind it.
     expect(screen.queryByRole("group", { name: regionName(RESTORED_PATH) })).toBeNull();
-    expect(screen.getByText("No worktrees are checked out for this branch.")).toBeInTheDocument();
+    expect(screen.getByText("No worktrees are checked out for this branch")).toBeInTheDocument();
   });
 
   it("lets Escape from inside the box still close the dialog — AC9", () => {
@@ -618,7 +618,7 @@ describe("the standing keep-reason on a checkout row", () => {
   it("keeps the branch-with-no-checkouts copy verbatim — UI-6", () => {
     renderModal(branchWith([]));
 
-    expect(screen.getByText("No worktrees are checked out for this branch.")).toBeInTheDocument();
+    expect(screen.getByText("No worktrees are checked out for this branch")).toBeInTheDocument();
     expect(document.querySelectorAll(".branch-cleanup-refusal-detail")).toHaveLength(0);
   });
 

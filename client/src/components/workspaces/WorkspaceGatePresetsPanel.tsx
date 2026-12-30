@@ -13,8 +13,9 @@ import {
   type RunningGates,
 } from "../../lib/gateSelection";
 import { studioResourcePath } from "../../lib/appNavigation";
-import { describeError, pushToast, toastActionFailed } from "../../state/toastStore";
+import { pushToast, toastActionFailed } from "../../state/toastStore";
 import { GatePresetPicker } from "./GatePresetPicker";
+import { LoadFailed } from "../garden/GardenState";
 
 /** Outcomes a transition would block on. */
 const BLOCKING = new Set(["failed", "unavailable", "timeout"]);
@@ -161,9 +162,12 @@ export function WorkspaceGatePresetsPanel({ slug, name, onDirtyChange }: Workspa
         guardrails, which this leaves alone.
       </p>
       {failed ? (
-        <p className="instances-error" role="alert">
-          Could not load {name}'s gates: {describeError(failed, "the request failed")}.
-        </p>
+        <LoadFailed
+          line
+          what={`${name}’s gates`}
+          error={failed}
+          onRetry={() => Promise.all([presets, profile].filter((read) => read.isError).map((read) => read.refetch()))}
+        />
       ) : !presets.data || !profile.data ? (
         <div className="local-instances-skeleton" aria-label="Loading toolchain gates" />
       ) : (

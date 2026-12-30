@@ -388,11 +388,6 @@
   color: var(--ac2);
 }
 
-.csb-none {
-  color: var(--txm);
-  font-size: var(--fs-small);
-}
-
 
 /* A narrow pane (the Timeline beside the parts column and Baxter): a column per
    stage would be a few pixels wide, so each row becomes its name with a strip of

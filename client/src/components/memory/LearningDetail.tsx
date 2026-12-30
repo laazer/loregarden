@@ -9,7 +9,7 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import type { MemoryNode } from "../../api/memoryApi";
 import { formatLocalTimestamp } from "../../lib/timestamps";
-import { describeError, pushToast } from "../../state/toastStore";
+import { pushToast } from "../../state/toastStore";
 import { RunLogModal } from "../RunLogModal";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
@@ -17,6 +17,7 @@ import { DiscreditConfirmModal } from "./DiscreditConfirmModal";
 import { LearningConfidenceReadout } from "./LearningConfidenceReadout";
 import { LearningLineage } from "./LearningLineage";
 import { LearningRelations } from "./LearningRelations";
+import { LoadFailed } from "../garden/GardenState";
 
 /**
  * The run code inside a resolved writer label, for the button's name.
@@ -150,10 +151,7 @@ export function LearningDetail({
           </p>
         </>
       ) : (
-        <p className="memory-error" role="alert">
-          Could not load this learning's history:{" "}
-          {describeError(detail.error, "the request failed")}.
-        </p>
+        <LoadFailed line what="This learning’s history" error={detail.error} onRetry={detail.refetch} />
       )}
       <RunLogModal runId={logRunId} onClose={() => setLogRunId(null)} />
       <DiscreditConfirmModal

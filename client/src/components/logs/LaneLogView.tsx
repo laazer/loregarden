@@ -5,7 +5,6 @@ import { api } from "../../api/client";
 import { ACTIVE_LEDGER_STATUSES } from "../../lib/ledgerStatus";
 import {
   LOG_FEED_EMPTY,
-  LOG_FEED_ERROR,
   LOG_FEED_LOADING,
   LOG_FEED_RECONNECTING,
   detachedEmptyText,
@@ -14,6 +13,7 @@ import {
 import { useUiStore } from "../../state/uiStore";
 import { Input } from "../ui/Input";
 import { LiveLogLine, LogLineRow } from "./LogLineRow";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 /** A single running lane's log feed — mounted only while its tab is selected. */
 export function LaneLogView({ runId }: { runId: string }) {
@@ -56,9 +56,9 @@ export function LaneLogView({ runId }: { runId: string }) {
           {feed === "loading" ? (
             <div className="log-feed-empty">{LOG_FEED_LOADING}</div>
           ) : feed === "error" ? (
-            <div className="log-feed-empty">{LOG_FEED_ERROR}</div>
+            <LoadFailed line what="This run’s log" error={log.error} onRetry={log.refetch} />
           ) : feed === "empty" ? (
-            <div className="log-feed-empty">{LOG_FEED_EMPTY}</div>
+            <NothingYet line title={LOG_FEED_EMPTY} action={null} />
           ) : feed === "empty-detached" ? (
             <div className="log-feed-empty">{detachedEmptyText(transport)}</div>
           ) : (

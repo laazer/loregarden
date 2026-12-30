@@ -15,12 +15,12 @@ import {
   stageCounts,
 } from "../../lib/childStageBoard";
 import { partStanding, partsProgress } from "../../lib/ticketParts";
-import { describeError } from "../../state/toastStore";
 import { AGENT_RETRY_LABELS, AGENT_RETRY_MEANING, agentFix } from "../../utils/blockKinds";
 import { LaneLogView } from "../logs/LaneLogView";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
+import { LoadFailed, NoMatches, NothingYet } from "../garden/GardenState";
 
 import "./ChildStageBoard.css";
 
@@ -55,6 +55,8 @@ export function ChildStageBoard({
     queryKey: ["child-stage-board", parentId],
     queryFn: () => api.tickets({ parent_ticket_id: parentId }),
     refetchInterval: (query) => ((query.state.data ?? []).some(isActive) ? 3000 : 15000),
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [unfolded, setUnfolded] = useState<ReadonlySet<BoardGroup>>(new Set());
@@ -68,21 +70,12 @@ export function ChildStageBoard({
   if (children.isPending) return <PaneSkeleton variant="list" rows={6} label="Loading the tickets under this one…" />;
   if (children.isError) {
     return (
-      <div className="ap-state" role="alert">
-        <div className="ap-state-title">Couldn&rsquo;t load the tickets under this one</div>
-        <div className="ap-state-body">{describeError(children.error, "The request failed.")}</div>
-        <Button variant="secondary" compact onClick={() => void children.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="The tickets under this one" error={children.error} onRetry={children.refetch} />
     );
   }
   if (rows.length === 0) {
     return (
-      <div className="ap-state">
-        <div className="ap-state-title">No tickets under this one yet</div>
-        <div className="ap-state-body">Add a sub-item from the header. Each one shows here with the stage it has reached.</div>
-      </div>
+      <NothingYet title="No tickets under this one yet" action={null} />
     );
   }
 
@@ -199,7 +192,7 @@ export function ChildStageBoard({
         </div>
       </div>
       {needle && shown.length === 0 ? (
-        <p className="csb-none">No ticket under this one has &ldquo;{filter.trim()}&rdquo; in its title or id.</p>
+        <NoMatches line title={`No ticket under this one matches “${filter.trim()}”`} onClear={() => setFilter("")} />
       ) : null}
     </section>
   );
@@ -308,6 +301,8 @@ function ChildLiveLog({ ticketId, onOpenRunLog }: { ticketId: string; onOpenRunL
     queryKey: ["child-latest-run", ticketId],
     queryFn: () => api.runs(ticketId, 1),
     refetchInterval: 5000,
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
   const run = runs.data?.[0];
   return (
@@ -316,14 +311,9 @@ function ChildLiveLog({ ticketId, onOpenRunLog }: { ticketId: string; onOpenRunL
         {runs.isPending ? (
           <div className="csb-log-note">Finding its current run…</div>
         ) : runs.isError ? (
-          <div className="csb-log-note" role="alert">
-            Couldn&rsquo;t find its current run: {describeError(runs.error, "The request failed.")}{" "}
-            <Button variant="plain" className="csb-link" onClick={() => void runs.refetch()}>
-              Retry
-            </Button>
-          </div>
+          <LoadFailed line what="Its current run" error={runs.error} onRetry={runs.refetch} />
         ) : !run ? (
-          <div className="csb-log-note">No run has started on this ticket yet.</div>
+          <NothingYet line title="No run has started on this ticket yet" action={null} />
         ) : (
           <>
             <div className="csb-log-head">

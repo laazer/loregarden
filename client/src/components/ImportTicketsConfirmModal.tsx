@@ -37,6 +37,7 @@ import { ImportTicketPreviewCard } from "./ImportTicketPreviewCard";
 import { ImportTicketsResultStep } from "./ImportTicketsResultStep";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
+import { AllClear } from "./garden/GardenState";
 
 /** An import that came back with tickets it did not create, and why. */
 export interface PartialImport {
@@ -420,18 +421,15 @@ export function ImportTicketsConfirmModal({
                 under a label, with no way to read that the batch is now fine
                 (ux-ok: the empty state is this branch, stated with its way out). */}
             {visibleItems.length === 0 ? (
-              <p className="modal-hint" style={{ margin: 0 }}>
-                Nothing needs attention — all {orderedItems.length} work item
-                {orderedItems.length === 1 ? "" : "s"} will import as read.{" "}
-                <Button
-                  variant="plain"
-                  className="import-mode-option"
-                  disabled={isImporting}
-                  onClick={() => setFilter("all")}
-                >
-                  Show all {orderedItems.length}
-                </Button>
-              </p>
+              <AllClear
+                line
+                title="Nothing needs attention"
+                onward={
+                  <Button variant="secondary" compact disabled={isImporting} onClick={() => setFilter("all")}>
+                    Show all {orderedItems.length}
+                  </Button>
+                }
+              />
             ) : (
               <div className="import-preview-stack">
                 {visibleItems.map((entry, position) => (

@@ -183,6 +183,11 @@ export function studioAgentPath(slug: string, tab?: string): string {
   return tab ? `${path}?tab=${encodeURIComponent(tab)}` : path;
 }
 
+/** An agent's Instructions, open on its prompt beside its file. */
+export function studioAgentComparePath(slug: string): string {
+  return `${studioAgentPath(slug, "instructions")}&view=compare`;
+}
+
 export function studioAgentNewPath(): string {
   return studioResourcePath("agents", STUDIO_NEW_RESOURCE);
 }

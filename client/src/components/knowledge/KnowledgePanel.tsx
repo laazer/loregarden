@@ -24,11 +24,12 @@ import { memoryPath } from "../../lib/appNavigation";
 import { groupsFor, INFERRED_KIND_LABELS, recordTitle } from "../../lib/memoryInferred";
 import { formatLocalTimestamp } from "../../lib/timestamps";
 import { LearningConfidenceReadout } from "../memory/LearningConfidenceReadout";
-import { describeError, errorStatus, toastActionFailed } from "../../state/toastStore";
+import { errorStatus, toastActionFailed } from "../../state/toastStore";
 import { IconCloseButton } from "../IconCloseButton";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { TicketLink } from "../TicketLink";
+import { LoadFailed } from "../garden/GardenState";
 
 const ORIGIN_LABELS = { agent: "Agent", human: "Human", import: "Import" } as const;
 /** What an `origin_ref` names, per kind (see the server's `MemoryOriginKind`). */
@@ -253,14 +254,11 @@ export function KnowledgePanel({
     );
   } else {
     body = (
-      <div className="kb-state" role="alert">
-        <h2 id="kb-panel-title" className="kb-panel-title">
-          Could not load this record
+      <div className="kb-state">
+        <h2 id="kb-panel-title" className="visually-hidden">
+          Record
         </h2>
-        <p>{describeError(record.error, "The request failed")}</p>
-        <button type="button" className="btn-secondary" onClick={() => void record.refetch()}>
-          Try again
-        </button>
+        <LoadFailed line what="This record" error={record.error} onRetry={record.refetch} />
       </div>
     );
   }

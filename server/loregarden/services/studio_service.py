@@ -19,6 +19,8 @@ from loregarden.mcp.tool_ids import (
 )
 from loregarden.models.domain import (
     ArtifactKind,
+    RoleFileComparison,
+    RoleFileState,
     StudioAgent,
     StudioAgentCreate,
     StudioAgentPreview,
@@ -54,13 +56,13 @@ from loregarden.services.studio_agent_config import (
     ensure_studio_role_preamble,
     load_role_body,
 )
+from loregarden.services.studio_agent_history import agent_version, agent_versions
 from loregarden.services.studio_agent_prompt import preview_agent_markdown
 from loregarden.services.studio_agent_references import (
     refuse_agent_delete,
     scan_agent_references,
 )
 from loregarden.services.studio_agent_views import (
-    agent_snapshot_view,
     agent_view,
     builtin_agent_view,
 )
@@ -74,6 +76,7 @@ from loregarden.services.studio_generation import (
     tool_names,
 )
 from loregarden.services.studio_mcp_tool_guides import MCP_TOOL_GUIDES
+from loregarden.services.studio_role_file import compare_role_file, role_file_state
 from loregarden.services.studio_routing import SKIP_CONDITIONS
 from loregarden.services.studio_workflow_validation import (
     available_agent_ids,
@@ -599,14 +602,22 @@ class StudioService:
         return registered_mcp_server_names(self.session)
 
     def _agent_view_with_warnings(self, agent: StudioAgent) -> StudioAgentView:
-        return agent_view(agent, registered_servers=self._registered_servers())
+        return agent_view(
+            agent,
+            registered_servers=self._registered_servers(),
+            file_state=role_file_state(self.session, agent),
+        )
 
     def list_agents(self, *, include_builtin: bool = True) -> list[StudioAgentView]:
         # Resolved once for the whole list rather than per row — the warnings
         # need it, and a per-agent lookup would turn one query into N.
         registered = self._registered_servers()
         custom = [
-            agent_view(agent, registered_servers=registered)
+            agent_view(
+                agent,
+                registered_servers=registered,
+                file_state=role_file_state(self.session, agent),
+            )
             for agent in self.session.exec(select(StudioAgent).order_by(StudioAgent.name)).all()
         ]
         if not include_builtin:
@@ -761,42 +772,47 @@ class StudioService:
         agent = self.session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).first()
         if not agent:
             raise ValueError(f"Studio agent not found: {slug}")
-        rows = self.session.exec(
-            select(StudioAgentVersion)
-            .where(StudioAgentVersion.agent_id == agent.id)
-            .order_by(StudioAgentVersion.version.desc())
-        ).all()
-        return [
-            StudioAgentVersionView(
-                version=row.version,
-                created_by=row.created_by,
-                change_note=row.change_note,
-                created_at=row.created_at,
-            )
-            for row in rows
-        ]
+        return agent_versions(self.session, agent)
 
     def get_agent_version(self, slug: str, version: int) -> StudioAgentVersionView:
         agent = self.session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).first()
         if not agent:
             raise ValueError(f"Studio agent not found: {slug}")
-        row = self.session.exec(
-            select(StudioAgentVersion).where(
-                StudioAgentVersion.agent_id == agent.id, StudioAgentVersion.version == version
-            )
-        ).first()
-        if not row:
-            raise ValueError(f"Version {version} not found for agent {slug}")
-        snap = json.loads(row.snapshot_json or "{}")
-        return StudioAgentVersionView(
-            version=row.version,
-            created_by=row.created_by,
-            change_note=row.change_note,
-            created_at=row.created_at,
-            snapshot=agent_snapshot_view(
-                agent, snap, registered_servers=self._registered_servers()
-            ),
+        return agent_version(
+            self.session, agent, version, registered_servers=self._registered_servers()
         )
+
+    def compare_agent_role_file(self, slug: str) -> RoleFileComparison:
+        agent = self.session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).first()
+        if not agent:
+            raise ValueError(f"Studio agent not found: {slug}")
+        return compare_role_file(self.session, agent)
+
+    def use_agent_role_file(self, slug: str) -> StudioAgentView:
+        """Replace the live prompt with its file's text, as a new version.
+
+        Stored verbatim rather than through `update_agent`, which trims it and may add
+        the preamble: the row has to equal its file for updates from it to resume.
+        """
+        comparison = self.compare_agent_role_file(slug)
+        agent = self.session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).one()
+        if comparison.state is RoleFileState.MATCHES:
+            return self._agent_view_with_warnings(agent)
+        agent.role_body = comparison.file_text
+        agent.version += 1
+        agent.updated_at = datetime.now(timezone.utc)
+        self.session.add(agent)
+        self.session.flush()
+        _write_agent_version(
+            self.session,
+            agent,
+            created_by="studio-ui",
+            change_note=f"Replaced with agent_context/{comparison.role_file}",
+        )
+        record_agents_matching_files(self.session.connection())
+        self.session.commit()
+        self.session.refresh(agent)
+        return self._agent_view_with_warnings(agent)
 
     def restore_agent_version(self, slug: str, version: int) -> StudioAgentView:
         """Apply an old snapshot as a NEW head version. History is never mutated."""

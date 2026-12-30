@@ -11,9 +11,9 @@ import type {
 } from "../../../api/initiativeApi";
 import { ticketPath } from "../../../lib/appNavigation";
 import { formatDay } from "../../../lib/scheduleFormat";
-import { describeError } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { AllClear, LoadFailed } from "../../garden/GardenState";
 
 /**
  * Which loops under this initiative keep forcing a person to step in, how often,
@@ -60,8 +60,7 @@ const COLUMNS: { key: SortKey; label: string; numeric?: boolean }[] = [
 const DEFAULT_SORT: Sort = { key: "evidence_count", dir: "descending" };
 
 const EMPTY =
-  "No friction has been filed under this initiative yet. An agent files one during any run " +
-  "without creating a ticket; records appear here grouped by the workspace that owns the fix.";
+  "No friction has been filed under this initiative yet";
 
 /** The two answers AC5 asks a record to name, read back for the operator. */
 function missingAnswers(missing: string[]): string {
@@ -148,13 +147,7 @@ function LoopEvidence({
 
   if (evidence.isError && !fetching) {
     return (
-      <p className="plan-alert" role="alert">
-        This loop&apos;s evidence could not be loaded: {describeError(evidence.error)}. The counts above are still
-        accurate.{" "}
-        <Button variant="plain" className="plan-inline-btn" onClick={() => void evidence.refetch()}>
-          Retry
-        </Button>
-      </p>
+      <LoadFailed line what="This loop’s evidence" error={evidence.error} onRetry={evidence.refetch} />
     );
   }
 
@@ -365,8 +358,8 @@ export function InitiativeFriction({
 
   if (friction.groups.length === 0 && friction.incomplete.length === 0) {
     return (
-      <div className="plan-empty friction-panel">
-        <p>{EMPTY}</p>
+      <div className="friction-panel">
+        <AllClear title={EMPTY} />
       </div>
     );
   }

@@ -13,12 +13,13 @@ import {
   type TicketPullRequest,
 } from "../../api/ticketPullRequestApi";
 import { useUiStore } from "../../state/uiStore";
-import { describeError, toastActionFailed } from "../../state/toastStore";
+import { toastActionFailed } from "../../state/toastStore";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { MergeAndCleanUpButton } from "./MergeAndCleanUpButton";
 import { TicketCIAutoFix } from "./TicketCIAutoFix";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./ArtifactPane.css";
 import "./TicketPullRequestPanel.css";
 
@@ -150,18 +151,14 @@ export function TicketPullRequestPanel({
       const pr = query.state.data?.pull_request;
       return pr?.state === "open" && pr.checks.some((check) => check.outcome === "pending") ? PENDING_POLL_MS : false;
     },
+    // The panel draws its own failure, with a retry.
+    meta: { suppressErrorToast: true },
   });
 
   if (lookup.isPending) return <PaneSkeleton variant="list" rows={5} label="Asking GitHub about this ticket's pull request…" />;
   if (lookup.isError) {
     return (
-      <div className="ap-state" role="alert">
-        <div className="ap-state-title">Could not load this ticket&rsquo;s pull request</div>
-        <div className="ap-state-body">{describeError(lookup.error, "The pull request request failed.")}</div>
-        <Button variant="secondary" compact onClick={() => void lookup.refetch()}>
-          Try again
-        </Button>
-      </div>
+      <LoadFailed what="This ticket’s pull request" error={lookup.error} onRetry={lookup.refetch} />
     );
   }
 
@@ -221,26 +218,24 @@ export function TicketPullRequestPanel({
   if (data.lookup === "none" || !data.pull_request) {
     return (
       <>
-        <div className="ap-state">
-          <div className="ap-state-title">No pull request for this branch yet</div>
-          <div className="ap-state-body">
-            GitHub has no PR for <code className="prp-branch">{data.branch}</code>. Push the ticket&rsquo;s work and open
-            one to get it reviewed and merged.
-          </div>
-          <div className="prp-actions">
-            {onCommitPush && (
-              <Button variant="secondary" disabled={isCommittingPush} onClick={onCommitPush}>
-                {isCommittingPush ? "Committing…" : "Commit & push"}
-              </Button>
-            )}
-            {onOpenPr && (
-              <Button variant="primary" disabled={isOpeningPr} onClick={onOpenPr}>
-                {isOpeningPr ? "Opening PR…" : "Open PR"}
-              </Button>
-            )}
-            {refresh}
-          </div>
-        </div>
+        <NothingYet
+          title={<>No pull request for <code className="prp-branch">{data.branch}</code> yet</>}
+          action={
+            <>
+              {onCommitPush && (
+                <Button variant="secondary" disabled={isCommittingPush} onClick={onCommitPush}>
+                  {isCommittingPush ? "Committing…" : "Commit & push"}
+                </Button>
+              )}
+              {onOpenPr && (
+                <Button variant="primary" disabled={isOpeningPr} onClick={onOpenPr}>
+                  {isOpeningPr ? "Opening PR…" : "Open PR"}
+                </Button>
+              )}
+              {refresh}
+            </>
+          }
+        />
         {recorded}
       </>
     );

@@ -8,6 +8,7 @@ import { switchBadgeText } from "../lib/providerFallback";
 import { formatLocalTimestamp } from "../lib/timestamps";
 import { Button } from "./ui/Button";
 import { PaneSkeleton } from "./ui/PaneSkeleton";
+import { LoadFailed, NothingYet } from "./garden/GardenState";
 
 function VisitRow({
   visit,
@@ -119,15 +120,13 @@ export function RunLedgerPanel({
     return <PaneSkeleton variant="list" rows={5} label="Loading ledger…" />;
   }
   if (ledger.isError) {
-    return <div style={{ padding: 16, color: "var(--txl)" }}>Could not load this ticket&rsquo;s ledger.</div>;
+    return <LoadFailed what="This ticket’s runs" error={ledger.error} onRetry={ledger.refetch} />;
   }
 
   const data = ledger.data;
   if (!data || data.visits.length === 0) {
     return (
-      <div style={{ padding: 40, color: "var(--txl)", textAlign: "center", fontSize: "var(--fs-small)" }}>
-        Nothing has run for this ticket yet.
-      </div>
+      <NothingYet title="Nothing has run for this ticket yet" action={null} />
     );
   }
 

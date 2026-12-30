@@ -59,10 +59,9 @@ beforeEach(() => {
 
 describe("the agents tab (R28-c)", () => {
   it("renders the per-ticket agent map", async () => {
-    const { container } = renderTab("agents");
+    renderTab("agents");
 
     expect(await screen.findByText(/No agent has run on this ticket yet/i)).toBeInTheDocument();
-    expect(container.querySelector(".hive-map, .hive-map__notice")).not.toBeNull();
   });
 
   it("does not render the office floor", () => {

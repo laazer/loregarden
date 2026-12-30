@@ -41,6 +41,7 @@ import { CONTAINER_PRIMITIVES } from "./views/primitives/registry";
 import type { RegisteredPrimitive } from "./views/primitives/types";
 import { Input } from "./ui/Input";
 import { ModalShell } from "./ui/ModalShell";
+import { NoMatches } from "./garden/GardenState";
 
 /** Whether `entry` answers `query`, matched against everything the row shows. */
 function matches(entry: RegisteredPrimitive, query: string): boolean {
@@ -149,7 +150,7 @@ function PrimitivePickerBody({
         </div>
 
         {groups.length === 0 ? (
-          <p className="modal-hint">Nothing matches that.</p>
+          <NoMatches line title={`Nothing matches “${query.trim()}”`} clearLabel="Clear the search" onClear={() => setQuery("")} />
         ) : (
           groups.map((group) => (
             // Wrapped, and the wrapper is load-bearing rather than tidy:

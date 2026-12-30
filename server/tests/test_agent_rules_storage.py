@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy import inspect
 from tests.agent_rules_support import agent_rule_model, require
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 def test_agent_rules_table_exists(isolated_db):
@@ -18,7 +18,7 @@ def test_agent_rule_is_exported_from_models_domain():
 
 
 def test_agent_rule_lives_in_agent_rules_tables_not_tables_py():
-    tables_py = (REPO_ROOT / "server/loregarden/models/domain/tables.py").read_text()
+    tables_py = (OWN_CHECKOUT_ROOT / "server/loregarden/models/domain/tables.py").read_text()
     assert "class AgentRule" not in tables_py
     assert tables_py.count("\n") == 1416, (
         "tables.py line count changed; the model belongs in agent_rules_tables.py"

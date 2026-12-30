@@ -167,6 +167,10 @@ class OperationId(StrEnum):
     #: The operator's switch for every workspace's canary, from Settings (`canary_operations.py`).
     CANARY_SETTING = "canary_setting"
     CANARY_SETTING_SET = "canary_setting_set"
+    #: An agent's live prompt beside its file, and the file's text put back
+    #: (`studio_role_file_operations.py`).
+    STUDIO_ROLE_FILE_COMPARE = "studio_role_file_compare"
+    STUDIO_ROLE_FILE_USE = "studio_role_file_use"
     #: A workspace's test-time trend, for its Metrics page (`workspace_metrics_operations.py`).
     WORKSPACE_METRICS = "workspace_metrics"
     #: Whether a workspace's own dev server answers, for its dashboard's Preview

@@ -8,11 +8,6 @@
   padding: 0 22px 24px;
 }
 
-.disk-view--message {
-  align-items: flex-start;
-  padding-top: 12px;
-}
-
 .disk-sr-only {
   position: absolute;
   width: 1px;

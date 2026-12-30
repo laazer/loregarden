@@ -21,6 +21,7 @@ import { SCHEDULE_STATUS_COLOR, SCHEDULE_STATUS_LABEL, isoDay } from "../../../l
 import { peekTicket } from "../../../state/ticketPeekStore";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { AllClear, NoMatches, NothingYet } from "../../garden/GardenState";
 
 const ROW_H = 30;
 /** A phase with more work than this starts folded, its count on the toggle: open, it is a wall of rows. */
@@ -198,12 +199,7 @@ export function InitiativeGantt({ plan }: { plan: InitiativePlan }) {
 
   if (!plan.nodes.some((n) => nodeSpan(n))) {
     return (
-      <div className="plan-empty">
-        <p>
-          Nothing is scheduled yet. The chart draws each ticket once the plan can forecast it — attach a milestone with
-          work under it, or track a ticket from Schedule.
-        </p>
-      </div>
+      <NothingYet title="Nothing is scheduled yet" action={null} />
     );
   }
 
@@ -264,22 +260,17 @@ export function InitiativeGantt({ plan }: { plan: InitiativePlan }) {
         )}
       </p>
 
-      {rows.length === 0 ? (
-        <div className="plan-empty">
-          <p>{needle ? `Nothing matches “${query.trim()}”.` : "Every phase is finished."}</p>
-          {filtered ? (
-            <Button
-              variant="secondary"
-              compact
-              onClick={() => {
-                setQuery("");
-                setHideDone(false);
-              }}
-            >
-              Show everything
-            </Button>
-          ) : null}
-        </div>
+      {rows.length === 0 && filtered ? (
+        <NoMatches
+          title={needle ? `Nothing matches “${query.trim()}”` : "Every phase is finished"}
+          clearLabel="Show everything"
+          onClear={() => {
+            setQuery("");
+            setHideDone(false);
+          }}
+        />
+      ) : rows.length === 0 ? (
+        <AllClear title="Every phase is finished" />
       ) : (
         <div
           className="plan-gantt-scroll"

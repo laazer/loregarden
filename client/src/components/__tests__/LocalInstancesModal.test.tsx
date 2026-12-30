@@ -87,7 +87,7 @@ it("says how to get an instance when none is registered", async () => {
 it("reports a failed load rather than an empty list", async () => {
   mockApi.list.mockRejectedValue(new Error("connection refused"));
   renderModal();
-  expect(await screen.findByText(/Could not load instances: connection refused/)).toBeInTheDocument();
+  expect(await screen.findByText("Instances didn’t load")).toBeInTheDocument();
   expect(screen.queryByText(/Nothing is registered/)).not.toBeInTheDocument();
 });
 
@@ -274,7 +274,7 @@ describe("the instance log region", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Log" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/permission denied/);
+    expect(alert).toHaveTextContent("The log didn’t load");
     expect(screen.queryByRole("group", { name: NAME })).toBeNull();
   });
 

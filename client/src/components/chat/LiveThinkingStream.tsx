@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "../ui/Button";
 import { parseThinkingBlocks, summarizeThinking } from "../../lib/thinkingTrace";
+import { NothingYet } from "../garden/GardenState";
 
 import "./LiveThinkingStream.css";
 
@@ -72,7 +73,7 @@ export function LiveThinkingStream({
       </Button>
 
       {collapsed ? null : blocks.length === 0 ? (
-        <p className="lg-thinking-stream-prose">Nothing has been traced yet.</p>
+        <NothingYet line title="Nothing has been traced yet" action={null} />
       ) : (
         <div
           id={bodyId}
