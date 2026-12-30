@@ -655,3 +655,94 @@ def test_overlapping_cursor_edit_attributes_the_writer(session):
     )
     assert match_rule(rule, writer) == "broke"
     assert match_rule(rule, sibling) == "clean"
+
+
+def _cursor_shell_rejected(command: str) -> str:
+    # Live Cursor hook refusals land as result.rejected, not result.error.
+    # Observed: run_7e08ec completed shellToolCall for `git stash -u -q`.
+    call_id = "toolu_live_stash_deny"
+    started = {
+        "type": "tool_call",
+        "subtype": "started",
+        "call_id": call_id,
+        "tool_call": {"shellToolCall": {"args": {"command": command}}},
+    }
+    completed = {
+        "type": "tool_call",
+        "subtype": "completed",
+        "call_id": call_id,
+        "tool_call": {
+            "shellToolCall": {
+                "args": {"command": command},
+                "result": {
+                    "rejected": {
+                        "command": command,
+                        "reason": "Blocked: `git stash` is refused in agent runs.",
+                    }
+                },
+            }
+        },
+    }
+    return json.dumps(started) + "\n" + json.dumps(completed)
+
+
+def test_a_live_cursor_rejected_git_stash_is_not_a_shared_stash_break(session):
+    # P3: denial pairing that only reads result.error misses the live Cursor
+    # refusal shape, so a hook-blocked stash is counted as a completed break.
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        stdout=_cursor_shell_rejected("git stash"),
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_a_live_cursor_absolute_write_attributes_an_overlapping_path(session):
+    # P2: live Cursor editToolCall.args.path is absolute; changed_paths_json is
+    # repo-relative. Exact string match leaves the overlapping writer uncharged.
+    # Observed: run_ee3f05 wrote
+    # .../client/src/components/studio/AgentIndex.tsx while changed_paths stored
+    # client/src/components/studio/AgentIndex.tsx.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    tree = "/tmp/shared-tree"
+    started = utc(20)
+    finished = utc(1)
+    stdout = json.dumps(
+        {
+            "type": "tool_call",
+            "subtype": "started",
+            "call_id": "e-abs",
+            "tool_call": {"editToolCall": {"args": {"path": f"{tree}/{path}"}}},
+        }
+    )
+    writer = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ABS-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path=tree,
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout=stdout,
+    )
+    sibling = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ABS-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path=tree,
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, writer) == "broke"
+    assert match_rule(rule, sibling) == "clean"
