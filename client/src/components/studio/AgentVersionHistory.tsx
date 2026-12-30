@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { useHeldFailure } from "../../hooks/useHeldFailure";
+import { LoadFailed, NothingYet } from "../garden/GardenState";
 
 interface Props {
   slug: string;
@@ -18,12 +20,15 @@ export function AgentVersionHistory({ slug, currentVersion }: Props) {
   const [openVersion, setOpenVersion] = useState<number | null>(null);
 
   const versions = useQuery({
+    // The failure is drawn where the rows would be, so a toast would say it twice.
+    meta: { suppressErrorToast: true },
     queryKey: ["studio-agent-versions", slug],
     queryFn: () => api.studioAgentVersions(slug),
     enabled: Boolean(slug),
   });
 
   const detail = useQuery({
+    meta: { suppressErrorToast: true },
     queryKey: ["studio-agent-version", slug, openVersion],
     queryFn: () => api.studioAgentVersion(slug, openVersion!),
     enabled: openVersion != null,
@@ -39,6 +44,8 @@ export function AgentVersionHistory({ slug, currentVersion }: Props) {
     },
   });
 
+  const versionsFailure = useHeldFailure(versions, slug);
+  const detailFailure = useHeldFailure(detail, `${slug}/${openVersion}`);
   const rows = versions.data ?? [];
   const head = currentVersion ?? (rows[0]?.version ?? 1);
 
@@ -49,10 +56,14 @@ export function AgentVersionHistory({ slug, currentVersion }: Props) {
       <summary>
         Version history{rows.length ? ` · ${rows.length} versions, v${head} current` : ""}
       </summary>
-      {versions.isLoading && <p className="studio-muted">Loading…</p>}
-      {!versions.isLoading && rows.length === 0 && (
-        <p className="studio-muted">No versions recorded yet.</p>
+      {versions.data ? null : versionsFailure ? (
+        <LoadFailed line what="Versions" error={versionsFailure.error} onRetry={versions.refetch} />
+      ) : (
+        <p className="studio-muted">Loading…</p>
       )}
+      {versions.data?.length === 0 ? (
+        <NothingYet line title="No versions yet. Saving an edit makes the first." action={null} />
+      ) : null}
       <ul className="studio-version-list">
         {rows.map((v) => {
           const isHead = v.version === head;
@@ -92,7 +103,14 @@ export function AgentVersionHistory({ slug, currentVersion }: Props) {
                 <p className="studio-version-note">{v.change_note}</p>
               )}
               {isOpen &&
-                (detail.isFetching ? (
+                (detailFailure ? (
+                  <LoadFailed
+                    line
+                    what={`Role text for v${v.version}`}
+                    error={detailFailure.error}
+                    onRetry={detail.refetch}
+                  />
+                ) : detail.isFetching ? (
                   <p className="studio-version-note">Loading the role text…</p>
                 ) : detail.data?.snapshot?.role_body ? (
                   <pre

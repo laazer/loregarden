@@ -18,6 +18,8 @@ import { api } from "../api/client";
 import type { TicketState } from "../api/types";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { LoadFailed, NoMatches, NothingYet } from "./garden/GardenState";
 import { Input } from "./ui/Input";
 
 /**
@@ -69,11 +71,15 @@ export function QueueSlotTicketPicker({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const tickets = useQuery({
+    // The failure is drawn where the rows would be, so a toast would say it twice.
+    meta: { suppressErrorToast: true },
     // No workspace filter: one pool, one pick list.
     queryKey: ["queue-slot-tickets"],
     queryFn: () => api.tickets({ state: DISPATCHABLE_STATES }),
     enabled: open,
   });
+
+  const failure = usePolledReadFailure(tickets, "tickets", tickets.data !== undefined).blocking;
 
   // Escape goes through the shared dismiss stack, so a dialog opened over this
   // one takes the press instead. Outside-click stays here: it is decided by
@@ -145,7 +151,9 @@ export function QueueSlotTicketPicker({
             onChange={(event) => setSearch(event.target.value)}
           />
 
-          {tickets.isLoading ? (
+          {failure ? (
+            <LoadFailed line what="Tickets" error={failure.error} onRetry={tickets.refetch} />
+          ) : tickets.isLoading ? (
             <div className="queue-dispatch-empty">Loading tickets…</div>
           ) : visible.length ? (
             <div className="queue-dispatch-list">
@@ -173,10 +181,17 @@ export function QueueSlotTicketPicker({
                 </button>
               ))}
             </div>
+          ) : search.trim() ? (
+            <NoMatches
+              line
+              title={`No ticket matches “${search.trim()}”`}
+              onClear={() => {
+                setSearch("");
+                searchRef.current?.focus();
+              }}
+            />
           ) : (
-            <div className="queue-dispatch-empty">
-              {search.trim() ? "No tickets match" : "No tickets ready to run"}
-            </div>
+            <NothingYet line title="No tickets ready to run" action={null} />
           )}
         </div>
       ) : null}

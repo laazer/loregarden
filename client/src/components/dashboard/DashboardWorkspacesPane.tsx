@@ -20,7 +20,8 @@ interface DashboardWorkspacesPaneProps {
   loadState: "pending" | "error" | "ready";
   /** A workspace slug, or "all". */
   selected: string;
-  allTicketCount: number;
+  /** Undefined until the tree has loaded: not knowing is not zero. */
+  allTicketCount: number | undefined;
   workflowTemplates: WorkflowTemplateSummary[] | undefined;
   fill: boolean;
   hideDisabled: boolean;
@@ -110,7 +111,7 @@ export function DashboardWorkspacesPane({
             <span className="workspace-name">All workspaces</span>
             <span className="workspace-meta">Every repo</span>
           </span>
-          <span className="count-pill">{allTicketCount}</span>
+          {allTicketCount === undefined ? null : <span className="count-pill">{allTicketCount}</span>}
         </button>
         {workspaces.map((w) => (
           <button
