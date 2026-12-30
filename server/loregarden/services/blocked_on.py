@@ -41,7 +41,9 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 _AGENT_KINDS = (BlockKind.HARNESS, BlockKind.WORK)
-_PERSON_KINDS = (BlockKind.DECISION, BlockKind.HUMAN_ACTION, BlockKind.ANSWERS)
+#: Every other kind is a person's, as is no kind. Never list those: a list left
+#: `conflict` out of the filter while its rows said "person".
+_NOT_A_PERSONS_KINDS = (*_AGENT_KINDS, BlockKind.TICKETS)
 
 #: SQLite's default parameter limit is 999.
 _ID_CHUNK = 400
@@ -167,7 +169,10 @@ def blocked_on_clause(wanted: list[BlockedOn], spent: list[str]) -> ColumnElemen
         clauses.append(
             and_(
                 blocked,
-                or_(col(Ticket.block_kind).is_(None), col(Ticket.block_kind).in_(_PERSON_KINDS)),
+                or_(
+                    col(Ticket.block_kind).is_(None),
+                    col(Ticket.block_kind).not_in(_NOT_A_PERSONS_KINDS),
+                ),
             )
         )
         clauses.append(and_(agent_block, is_spent, ~_unmet_prerequisite_exists()))
