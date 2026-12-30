@@ -320,6 +320,54 @@ def test_background_work_is_unjudgeable_when_the_transcript_does_not_say(session
     assert match_rule(rule, run) == "unjudgeable"
 
 
+def test_background_work_is_clean_when_the_last_task_list_is_empty(session):
+    # R3: BACKGROUND_WORK broke only when the run ended with a command the stop
+    # hook would have refused. Live planner run_e350bf ends with
+    # background_tasks_changed tasks=[] and later prose "still running"; the
+    # substring matcher counts that as a break. Mutation: matching those two
+    # strings anywhere in stdout. A last event that still lists a running task
+    # remains a break, so always-clean cannot pass.
+    ws = workspace(session)
+    rule = commands_rule(session, "background_work")
+    finished = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [
+                        {
+                            "task_id": "t1",
+                            "status": "running",
+                            "description": "Build client",
+                        }
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [],
+                }
+            ),
+            "the shell echo act still running.",
+        ]
+    )
+    clean = ended_run(session, ws.id, agent_id="planner", run_code="BG-DONE", stdout=finished)
+    assert match_rule(rule, clean) == "clean", match_rule(rule, clean)
+
+    still_running = json.dumps(
+        {
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [{"task_id": "t2", "status": "running", "description": "pytest -q"}],
+        }
+    )
+    broke = ended_run(session, ws.id, agent_id="planner", run_code="BG-LIVE", stdout=still_running)
+    assert match_rule(rule, broke) == "broke", match_rule(rule, broke)
+
+
 def test_required_tool_breaks_when_the_run_never_called_it(session):
     ws = workspace(session)
     rule = required_tool_rule(session)
