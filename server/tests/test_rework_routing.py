@@ -14,6 +14,7 @@ import subprocess
 from uuid import uuid4
 
 import pytest
+from loregarden.agents.registry import FULLSTACK_AGENT_ID
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -44,6 +45,7 @@ from loregarden.services.rework_feedback import (
 )
 from loregarden.services.rework_pause import ReworkPausePayload
 from loregarden.services.rework_routing import handoff_target, owner_of_finding, same_stage_agent
+from loregarden.services.workflow_service import workflow_instance_for
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session
@@ -188,6 +190,57 @@ def test_a_sibling_handoff_is_not_charged_to_the_rework_cap(db_session, ticket):
     assert ticket.workflow_stage_key == "implement"
     assert ticket.scope_reroute_agent == BACKEND
     assert rework_reroute_count(db_session, ticket, "implement") == MAX_REWORK_REROUTES
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (["server/x.py", "client/src/a.ts"], FULLSTACK_AGENT_ID),
+        (["server/x.py"], BACKEND),
+    ],
+)
+def test_a_reject_on_a_two_tree_branch_goes_back_to_the_fullstack_implementer(
+    db_session, ticket, changed, expected
+):
+    """A finding citing one tree must not split a two-tree branch between siblings again."""
+    instance = workflow_instance_for(db_session, ticket.id)
+    template = db_session.get(WorkflowTemplate, instance.template_id)
+    offering = IMPLEMENT.model_copy(
+        update={
+            "classify_routes": [
+                *IMPLEMENT.classify_routes,
+                ClassifyRoute(agent_id=FULLSTACK_AGENT_ID, specialties=["fullstack"]),
+            ]
+        }
+    )
+    template.stages_json = json.dumps(
+        [(offering if s.key == "implement" else s).model_dump(mode="json") for s in STAGES]
+    )
+    ticket.workflow_stage_key = "review"
+    db_session.add_all([template, ticket])
+    db_session.add(
+        AgentRun(
+            run_code=f"r_{uuid4().hex[:8]}",
+            ticket_id=ticket.id,
+            workspace_id=ticket.workspace_id,
+            agent_id=expected,
+            stage_key="implement",
+            status=RunStatus.SUCCEEDED,
+            changed_paths_json=json.dumps(changed),
+        )
+    )
+    db_session.commit()
+
+    _complete(
+        db_session,
+        ticket,
+        agent_id="architecture_reviewer",
+        stage_key="review",
+        stdout=_report(context="server/x.py:12 drops the row", reroute_to_stage="implement"),
+    )
+
+    assert ticket.workflow_stage_key == "implement"
+    assert ticket.scope_reroute_agent == expected
 
 
 def test_a_reject_at_the_cap_still_blocks(db_session, ticket):

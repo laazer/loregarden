@@ -3,7 +3,7 @@
 Thin on purpose. Everything that decides *what* the brief says lives in
 `services/verified_locations/`; this module decides only three things:
 
-1. **Who gets it.** The four implementer agent ids, as a `frozenset` of ids
+1. **Who gets it.** `IMPLEMENTER_AGENTS`, as a `frozenset` of ids
    rather than a `stage_key` test (the precedent is `services/finding_bar.py`'s
    `JUDGING_AGENTS`). A verifier runs on the `implement` stage of a reworked
    ticket, and `cli.py` deliberately starves a verifier of inherited context —
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 
+from loregarden.agents.registry import IMPLEMENTER_AGENTS
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, Ticket, Workspace
 from loregarden.services.acceptance_criteria import load_criteria
@@ -33,18 +34,6 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 HEADING = "## Verified locations (computed, not asserted)"
-
-#: The implementer agent ids with measured implement runs in this workspace.
-#: Gated on the id, never on the stage key: a prompt built for any other agent
-#: gets no block, whatever stage it is standing on.
-IMPLEMENTER_AGENTS = frozenset(
-    {
-        "backend_implementer",
-        "frontend_implementer",
-        "implementation_backend",
-        "implementation_frontend",
-    }
-)
 
 
 def build_verified_locations_context(

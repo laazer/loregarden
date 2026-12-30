@@ -77,6 +77,7 @@ function BrokenCell({
         variant="plain"
         className="agent-rules-count"
         aria-label={breaksButtonName(count)}
+        title={row.broken_label}
         disabled={open}
         onClick={() => onOpen(row)}
       >

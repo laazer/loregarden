@@ -21,6 +21,18 @@ UI_DESIGN_AGENT_ID = "ui-design-decision"
 #: Reviews a ticket in a browser, on the workspace's own instance; its passing
 #: run must leave a conforming record (`services.visual_qa_result`).
 VISUAL_QA_AGENT_ID = "visual_qa"
+#: Implements a ticket whose files span both scoped implementers' trees (`branch_owner`).
+FULLSTACK_AGENT_ID = "fullstack_implementer"
+#: The agents that write a ticket's code in a `server/` + `client/` repository.
+IMPLEMENTER_AGENTS = frozenset(
+    {
+        "backend_implementer",
+        "frontend_implementer",
+        FULLSTACK_AGENT_ID,
+        "implementation_backend",
+        "implementation_frontend",
+    }
+)
 #: Plays the built game before a person's playtest; its passing run must leave
 #: the video of the win (`services.playtest_film`).
 PLAYTESTER_AGENT_ID = "playtester"
@@ -59,6 +71,11 @@ AGENTS: dict[str, dict] = {
     "frontend_implementer": {
         "name": "Frontend Implementer Agent",
         "role_file": "agents/6_frontend_implementer/frontend_implementer_v1.md",
+        "timeout": 1800,
+    },
+    "fullstack_implementer": {
+        "name": "Full-Stack Implementer Agent",
+        "role_file": "agents/6_fullstack_implementer/fullstack_implementer_v1.md",
         "timeout": 1800,
     },
     "static_qa": {

@@ -165,11 +165,12 @@ def _stage_embed_text() -> str:
 
 @lru_cache(maxsize=1)
 def _chat_embed_text() -> str:
-    blocks = [
-        *chat_posture_blocks(surface=ChatSurface.HOME, interactive=True),
-        *chat_ui_primitives_blocks(),
-    ]
-    return "\n\n".join(blocks)
+    # Posture blocks are whole paragraphs; a Never opener must not swallow the
+    # next one. Primitive blocks are one markdown line each, so a blank line
+    # between them ends R15 continuation and stores a mid-clause prefix.
+    posture = "\n\n".join(chat_posture_blocks(surface=ChatSurface.HOME, interactive=True))
+    primitives = "\n".join(chat_ui_primitives_blocks())
+    return "\n\n".join(part for part in (posture, primitives) if part)
 
 
 def _checkout_files(root: Path, adapters: set[str]) -> list[Path]:

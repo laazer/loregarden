@@ -3,6 +3,10 @@
  * measured runs broke it. Covers R4–R7, R9–R14 / D2–D16.
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -10,6 +14,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { AgentRuleBreaksPayload } from "../../../api/studioTypes";
 import { AgentRulesTab } from "../AgentRulesTab";
+
+const RULES_CSS = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../AgentRulesTab.css"),
+  "utf8",
+);
 
 type RuleRow = {
   id: string;
@@ -310,5 +319,12 @@ describe("375px and stacked rows (R12, D13)", () => {
     const own = screen.getAllByRole("table")[0];
     const labelled = own.querySelector("[data-label]");
     expect(labelled).not.toBeNull();
+  });
+
+  it("keeps gap labels and broken counts on one line so the column cannot squeeze them", () => {
+    expect(RULES_CSS).toMatch(/\.agent-rules-gap\s*,\s*\.agent-rules-count\s*\{[^}]*white-space:\s*nowrap/);
+    expect(RULES_CSS).toMatch(/\.agent-rules-gap\s*,\s*\.agent-rules-count\s*\{[^}]*overflow:\s*hidden/);
+    expect(RULES_CSS).toMatch(/\.agent-rules-gap\s*,\s*\.agent-rules-count\s*\{[^}]*text-overflow:\s*ellipsis/);
+    expect(RULES_CSS).toMatch(/\.agent-rules-count\s*\{[^}]*white-space:\s*nowrap/);
   });
 });

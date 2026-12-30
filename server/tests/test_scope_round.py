@@ -16,6 +16,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
     FindingDecision,
+    OrchestrationRun,
     RunStatus,
     StageStatus,
     Ticket,
@@ -27,13 +28,16 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.discovered_work import undecided
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.rework_feedback import latest_rework_context, record_rework_feedback
 from loregarden.services.scope_round import (
     MAX_AMEND_ROUNDS,
     ScopeRoundStuck,
     decide_finding,
     open_round,
+    open_round_if_due,
     open_round_or_defer,
     round_due,
+    spec_stage,
 )
 from loregarden.services.seed import seed_database
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -162,6 +166,42 @@ def test_a_round_is_due_only_before_finishing_with_findings_undecided(db_session
 
     _decide(db_session, None, finding, "defer")
     assert not round_due(db_session, source, stages, terminal)
+
+
+def test_a_round_is_due_before_a_stage_that_implements(db_session, source):
+    """Decided only at the gate, an amended finding reopens implement after its rework."""
+    _, stages = _stages(db_session, source)
+    implement = next(s for s in stages if s.key == "implement")
+    assert not round_due(db_session, source, stages, implement), "nothing to decide"
+
+    run = _run(db_session, source, "architecture_reviewer", "r1")
+    finding = _file(db_session, run, "F", parent=source)
+    assert round_due(db_session, source, stages, implement)
+
+    _decide(db_session, None, finding, "defer")
+    assert not round_due(db_session, source, stages, implement)
+
+
+def test_a_reject_with_a_finding_undecided_goes_to_spec_and_keeps_its_feedback(db_session, source):
+    """The rework waits for the spec, then runs once with the reviewer's words intact."""
+    instance, stages = _stages(db_session, source)
+    for stage in stages:
+        if stage.order >= next(s for s in stages if s.key == "implement").order:
+            set_stage_status(source, instance, stages, stage.key, StageStatus.PENDING)
+    record_rework_feedback(
+        db_session, source, target_stage="implement", from_stage="review", context="fix the cap"
+    )
+    db_session.commit()
+    _file(db_session, _run(db_session, source, "architecture_reviewer", "r1"), "F", parent=source)
+
+    orch_run = OrchestrationRun(ticket_id=source.id, workspace_id=source.workspace_id)
+    open_round_if_due(db_session, orch_run, source)
+
+    instance, stages = _stages(db_session, source)
+    stage_map = parse_stage_map(instance, stages)
+    assert next_executable_stage(stages, stage_map) == spec_stage(stages).key
+    assert stage_map["implement"] is StageStatus.PENDING
+    assert latest_rework_context(db_session, source, "implement") == "fix the cap"
 
 
 def test_a_round_reopens_the_spec_stage_and_nothing_else(db_session, source):

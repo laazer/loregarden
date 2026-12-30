@@ -69,7 +69,7 @@ loregarden/
 | Prompt assembly | `agents/executors/cli.py` | Builds the full agent prompt; embeds MCP + memory modules |
 | Injected run context | `agents/stage_context.py`, `agents/mcp_context.py` | Text every agent sees, before its role file |
 | Approvals / permissions | `agents/executors/permission_bridge.py` (run loop), `agents/executors/bridge_fast_approve.py` (policy chain), `agents/executors/bridge_cards.py` (inbox cards), `agents/executors/tool_auto_approve.py`, `mcp/tool_ids.py` | `AUTO_APPROVED_MCP_TOOLS`, auto_approve |
-| Implementer path scope | `services/agent_scope.py`, `services/runs/run_scope_settlement.py` | `AGENT_PATH_SCOPES` says who owns what; `scope_crossing_held` hands a passed stage to the owner of the files its run changed |
+| Implementer path scope | `services/agent_scope.py`, `services/runs/run_scope_settlement.py`, `services/stages/branch_owner.py` | `AGENT_PATH_SCOPES` says who owns what; `branch_owner` sends a branch in both trees to the full-stack implementer, which has no scope; `scope_crossing_held` hands a passed stage to the owner of the files its run changed |
 | Finding code / read budget | `services/retrieval_budget.py`, `agents/executors/tree_scan.py` | `DOCUMENT_BUDGET` whole files per run, spent through the find-code tool; `extract_tree_scans` records a search of half the tree or more |
 | MCP tools | `mcp/tools.py`, `mcp/tool_ids.py` | `McpTool` names every tool; `TOOL_DEFINITIONS` holds the schemas, some appended from a tool's own `mcp/*_tool.py` module |
 | Agent → role file map | `agents/registry.py` | `role_file` is resolved against the workspace's `agent_context/` |

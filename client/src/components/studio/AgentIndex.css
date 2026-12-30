@@ -45,7 +45,14 @@
    agent fails at most. */
 .agent-index-category {
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  min-width: 6.5rem;
+}
+
+@media (max-width: 640px) {
+  .agent-index-category {
+    min-width: 0;
+  }
 }
 
 .agent-index-category-name {

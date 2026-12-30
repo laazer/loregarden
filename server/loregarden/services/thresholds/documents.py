@@ -170,6 +170,10 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
                 locator="agent_context/agents/5_backend_implementer/backend_implementer_v1.md",
             ),
             DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/6_fullstack_implementer/fullstack_implementer_v1.md",
+            ),
+            DocConsumer(
                 kind=ConsumerKind.DOC_REFERENCE, locator=f"{_COMMON}/workflow_enforcement_v1.md"
             ),
         ),
@@ -194,6 +198,10 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
             DocConsumer(
                 kind=ConsumerKind.ROLE_FILE,
                 locator="agent_context/agents/6_frontend_implementer/frontend_implementer_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/6_fullstack_implementer/fullstack_implementer_v1.md",
             ),
         ),
         keys=("CARDS_AT_MOST", "REPEATED", "LONG_LIST", "SKELETON_WAIT_MS"),
@@ -223,6 +231,10 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
                 kind=ConsumerKind.ROLE_FILE,
                 locator="agent_context/agents/5_backend_implementer/backend_implementer_v1.md",
             ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/6_fullstack_implementer/fullstack_implementer_v1.md",
+            ),
         ),
     ),
     SourceDoc(
@@ -232,6 +244,10 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
             DocConsumer(
                 kind=ConsumerKind.ROLE_FILE,
                 locator="agent_context/agents/6_frontend_implementer/frontend_implementer_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/6_fullstack_implementer/fullstack_implementer_v1.md",
             ),
         ),
         keys=(

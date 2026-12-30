@@ -10,11 +10,6 @@
   display: none;
 }
 
-.agent-rules-table td.num,
-.agent-rules-stopped > button {
-  white-space: nowrap;
-}
-
 .agent-rules-section {
   display: flex;
   flex-direction: column;
@@ -32,6 +27,21 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* Gap labels and N of M counts are one phrase. A narrow column that wraps
+   them to a word per line is the squeezed-text visual-qa finding. */
+.agent-rules-table td[data-label="Broken"] {
+  white-space: nowrap;
+}
+
+.agent-rules-gap,
+.agent-rules-count {
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .agent-rules-count {

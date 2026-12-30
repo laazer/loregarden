@@ -306,6 +306,12 @@ MCP_STDIO_SENTENCE = (
     'Config uses "type": "stdio" or "type": "http" — never a bare url alone '
     "(Claude Code schema validation fails)."
 )
+CHAT_INVENT_PREFIX = "Never invent ticket/agent ids. Only reference ids from the live"
+CHAT_INVENT_SENTENCE = (
+    "Never invent ticket/agent ids. Only reference ids from the live "
+    "snapshot or resolved references above, or ids returned by MCP after "
+    "you create/look them up."
+)
 INDEPENDENT_SENTENCE = (
     "All tasks must be independent and executable once dependencies are satisfied."
 )
@@ -338,6 +344,25 @@ def test_first_fill_stores_the_joined_mcp_stdio_sentence(session):
     texts = {row.text for row in every_agent_rows(session)}
     assert MCP_STDIO_SENTENCE in texts
     assert MCP_FRAGMENT not in texts
+
+
+def test_first_fill_stores_the_joined_chat_never_invent_ids_sentence(session):
+    # Criterion 9: chat_ui_primitives_blocks wraps this list item across three
+    # physical lines. A blank-line join stores the first-line prefix.
+    from loregarden.services.agent_rules.view import agent_rules_view
+
+    fill_missing(session)
+    texts = {row.text for row in every_agent_rows(session)}
+    assert CHAT_INVENT_SENTENCE in texts
+    assert CHAT_INVENT_PREFIX not in texts
+    posture = next(
+        text for text in texts if text.startswith("Never tell the operator something is fixed")
+    )
+    assert "This turn is a conversation with the operator" not in posture
+    triage = {row.text for row in agent_rules_view(session, "triage").every_agent_rules}
+    planner = {row.text for row in agent_rules_view(session, "planner").every_agent_rules}
+    assert CHAT_INVENT_SENTENCE in triage
+    assert CHAT_INVENT_SENTENCE not in planner
 
 
 def test_first_fill_strips_bold_markers_from_the_planner_independent_row(session):
@@ -420,6 +445,24 @@ def test_fill_missing_repairs_already_stored_every_agent_embed_text(session):
     texts = {item.text for item in every_agent_rows(session)}
     assert MCP_STDIO_SENTENCE in texts
     assert MCP_FRAGMENT not in texts
+
+
+def test_fill_missing_repairs_already_stored_chat_embed_prefix(session):
+    # Live first fill stored the wrapped chat primitive's first physical line.
+    fill_missing(session)
+    row = next(
+        item
+        for item in every_agent_rows(session)
+        if item.text in {CHAT_INVENT_PREFIX, CHAT_INVENT_SENTENCE}
+        or item.text.startswith(CHAT_INVENT_PREFIX)
+    )
+    row.text = CHAT_INVENT_PREFIX
+    session.add(row)
+    session.commit()
+    fill_missing(session)
+    texts = {item.text for item in every_agent_rows(session)}
+    assert CHAT_INVENT_SENTENCE in texts
+    assert CHAT_INVENT_PREFIX not in texts
 
 
 def test_repair_does_not_insert_prompt_rows_the_old_extractor_missed(session):
