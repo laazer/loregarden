@@ -235,3 +235,31 @@ def test_fill_does_not_rewrite_an_agent_that_already_has_own_rows(session):
     fill_missing(session)
     second = own_rows(session, "planner")
     assert [row.id for row in first] == [row.id for row in second]
+
+
+def test_first_fill_reads_checkout_files_when_repo_path_is_the_live_dot(session, monkeypatch):
+    """Live loregarden stores repo_path '.'. The server cwd is server/, so
+    Path('.') is not the checkout. First fill must still write the checkout
+    instruction lines the runtime reads (operator answer 4242b26d).
+    """
+
+    from loregarden.services.workspace_paths import resolve_repo_path
+    from tests.agent_rules_support import extract_lines
+
+    ws = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+    ws.repo_path = "."
+    session.add(ws)
+    session.commit()
+    checkout = resolve_repo_path(".")
+    monkeypatch.chdir(checkout / "server")
+    fill_missing(session)
+    texts = {
+        row.text
+        for row in every_agent_rows(session)
+        if str(getattr(row.source_kind, "value", row.source_kind)) == "checkout_file"
+    }
+    expected = extract_lines((checkout / "CLAUDE.md").read_text(encoding="utf-8"))
+    assert expected, "live CLAUDE.md yielded no obligation lines"
+    missing = [line for line in expected if line not in texts]
+    assert texts, "first fill wrote no checkout_file rows for repo_path '.'"
+    assert not missing, f"checkout fill missed live CLAUDE.md lines: {missing[:3]}"

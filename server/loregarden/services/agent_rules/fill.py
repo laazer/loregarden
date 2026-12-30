@@ -33,6 +33,7 @@ from loregarden.services.agent_rules.extract import extract_obligation_lines, is
 from loregarden.services.agent_scope import AGENT_PATH_SCOPES
 from loregarden.services.instruction_chain.reach import HARNESS_REACH
 from loregarden.services.provider_fallback import parse_chain
+from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
@@ -217,59 +218,85 @@ class _Handoff(BaseModel):
     prompt: str = ""
 
 
-def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -> None:
-    if session.exec(select(AgentRule.id).where(AgentRule.every_agent == True)).first():  # noqa: E712
+def _has_every_agent_rows(session: Session) -> bool:
+    return (
+        session.exec(select(AgentRule.id).where(AgentRule.every_agent == True)).first()  # noqa: E712
+        is not None
+    )
+
+
+def _has_checkout_rows(session: Session) -> bool:
+    return (
+        session.exec(
+            select(AgentRule.id)
+            .where(AgentRule.every_agent == True)  # noqa: E712
+            .where(AgentRule.source_kind == AgentRuleSourceKind.CHECKOUT_FILE)
+        ).first()
+        is not None
+    )
+
+
+def _fill_checkout_files(session: Session, seen: set[tuple[bool, str, str, str]]) -> None:
+    workspace = _workspace(session)
+    if workspace is None:
         return
-    agents = list(session.exec(select(StudioAgent)).all())
-    stage_any = True
-    chat_any = any(agent.slug in _CHAT_SLUGS for agent in agents)
-    blobs: list[str] = []
-    if stage_any:
-        blobs.append(_stage_embed_text())
-    if chat_any:
-        blobs.append(_chat_embed_text())
-    for blob in blobs:
-        for line in extract_obligation_lines(blob):
+    adapters = _adapters(workspace)
+    root = resolve_workspace_root(workspace)
+    if not root.is_dir():
+        logger.warning("checkout fill skipped; workspace root is not a directory: %s", root)
+        return
+    for path in _checkout_files(root, adapters or {adapter.value for adapter in CliAdapter}):
+        for line in extract_obligation_lines(_read_text(path)):
             stopped, reviewer = _prompt_stopped(line)
             _add_rule(
                 session,
                 every_agent=True,
                 agent_slug="",
-                source_kind=AgentRuleSourceKind.EVERY_AGENT_EMBED,
+                source_kind=AgentRuleSourceKind.CHECKOUT_FILE,
                 text=line,
                 stopped_by=stopped,
                 reviewer_only=reviewer,
                 seen=seen,
             )
-    workspace = _workspace(session)
-    adapters = _adapters(workspace)
-    root = Path(workspace.repo_path) if workspace and workspace.repo_path else None
-    if root is not None and root.is_dir():
-        for path in _checkout_files(root, adapters or {adapter.value for adapter in CliAdapter}):
-            for line in extract_obligation_lines(_read_text(path)):
+
+
+def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -> None:
+    if not _has_every_agent_rows(session):
+        agents = list(session.exec(select(StudioAgent)).all())
+        stage_any = True
+        chat_any = any(agent.slug in _CHAT_SLUGS for agent in agents)
+        blobs: list[str] = []
+        if stage_any:
+            blobs.append(_stage_embed_text())
+        if chat_any:
+            blobs.append(_chat_embed_text())
+        for blob in blobs:
+            for line in extract_obligation_lines(blob):
                 stopped, reviewer = _prompt_stopped(line)
                 _add_rule(
                     session,
                     every_agent=True,
                     agent_slug="",
-                    source_kind=AgentRuleSourceKind.CHECKOUT_FILE,
+                    source_kind=AgentRuleSourceKind.EVERY_AGENT_EMBED,
                     text=line,
                     stopped_by=stopped,
                     reviewer_only=reviewer,
                     seen=seen,
                 )
-    for guard in RuntimeGuard:
-        _add_rule(
-            session,
-            every_agent=True,
-            agent_slug="",
-            source_kind=AgentRuleSourceKind.GUARD,
-            text=guard.value.replace("_", " "),
-            stopped_by=STOPPED_BY_GUARD[guard],
-            matcher_json=json.dumps({"kind": "commands", "guard": guard.value}),
-            guard_key=guard.value,
-            seen=seen,
-        )
+        for guard in RuntimeGuard:
+            _add_rule(
+                session,
+                every_agent=True,
+                agent_slug="",
+                source_kind=AgentRuleSourceKind.GUARD,
+                text=guard.value.replace("_", " "),
+                stopped_by=STOPPED_BY_GUARD[guard],
+                matcher_json=json.dumps({"kind": "commands", "guard": guard.value}),
+                guard_key=guard.value,
+                seen=seen,
+            )
+    if not _has_checkout_rows(session):
+        _fill_checkout_files(session, seen)
 
 
 def refresh_gate_handoff(session: Session, agent: StudioAgent) -> None:
