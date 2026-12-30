@@ -13,15 +13,20 @@ from loregarden.agents.rule_command_guard import Walk, broken_pattern, nothing_o
 from loregarden.models.domain import AgentRun, comparable_utc
 from loregarden.models.domain.agent_rules_tables import AgentRunRuleChecks, RuleCheckKind
 from loregarden.services.agent_rules.check_spec import CheckSpec, forbidden
+from loregarden.services.agent_rules.checks import given_checks
 from loregarden.services.agent_rules.matcher import (
     MatchOutcome,
+    PathRun,
     attributed_paths,
     called_tool,
+    changed_by,
     first_tool_call_at,
     parsed_transcript,
     session_of,
     ticket_siblings,
+    written_names,
 )
+from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +49,42 @@ def _files(spec: CheckSpec, run: AgentRun, settling: bool) -> list[str] | None:
     session = session_of(run)
     siblings = ticket_siblings(session, run) if settling and session is not None else None
     restored = _restored(run)
-    paths = [path for path in attributed_paths(run, siblings) if path not in restored]
-    return forbidden(spec, paths)
+    paths = attributed_paths(run, siblings)
+    if siblings and session is not None:
+        paths = [*paths, *_nobodys(spec, run, siblings, session, set(paths))]
+    return forbidden(spec, [path for path in paths if path not in restored])
+
+
+def _nobodys(
+    spec: CheckSpec, run: AgentRun, siblings: list[PathRun], session: Session, known: set[str]
+) -> list[str]:
+    """Forbidden files that lanes sharing a checkout each leave to the other.
+
+    A file a lane changed from its shell is in every lane's record and in no
+    lane's edits. When each of them was kept from changing it, one of them broke
+    the rule, and dropping it from all of them would pass it.
+    """
+    found: list[str] = []
+    for path in forbidden(spec, [path for path in changed_by(run) if path not in known]):
+        lanes = [
+            other
+            for sibling in siblings
+            if path in changed_by(sibling) and (other := session.get(AgentRun, sibling.id))
+        ]
+        if not any(path in written_names(lane) for lane in lanes) and all(
+            _keeps_from(session, lane, path) for lane in lanes
+        ):
+            found.append(path)
+    return found
+
+
+def _keeps_from(session: Session, run: AgentRun, path: str) -> bool:
+    return any(
+        check.spec is not None
+        and check.spec.kind is RuleCheckKind.FILES
+        and forbidden(check.spec, [path])
+        for check in given_checks(session, run)
+    )
 
 
 def _commands(spec: CheckSpec, run: AgentRun) -> list[str] | None:
@@ -54,11 +93,15 @@ def _commands(spec: CheckSpec, run: AgentRun) -> list[str] | None:
     if parsed.empty:
         return None
     walk = Walk(run.start_repo_path, nothing_on_disk)
-    return [
-        command
-        for _call, command in parsed.commands
-        if broken_pattern(walk, spec.patterns, command, run.start_repo_path)
-    ]
+    broken: list[str] = []
+    here = run.start_repo_path
+    for _call, command in parsed.commands:
+        # Whether a shell stays where a `cd` left it is the CLI's own affair, and the
+        # record does not say. A `cd` into a throwaway repository gets the benefit.
+        if broken_pattern(walk, spec.patterns, command, here):
+            broken.append(command)
+        here = walk.left_in or run.start_repo_path
+    return broken
 
 
 def _required_tools(spec: CheckSpec, run: AgentRun, settling: bool) -> list[str] | None:

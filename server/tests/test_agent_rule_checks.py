@@ -16,6 +16,7 @@ from loregarden.models.domain.agent_rules_tables import (
     RuleBreakAction,
     RuleCheckKind,
 )
+from loregarden.services.agent_rules.check_match import broken_by
 from loregarden.services.agent_rules.check_spec import (
     CheckSpec,
     RuleCheckInvalid,
@@ -206,6 +207,21 @@ def test_a_command_check_says_it_does_not_hold_on_codex(client: TestClient, rule
     for gaps in (_row(body, rule_id)["fallback_gaps"], body["check_gaps"]["commands"]):
         assert "codex" in [gap["adapter"] for gap in gaps]
     assert body["check_gaps"]["files"] == []
+
+
+@pytest.mark.parametrize(
+    ("first", "broken"),
+    [("cd /tmp/x && git init", []), ("cd server", ["git push"]), ("ls", ["git push"])],
+)
+def test_a_folder_an_earlier_call_went_to_is_where_the_next_one_runs(
+    db_session: Session, first, broken
+):
+    lines = [bash_transcript(first).replace('"t1"', '"t0"'), bash_transcript("git push")]
+    run = ended_run(
+        db_session, workspace(db_session).id, agent_id="planner", stdout="\n".join(lines)
+    )
+    spec = checked_spec(RuleCheckKind.COMMANDS, ["git push"], [], RuleBreakAction.ASK)
+    assert broken_by(spec, run) == broken
 
 
 def test_past_runs_are_counted_by_the_check(client: TestClient, db_session: Session, rules):

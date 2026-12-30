@@ -109,18 +109,36 @@ def _words_match(pattern: list[str], words: list[str]) -> bool:
     """Whether ``words``, the command after its program, carry the rest of a line."""
     first_flag = next((i for i, word in enumerate(pattern) if word.startswith("-")), len(pattern))
     leading, rest = pattern[:first_flag], pattern[first_flag:]
-    plain = [word for word in words if not word.startswith("-")]
-    if len(plain) < len(leading):
-        return False
-    if not all(fnmatchcase(plain[i], want) for i, want in enumerate(leading)):
-        return False
-    after = plain[len(leading) :]
-    return all(
-        _has_flag(want, words)
-        if want.startswith("-")
-        else any(fnmatchcase(word, want) for word in after)
-        for want in rest
+    return any(
+        all(
+            _has_flag(want, words)
+            if want.startswith("-")
+            else any(fnmatchcase(word, want) for word in words[end:] if not word.startswith("-"))
+            for want in rest
+        )
+        for end in _ends_of(leading, words)
     )
+
+
+def _ends_of(leading: list[str], words: list[str]) -> set[int]:
+    """Where ``words`` can have said ``leading``, options and their values left out.
+
+    `gh -R owner/repo pr merge` says `pr merge`: which options take a value is
+    each program's own, so the word after any of them may be one.
+    """
+    ends = {0}
+    for want in leading:
+        found: set[int] = set()
+        for index in ends:
+            while index < len(words):
+                if not words[index].startswith("-"):
+                    if fnmatchcase(words[index], want):
+                        found.add(index + 1)
+                    if index == 0 or not words[index - 1].startswith("-"):
+                        break
+                index += 1
+        ends = found
+    return ends
 
 
 # --- where a command acts ----------------------------------------------------------
@@ -209,10 +227,13 @@ class Walk:
         self._variables: dict[str, str | None] = {}
         #: What the last command printed, where that is a folder this can name.
         self._printed: tuple[tuple[int, ...], str | None] = ((), None)
+        #: The folder the last text left the shell in.
+        self.left_in: str | None = None
 
     def commands(self, text: str, cwd: str) -> Iterator[tuple[list[str], bool]]:
         """Each command ``text`` runs from its program on, and whether it is harmless."""
         self._variables = {}
+        self.left_in = cwd or None
         yield from self._read(text, cwd or None)
 
     def _read(self, text: str, cwd: str | None) -> Iterator[tuple[list[str], bool]]:
@@ -241,6 +262,7 @@ class Walk:
             self._printed = (scope, printed)
         for code in nested:
             yield from self._read(code, where[()])
+        self.left_in = where[()]  # the outermost text ends last, so its answer stays
 
     def _assigned(
         self, words: list[str], scope: tuple[int, ...], here: str | None
@@ -418,10 +440,12 @@ def _programs(words: list[str]) -> Iterator[list[str]]:
 
 def broken_pattern(walk: Walk, patterns: list[str], command: str, cwd: str) -> str:
     """The first of ``patterns`` that ``command`` breaks, or ""."""
-    wanted = [(line, shlex.split(line)) for line in patterns]
+    wanted = [(line, _named(shlex.split(line))) for line in patterns]
     programs = {words[0] for _, words in wanted}
-    # The walk also learns which repositories the run made; nothing else needs reading.
-    if not any(_plain(name) in command for name in programs) and "git" not in command:
+    walk.left_in = cwd or None
+    # The walk also learns where the run went and which repositories it made.
+    reads = [*(_plain(name) for name in programs), "git", "cd "]
+    if not any(name in command for name in reads):
         return ""
     broken = ""
     for words, harmless in walk.commands(command, cwd):
@@ -434,6 +458,11 @@ def broken_pattern(walk: Walk, patterns: list[str], command: str, cwd: str) -> s
                 broken = line
                 break
     return broken
+
+
+def _named(words: list[str]) -> list[str]:
+    """A line with its program as a command's is read: `./scripts/deploy.sh` is `deploy.sh`."""
+    return [os.path.basename(words[0]) or words[0], *words[1:]]
 
 
 def _plain(name: str) -> str:

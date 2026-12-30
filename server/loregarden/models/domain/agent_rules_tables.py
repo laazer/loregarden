@@ -102,3 +102,6 @@ class AgentRunRuleChecks(SQLModel, table=True):
     restored_paths_json: str = "[]"
     #: The run passed and a check sent its work back, so its pass does not stand.
     sent_back: bool = False
+    #: The run's pass was judged and stands, or a person accepted it. What an
+    #: earlier run of the stage left changed is settled as of this one.
+    stood: bool = False

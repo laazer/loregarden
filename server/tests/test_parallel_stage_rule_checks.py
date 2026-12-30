@@ -13,6 +13,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.agent_rules_tables import RuleBreakAction, RuleCheckKind
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.external_harness import begin_external_stage, finish_external_stage
+from loregarden.services.rework_cap_checks import pauses_on_uncharged_rounds
 from loregarden.services.rework_feedback import render_rework_feedback
 from sqlmodel import Session
 from tests.agent_rules_support import record_tool_call
@@ -66,9 +67,40 @@ def test_a_lane_whose_check_asks_stops_the_stage_for_a_person(db_session: Sessio
     db_session.refresh(ticket)
     assert ticket.state is TicketState.BLOCKED
     assert _stage_status(db_session, ticket) is not StageStatus.DONE
+    assert pauses_on_uncharged_rounds(db_session) == []
 
 
 def test_a_lane_whose_check_only_records_passes(db_session: Session, ticket: Ticket):
     _, runs = _all_pass_but_one_breaks(db_session, ticket, RuleBreakAction.RECORD)
     assert _stage_status(db_session, ticket) is StageStatus.DONE
     assert not db_session.get(AgentRunRuleChecks, runs[2].id).sent_back
+
+
+def _lanes_over_one_file(session: Session, ticket: Ticket, *changed: list[str] | None) -> None:
+    turn_on(session, "fixtures/", slug="planner")
+    _, first = _checkout(session, ticket)
+    for lane, paths in zip(first.runs, changed, strict=True):
+        run = session.get(AgentRun, lane.agent_run_id)
+        finish_external_stage(session, run, transcript=_report("pass"), changed_paths=paths)
+    session.expire_all()
+
+
+def test_a_file_every_lane_leaves_to_another_is_still_a_break(db_session: Session, ticket: Ticket):
+    """Changed from a shell in a shared checkout: in each lane's record, in no lane's edits."""
+    shared = ["fixtures/a.json"]
+    _lanes_over_one_file(db_session, ticket, shared, shared, shared)
+    assert _stage_status(db_session, ticket) is StageStatus.PENDING
+    assert "fixtures/a.json" in render_rework_feedback(db_session, ticket, PLAN_STAGE)
+
+
+def test_a_lane_that_says_it_changed_nothing_is_judged_by_that(db_session: Session, ticket: Ticket):
+    _lanes_over_one_file(db_session, ticket, [], [], [])
+    assert _stage_status(db_session, ticket) is StageStatus.DONE
+
+
+def test_a_lane_that_says_nothing_of_its_changes_waits_for_a_person(
+    db_session: Session, ticket: Ticket
+):
+    _lanes_over_one_file(db_session, ticket, [], [], None)
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED

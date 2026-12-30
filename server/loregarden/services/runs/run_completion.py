@@ -83,6 +83,7 @@ from loregarden.services.runs.run_report_settlement import (
 from loregarden.services.runs.run_rule_check_settlement import (
     rule_checks_held,
     tell_owner_of_breaks,
+    tool_pass_held,
 )
 from loregarden.services.runs.run_scope_settlement import scope_crossing_held
 from loregarden.services.runs.run_stage_block import (
@@ -547,6 +548,7 @@ def advance_stage_after_run(
         return report
     stop, report = stop_if_already_settled(orch, ticket, run, report, instance, stages, status)
     if stop:
+        tool_pass_held(orch, ticket, run, instance, stages, status)
         return report
 
     gate_approval: Approval | None = None

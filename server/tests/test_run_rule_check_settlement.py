@@ -23,8 +23,10 @@ from loregarden.models.domain.agent_rules_tables import (
 from loregarden.services.agent_rules import check_match
 from loregarden.services.agent_rules.checks import save_check, turn_off
 from loregarden.services.orchestration import ApprovalService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.rework_cap_checks import pauses_on_uncharged_rounds
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rework_feedback
+from loregarden.services.runs import run_completion
 from loregarden.services.runs import run_rule_check_settlement as settlement
 from sqlmodel import Session
 from tests.agent_rules_support import add_agent
@@ -137,12 +139,83 @@ def test_a_second_try_is_told_the_commit_from_before_the_first(session, agents, 
     turn_on(session, "server/seed")
     agents(BACKEND, "server/seed")
     first = run_stage(session, ticket, orch_run)
+    agents(BACKEND, "server/seed", "server/b.py")
     second = run_stage(session, ticket, orch_run)
     assert second.start_head_sha != first.start_head_sha
-    newest = session.exec(
-        settlement.select(settlement.AgentRun).where(settlement.AgentRun.id == second.id)
-    ).one()
-    assert settlement._commit_before(session, newest, "server/seed") == first.start_head_sha
+    told = render_rework_feedback(session, ticket, "implement")
+    assert first.start_head_sha in told
+    assert second.start_head_sha not in told
+
+
+def test_a_rework_run_that_leaves_the_change_in_place_does_not_pass(session, agents, stage):
+    ticket, orch_run = stage
+    turn_on(session, "server/seed")
+    agents(BACKEND, "server/seed")
+    run_stage(session, ticket, orch_run)
+    agents(BACKEND)
+    again = run_stage(session, ticket, orch_run)
+    assert json.loads(again.changed_paths_json) == []
+    assert implement_status(session, ticket) is not StageStatus.DONE
+    # It said the same thing about the same tree: a person decides.
+    assert ticket.state is TicketState.BLOCKED
+    assert len(pause_cards(session, ticket)) == 1
+
+
+def test_putting_back_only_the_second_change_is_not_putting_it_back(session, agents, stage):
+    ticket, orch_run = stage
+    turn_on(session, "server/seed")
+    agents(BACKEND, "server/seed")
+    run_stage(session, ticket, orch_run)
+    agents(BACKEND, "server/seed")
+    second = run_stage(session, ticket, orch_run)
+    agents(BACKEND, script=f"git checkout {second.start_head_sha} -- server/seed")
+    third = run_stage(session, ticket, orch_run)
+    assert implement_status(session, ticket) is not StageStatus.DONE
+    # The Rules tab counts it too: nothing was recorded as put back.
+    spec = settlement.given_checks(session, third)[0].spec
+    assert check_match.broken_by(spec, third) == ["server/seed"]
+
+
+def test_work_a_person_accepted_is_not_held_again(session, agents, stage):
+    ticket, orch_run = stage
+    turn_on(session, "fixtures/", on_break=RuleBreakAction.ASK)
+    agents(BACKEND, "fixtures/a.json")
+    run_stage(session, ticket, orch_run)
+    (card,) = pause_cards(session, ticket)
+    ApprovalService(session).resolve(card.id, approved=True, response_text="")
+    agents(BACKEND, "server/a.py")
+    run_stage(session, ticket, orch_run)
+    assert implement_status(session, ticket) is StageStatus.DONE
+
+
+@pytest.mark.parametrize("on_break", [RuleBreakAction.SEND_BACK, RuleBreakAction.ASK])
+def test_a_stage_the_run_finished_with_a_tool_is_held_too(
+    session, agents, stage, monkeypatch, on_break
+):
+    """`complete_stage` marks the stage done before the run's changes are recorded."""
+    ticket, orch_run = stage
+    turn_on(session, "fixtures/", on_break=on_break)
+    settled = run_completion.stop_if_already_settled
+
+    def finished_by_tool(orch, *args):
+        OrchestrationCallbackService(session).complete_stage(
+            orch_run, ticket, stage_key="implement"
+        )
+        session.refresh(args[3])
+        return settled(orch, *args)
+
+    monkeypatch.setattr(run_completion, "stop_if_already_settled", finished_by_tool)
+    agents(BACKEND, "fixtures/a.json")
+    run_stage(session, ticket, orch_run)
+
+    assert ticket.workflow_stage_key == "implement"
+    if on_break is RuleBreakAction.ASK:
+        assert implement_status(session, ticket) is StageStatus.BLOCKED
+        assert ticket.state is TicketState.BLOCKED
+        assert len(pause_cards(session, ticket)) == 1
+    else:
+        assert implement_status(session, ticket) is StageStatus.PENDING
+        assert "fixtures/a.json" in render_rework_feedback(session, ticket, "implement")
 
 
 def test_deleting_a_file_the_stage_created_passes_the_next_run(session, agents, stage):

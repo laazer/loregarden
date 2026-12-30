@@ -68,6 +68,7 @@ from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
+from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
 from loregarden.services.runs.run_rule_check_settlement import pass_was_sent_back, rule_hold
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
@@ -653,12 +654,21 @@ def _rule_checks_hold_stage(
     if hold is None:
         return None
     if hold.for_person:
-        OrchestrationCallbackService(session).pause_for_rework_decision(
+        OrchestrationCallbackService(session).block_ticket(
             orch_run,
+            ticket,
+            origin=BlockOrigin.CONTROL_PLANE,
+            repair=RepairPolicy.withheld("A rule check asks a person about this stage."),
+            stage_key=stage_key,
+            message=hold.message,
+        )
+        file_rework_pause(
+            session,
             ticket,
             stage_key=stage_key,
             target_stage=stage_key,
             message=hold.message,
+            path_crossing=True,
         )
         session.refresh(ticket)
         return False, hold.message

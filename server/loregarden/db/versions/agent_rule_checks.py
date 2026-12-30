@@ -29,7 +29,8 @@ _TABLES = {
         "run_id VARCHAR NOT NULL PRIMARY KEY REFERENCES agent_runs (id), "
         "checks_json VARCHAR NOT NULL, "
         "restored_paths_json VARCHAR NOT NULL DEFAULT '[]', "
-        "sent_back BOOLEAN NOT NULL DEFAULT 0"
+        "sent_back BOOLEAN NOT NULL DEFAULT 0, "
+        "stood BOOLEAN NOT NULL DEFAULT 0"
         ")"
     ),
 }

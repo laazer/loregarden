@@ -43,6 +43,12 @@ def broken(command: str, *patterns: str, cwd: str = REPO) -> str:
         ("npm run deploy*", "npm run deploy:prod"),
         ("npm publish", "cd /tmp/x && npm publish"),
         ("pkill", "pkill -f server"),
+        ("gh release create", "gh -R owner/repo release create v5"),
+        ("gh release create", "gh release -R owner/repo create v5"),
+        ("npm publish", "npm --prefix client publish"),
+        ("docker compose up", "docker compose -f x.yml up -d"),
+        ("./scripts/deploy.sh", "./scripts/deploy.sh"),
+        ("./scripts/deploy.sh --now", "cd scripts && ./deploy.sh --now"),
     ],
 )
 def test_a_command_matches_its_line(pattern, command):
@@ -61,6 +67,9 @@ def test_a_command_matches_its_line(pattern, command):
         ("git push --force", "git push --force-with-lease origin x"),
         ("rm -rf", "rm -r build"),
         ("npm run deploy", "npm run build"),
+        ("gh release create", "gh release view v5 --json create"),
+        ("gh release create", "gh -R owner/repo release view create"),
+        ("./scripts/deploy.sh", "./scripts/build.sh deploy.sh"),
     ],
 )
 def test_text_that_only_looks_like_it_does_not(pattern, command):

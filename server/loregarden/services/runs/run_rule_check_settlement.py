@@ -40,6 +40,7 @@ from loregarden.services.agent_rules.checks import GivenCheck, given_checks
 from loregarden.services.agent_rules.matcher import forget_run
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.provider_fallback import clear_tried
+from loregarden.services.requeue import superseded_by_requeue
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
     record_reroute_exhausts_budget,
@@ -50,7 +51,9 @@ from loregarden.services.runs.run_stage_block import run_blocking_issue
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.stages.stage_transient_retry import clear_transient_retries
+from loregarden.services.stale_stage_cards import close_stale_stage_cards
 from loregarden.services.workflow_routing import apply_stage_route
+from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
 
 if TYPE_CHECKING:
@@ -59,6 +62,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SHOWN = 20
+_PASSED = frozenset({StageStatus.DONE, StageStatus.AWAITING})
 
 
 @dataclass(frozen=True)
@@ -135,15 +139,38 @@ def _earlier_runs(session: Session, run: AgentRun) -> list[AgentRun]:
     )
 
 
-def _commit_before(session: Session, run: AgentRun, path: str) -> str:
-    """The commit that still holds ``path`` as it was before this stage broke the rule."""
-    for before in _earlier_runs(session, run):
-        if pass_was_sent_back(session, before) and path in _changed_paths(before):
-            return before.start_head_sha
-    return run.start_head_sha
+def _unsettled_before(session: Session, run: AgentRun, check: GivenCheck) -> list[AgentRun]:
+    """This lane's runs before ``run`` under the same check, none of whose passes stood."""
+    found: list[AgentRun] = []
+    for before in reversed(_earlier_runs(session, run)):
+        if (before.agent_id, before.skill_name) != (run.agent_id, run.skill_name):
+            continue
+        row = session.get(AgentRunRuleChecks, before.id)
+        if row is None or row.stood:
+            break
+        if any(given.rule_id == check.rule_id for given in given_checks(session, before)):
+            found.append(before)
+    return found[::-1]
 
 
-def _note_restored(session: Session, run: AgentRun, spec: CheckSpec) -> None:
+def _first_changed_at(
+    session: Session, run: AgentRun, check: GivenCheck, spec: CheckSpec
+) -> dict[str, str]:
+    """Forbidden files earlier runs of the stage changed: each with the commit before that.
+
+    Without it a run sent back to undo a change passes by doing nothing: it
+    changed no file, and the forbidden one is already committed.
+    """
+    found: dict[str, str] = {}
+    for before in _unsettled_before(session, run, check):
+        for path in broken_by(spec, before, settling=True) or []:
+            found.setdefault(path, before.start_head_sha)
+    return found
+
+
+def _note_restored(
+    session: Session, run: AgentRun, spec: CheckSpec, first_changed: dict[str, str]
+) -> None:
     """Record the forbidden files this run put back as an earlier run of the stage found them.
 
     Undoing a change is a change: without this, a run told to put a file back
@@ -157,13 +184,16 @@ def _note_restored(session: Session, run: AgentRun, spec: CheckSpec) -> None:
     root = Path(run.start_repo_path)
     if not earlier or not root.is_dir():
         return
-    restored = {
-        path
-        for path in paths
-        for before in earlier
-        if path in _changed_paths(before)
-        and _file_as_at(root, before.start_head_sha, path) == _file_now(root, path)
-    }
+    restored = set()
+    for path in paths:
+        found_at = (
+            [first_changed[path]]
+            if path in first_changed
+            else [run.start_head_sha for run in earlier if path in _changed_paths(run)]
+        )
+        now = _file_now(root, path)
+        if any(_file_as_at(root, commit, path) == now for commit in found_at):
+            restored.add(path)
     if restored:
         known = set(json.loads(row.restored_paths_json))
         row.restored_paths_json = json.dumps(sorted(known | restored))
@@ -171,12 +201,31 @@ def _note_restored(session: Session, run: AgentRun, spec: CheckSpec) -> None:
         session.flush()
 
 
-def _told(session: Session, run: AgentRun, spec: CheckSpec, broken: list[str]) -> str:
+def _files_broken(
+    session: Session, run: AgentRun, spec: CheckSpec, first_changed: dict[str, str]
+) -> list[str] | None:
+    """The forbidden files changed by this run, or by an earlier one and still not put back."""
+    _note_restored(session, run, spec, first_changed)
+    broken = broken_by(spec, run, settling=True)
+    root = Path(run.start_repo_path)
+    if broken is None or not first_changed:
+        return broken
+    left = [
+        path
+        for path, commit in first_changed.items()
+        if path not in broken and _file_as_at(root, commit, path) != _file_now(root, path)
+    ]
+    return sorted({*broken, *left})
+
+
+def _told(run: AgentRun, spec: CheckSpec, broken: list[str], first_changed: dict[str, str]) -> str:
     if spec.kind is RuleCheckKind.FILES:
-        commit = _commit_before(session, run, broken[0])
+        # Oldest first, and as good for a file only a later run changed.
+        commit = next((first_changed[p] for p in first_changed if p in broken), run.start_head_sha)
         since = f" (`git checkout {commit} -- <file>`)" if commit else ""
         return (
-            f"This run changed files the rule keeps it from changing:\n{_listed(broken)}\n"
+            f"These files are changed, and the rule keeps this stage from changing them:\n"
+            f"{_listed(broken)}\n"
             f"Put them back as they were before{since}, delete the ones it created, "
             "and finish the work another way."
         )
@@ -197,10 +246,13 @@ def _break_of(session: Session, run: AgentRun, check: GivenCheck) -> RuleBreak |
         )
     if spec.on_break in (RuleBreakAction.RECORD, RuleBreakAction.REFUSE):
         return None
+    first_changed: dict[str, str] = {}
     try:
         if spec.kind is RuleCheckKind.FILES:
-            _note_restored(session, run, spec)
-        broken = broken_by(spec, run, settling=True)
+            first_changed = _first_changed_at(session, run, check, spec)
+            broken = _files_broken(session, run, spec, first_changed)
+        else:
+            broken = broken_by(spec, run, settling=True)
     except Exception as exc:
         # Not a pass: a check that crashed has said nothing about the run.
         logger.exception("check %r crashed on run %s", check.rule, run.run_code)
@@ -212,7 +264,9 @@ def _break_of(session: Session, run: AgentRun, check: GivenCheck) -> RuleBreak |
     if not broken:
         return None
     return RuleBreak(
-        check.rule, _told(session, run, spec, broken), asks=spec.on_break is RuleBreakAction.ASK
+        check.rule,
+        _told(run, spec, broken, first_changed),
+        asks=spec.on_break is RuleBreakAction.ASK,
     )
 
 
@@ -238,6 +292,7 @@ def rule_hold(
     """
     found = _breaks(session, runs)
     if not found:
+        _let_stand(session, runs)
         return None
     said = "\n\n".join(broken.said_of(run) for run, broken in found)
     message = f"{said}\n\nThe rest of the work is committed; keep it."
@@ -264,6 +319,26 @@ def rule_hold(
     else:
         why = f"'{stage_key}' was sent back {MAX_REWORK_REROUTES} times. The check may be wrong."
     return RuleHold(f"{why}\n\n{message}", for_person=True)
+
+
+def _let_stand(session: Session, runs: list[AgentRun]) -> None:
+    for run in runs:
+        row = session.get(AgentRunRuleChecks, run.id)
+        if row is not None:
+            row.sent_back, row.stood = False, True
+            session.add(row)
+
+
+def accept_held_work(session: Session, ticket: Ticket, stage_key: str) -> None:
+    """A person accepted a stage a check may have held: what broke it is not raised again."""
+    held = session.exec(
+        select(AgentRun)
+        .join(AgentRunRuleChecks, col(AgentRunRuleChecks.run_id) == AgentRun.id)
+        .where(AgentRun.ticket_id == ticket.id)
+        .where(AgentRun.stage_key == stage_key)
+        .where(col(AgentRunRuleChecks.sent_back).is_(True))
+    ).all()
+    _let_stand(session, list(held))
 
 
 def pass_was_sent_back(session: Session | None, run: AgentRun) -> bool:
@@ -310,6 +385,55 @@ def rule_checks_held(
     """Hold one run's pass on the checks it was given. None means the pass stands."""
     if report is None or report.status != StageReportStatus.PASS:
         return None
+    hold = _hold_pass(orch, ticket, run, instance, stages)
+    if hold is None:
+        return None
+    return replace(
+        report,
+        status=StageReportStatus.NEEDS_REWORK.value,
+        reroute_to_stage=run.stage_key,
+        reroute_to_agent=run.agent_id,
+        reroute_context=hold.message,
+    )
+
+
+def tool_pass_held(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    status: RunStatus,
+) -> bool:
+    """`rule_checks_held` for a run that finished its own stage with `complete_stage`.
+
+    That call is made while the run is going, before what it changed and called is
+    recorded, so its checks can only be judged here, and the stage opened again.
+    """
+    if status is not RunStatus.SUCCEEDED:
+        return False
+    if parse_stage_map(instance, stages).get(run.stage_key) not in _PASSED:
+        return False
+    if superseded_by_requeue(orch.session, ticket, run):
+        return False
+    if _hold_pass(orch, ticket, run, instance, stages) is None:
+        return False
+    orch.session.add_all([ticket, instance])
+    orch.session.commit()
+    close_stale_stage_cards(
+        orch.session, ticket, run.stage_key, why="Closed when a rule check held the stage"
+    )
+    return True
+
+
+def _hold_pass(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+) -> RuleHold | None:
+    """Send the stage back, or stop it for a person, when ``run`` broke a check."""
     if not given_checks(orch.session, run):
         return None
     # As in `scope_crossing_held`: no write lock across the commit hooks, and a
@@ -322,16 +446,9 @@ def rule_checks_held(
         return None
     clear_transient_retries(orch.session, ticket.id, run.stage_key)
     clear_tried(orch.session, ticket.id, run.stage_key)
-    held = replace(
-        report,
-        status=StageReportStatus.NEEDS_REWORK.value,
-        reroute_to_stage=run.stage_key,
-        reroute_to_agent=run.agent_id,
-        reroute_context=hold.message,
-    )
     if hold.for_person:
         pause_for_person(orch, ticket, run, instance, stages, hold.message)
-        return held
+        return hold
     apply_stage_route(
         ticket,
         instance,
@@ -343,7 +460,7 @@ def rule_checks_held(
         next_agent=run.agent_id,
         blocking_issues=run_blocking_issue(orch.session, ticket, run, hold.message),
     )
-    return held
+    return hold
 
 
 def tell_owner_of_breaks(session: Session, ticket: Ticket, run: AgentRun) -> None:

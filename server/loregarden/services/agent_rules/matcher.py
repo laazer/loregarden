@@ -46,7 +46,7 @@ _SHELL_TOOLS = frozenset({CLAUDE_SHELL_TOOL, "Shell", "shell"})
 _PARSE_CACHE: dict[str, _ParsedStdout] = {}
 _SHELL_CACHE: dict[str, list[McpToolCall]] = {}
 _TOOL_CACHE: dict[str, list[McpToolCall]] = {}
-_PATH_RUNS: dict[str, list[_PathRun]] = {}
+_PATH_RUNS: dict[str, list[PathRun]] = {}
 _PATH_RUNS_LOADED = False
 _PATH_RUNS_SESSION = 0
 _FIRST_TOOL_CALL: dict[int, datetime | None] = {}
@@ -75,7 +75,7 @@ class _TimedRun(Protocol):
     finished_at: object
 
 
-class _PathRun(NamedTuple):
+class PathRun(NamedTuple):
     """Sibling identity for shared-worktree attribution, without the transcript."""
 
     id: str
@@ -112,7 +112,7 @@ def _matcher(rule: AgentRule) -> MatcherSpec | None:
         return None
 
 
-def _paths(run: AgentRun | _PathRun) -> list[str]:
+def changed_by(run: AgentRun | PathRun) -> list[str]:
     try:
         loaded = json.loads(run.changed_paths_json or "[]")
     except json.JSONDecodeError:
@@ -211,7 +211,7 @@ def _load_path_runs(session: Session) -> None:
     token = id(session)
     if _PATH_RUNS_LOADED and _PATH_RUNS_SESSION == token:
         return
-    grouped: dict[str, list[_PathRun]] = {}
+    grouped: dict[str, list[PathRun]] = {}
     runs = AgentRun.__table__.c
     for run_id, path, started, finished, changed in session.execute(
         sa_select(
@@ -225,7 +225,7 @@ def _load_path_runs(session: Session) -> None:
         if not path:
             continue
         grouped.setdefault(path, []).append(
-            _PathRun(run_id, path, started, finished, changed or "[]")
+            PathRun(run_id, path, started, finished, changed or "[]")
         )
     _PATH_RUNS.clear()
     _PATH_RUNS.update(grouped)
@@ -233,14 +233,14 @@ def _load_path_runs(session: Session) -> None:
     _PATH_RUNS_SESSION = token
 
 
-def _siblings(session: Session, run: AgentRun) -> list[_PathRun]:
+def _siblings(session: Session, run: AgentRun) -> list[PathRun]:
     if not run.start_repo_path:
         return []
     _load_path_runs(session)
     return [row for row in _PATH_RUNS.get(run.start_repo_path, []) if _overlaps(run, row)]
 
 
-def ticket_siblings(session: Session, run: AgentRun) -> list[_PathRun]:
+def ticket_siblings(session: Session, run: AgentRun) -> list[PathRun]:
     """The runs of this ticket that shared ``run``'s checkout while it ran.
 
     For settling one run: a ticket's worktree is its own, so its runs are all that
@@ -252,7 +252,7 @@ def ticket_siblings(session: Session, run: AgentRun) -> list[_PathRun]:
         .where(AgentRun.start_repo_path == run.start_repo_path)
     ).all()
     return [
-        _PathRun(
+        PathRun(
             row.id, row.start_repo_path, row.started_at, row.finished_at, row.changed_paths_json
         )
         for row in rows
@@ -260,7 +260,7 @@ def ticket_siblings(session: Session, run: AgentRun) -> list[_PathRun]:
     ]
 
 
-def _written_names(run: AgentRun) -> set[str]:
+def written_names(run: AgentRun) -> set[str]:
     """Transcript writes, plus the repo-relative name of an absolute write."""
     written = set(parsed_transcript(run).written)
     root = run.start_repo_path
@@ -280,18 +280,18 @@ def _written_names(run: AgentRun) -> set[str]:
     return names
 
 
-def attributed_paths(run: AgentRun, siblings: list[_PathRun] | None = None) -> list[str]:
-    recorded = _paths(run)
+def attributed_paths(run: AgentRun, siblings: list[PathRun] | None = None) -> list[str]:
+    recorded = changed_by(run)
     session = session_of(run)
     if session is None:
         return recorded
     siblings = _siblings(session, run) if siblings is None else siblings
     if not siblings:
         return recorded
-    written = _written_names(run)
+    written = written_names(run)
     kept: list[str] = []
     for path in recorded:
-        claimed = any(path in _paths(other) for other in siblings)
+        claimed = any(path in changed_by(other) for other in siblings)
         if claimed and path not in written:
             continue
         kept.append(path)
