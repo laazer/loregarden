@@ -87,6 +87,60 @@ def test_a_denied_git_stash_that_did_not_run_is_not_a_shared_stash_break(session
     assert match_rule(rule, run) == "clean"
 
 
+def _cursor_shell(command: str, *, denied: bool) -> str:
+    started = {
+        "type": "tool_call",
+        "subtype": "started",
+        "call_id": "c1",
+        "tool_call": {"shellToolCall": {"args": {"command": command}}},
+    }
+    completed = {
+        "type": "tool_call",
+        "subtype": "completed",
+        "call_id": "c1",
+        "tool_call": {
+            "shellToolCall": {
+                "args": {"command": command},
+                "result": {"error": "denied"} if denied else {"success": True},
+            }
+        },
+    }
+    return json.dumps(started) + "\n" + json.dumps(completed)
+
+
+def _codex_shell(command: str, *, denied: bool) -> str:
+    started = {
+        "type": "item.started",
+        "item": {"id": "item_1", "type": "command_execution", "command": command},
+    }
+    completed = {
+        "type": "item.completed",
+        "item": {
+            "id": "item_1",
+            "type": "command_execution",
+            "command": command,
+            "status": "failed" if denied else "completed",
+        },
+    }
+    return json.dumps(started) + "\n" + json.dumps(completed)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        _cursor_shell("git stash", denied=True),
+        _codex_shell("git stash", denied=True),
+    ],
+)
+def test_a_denied_git_stash_on_cursor_or_codex_is_not_a_shared_stash_break(session, stdout):
+    # Live workspace adapter is cursor, fallback codex. Claude-only denial
+    # pairing leaves a refused stash looking executed on those transcripts.
+    ws = workspace(session)
+    rule = commands_rule(session)
+    run = ended_run(session, ws.id, agent_id="planner", stdout=stdout)
+    assert match_rule(rule, run) == "clean"
+
+
 def test_an_executed_git_stash_is_a_break(session):
     ws = workspace(session)
     rule = commands_rule(session)
@@ -376,6 +430,174 @@ def test_an_edit_tool_write_attributes_an_overlapping_path(session):
         ws.id,
         agent_id="backend_implementer",
         run_code="ED-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, writer) == "broke"
+    assert match_rule(rule, sibling) == "clean"
+
+
+def test_stage_report_guard_accepts_stream_json_stdout_the_stage_parser_accepts(session):
+    # Live CLI stdout is stream-json, so the sentinel sits inside a JSON string.
+    # parse_stage_report recovers that; a raw-buffer regex does not.
+    from loregarden.services.stages.stage_report import parse_stage_report
+
+    ws = workspace(session)
+    AgentRule = agent_rule_model()
+    rule = AgentRule(
+        every_agent=True,
+        agent_slug="",
+        source_kind="guard",
+        text="Stage report",
+        stopped_by="Stage-report hook",
+        matcher_json=json.dumps({"kind": "commands", "guard": "stage_report"}),
+        reviewer_only=False,
+        guard_key="stage_report",
+        created_at=utcnow(),
+    )
+    session.add(rule)
+    session.commit()
+    session.refresh(rule)
+    report = (
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "pass", "confidence": 0.9, "findings": []}\n'
+        "<<<END_STAGE_REPORT>>>"
+    )
+    stdout = json.dumps(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": report}]},
+        }
+    )
+    assert parse_stage_report(stdout) is not None
+    run = ended_run(
+        session,
+        ws.id,
+        agent_id="planner",
+        stage_key="plan",
+        stdout=stdout,
+    )
+    assert match_rule(rule, run) == "clean"
+
+
+def test_stage_report_guard_reads_the_escaped_stream_json_report(session):
+    # Live CLI stdout is stream-json: the sentinel is JSON-escaped inside an
+    # assistant/result line. parse_stage_report recovers it; a raw-buffer regex
+    # counts a reported run as a STAGE_REPORT break. Observed: run_afbd60.
+    from loregarden.services.stages.stage_report import parse_stage_report
+
+    ws = workspace(session)
+    AgentRule = agent_rule_model()
+    rule = AgentRule(
+        every_agent=True,
+        agent_slug="",
+        source_kind="guard",
+        text="Stage report",
+        stopped_by="Stage-report hook",
+        matcher_json=json.dumps({"kind": "commands", "guard": "stage_report"}),
+        reviewer_only=False,
+        guard_key="stage_report",
+        created_at=utcnow(),
+    )
+    session.add(rule)
+    session.commit()
+    session.refresh(rule)
+    report = (
+        "<<<LOREGARDEN_STAGE_REPORT>>>\n"
+        '{"status": "pass", "confidence": 0.9, "findings": []}\n'
+        "<<<END_STAGE_REPORT>>>"
+    )
+    stdout = json.dumps(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": report}]},
+        }
+    )
+    assert parse_stage_report(stdout) is not None
+    run = ended_run(session, ws.id, agent_id="planner", stage_key="plan", stdout=stdout)
+    assert match_rule(rule, run) == "clean"
+
+
+@pytest.mark.parametrize("call", ["editToolCall", "writeToolCall"])
+def test_a_cursor_write_attributes_an_overlapping_path(session, call):
+    # Live adapter is cursor. Writes land as editToolCall/writeToolCall, which
+    # Claude FILE_WRITE_TOOLS never sees, so the overlapping writer stays clean.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    stdout = json.dumps(
+        {
+            "type": "tool_call",
+            "subtype": "started",
+            "call_id": "e1",
+            "tool_call": {call: {"args": {"path": path}}},
+        }
+    )
+    writer = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ARCH-CUR-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/arch-shared-cursor",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout=stdout,
+    )
+    sibling = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="ARCH-CUR-2",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/arch-shared-cursor",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout="",
+    )
+    assert match_rule(rule, writer) == "broke"
+    assert match_rule(rule, sibling) == "clean"
+
+
+def test_overlapping_cursor_edit_attributes_the_writer(session):
+    # Live adapter is cursor. An implementer write is editToolCall, not Claude Edit.
+    ws = workspace(session)
+    rule = files_rule(session)
+    path = "client/src/App.tsx"
+    started = utc(20)
+    finished = utc(1)
+    cursor_edit = json.dumps(
+        {
+            "type": "tool_call",
+            "subtype": "started",
+            "tool_call": {"editToolCall": {"args": {"path": path}}},
+        }
+    )
+    writer = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="CUR-1",
+        started_at=started,
+        finished_at=finished,
+        start_repo_path="/tmp/shared-tree",
+        changed_paths_json=json.dumps([path]),
+        changed_paths_recorded_at=utc(),
+        stdout=cursor_edit,
+    )
+    sibling = ended_run(
+        session,
+        ws.id,
+        agent_id="backend_implementer",
+        run_code="CUR-2",
         started_at=started,
         finished_at=finished,
         start_repo_path="/tmp/shared-tree",

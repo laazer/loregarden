@@ -103,6 +103,7 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
 
   const statsReady = Boolean(stats.data);
   const breaksReady = Boolean(ruleBreaks.data) && !ruleBreaks.isError;
+  const breaksPending = !breaksReady && !ruleBreaks.isError;
   const allRows = agentIndexRows(agents.data, stats.data ?? [], ruleBreaks.data ?? {});
   const rows = sortAgentRows(
     allRows.filter((row) => matchesAgentFilter(row, query)),
@@ -133,6 +134,11 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
         Run outcomes did not load, so the table cannot rank agents yet
       </IndexStatsWarning>
       <IndexStatsWarning query={ruleBreaks}>Rule-break counts did not load</IndexStatsWarning>
+      {breaksPending ? (
+        <p className="studio-index-muted" role="status">
+          Loading rule-break counts…
+        </p>
+      ) : null}
 
       {allRows.length === 0 ? (
         <p className="studio-index-empty">
@@ -171,11 +177,17 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
                     "—"
                   )}
                 </td>
-                <td className="num" data-label="Rule breaks">
+                <td
+                  className="num"
+                  data-label="Rule breaks"
+                  aria-busy={breaksPending || undefined}
+                >
                   {breaksReady ? (
                     <Link className="studio-index-name" to={studioAgentPath(row.agent.slug, "rules")}>
                       {row.ruleBreaks.toLocaleString()}
                     </Link>
+                  ) : breaksPending ? (
+                    <span className="studio-index-muted">Loading…</span>
                   ) : (
                     "—"
                   )}

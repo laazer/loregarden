@@ -360,6 +360,19 @@ describe("the five states", () => {
     expect(ruleBreaks.refetch).toHaveBeenCalled();
   });
 
+  it("says Rule-break counts are loading, apart from the failed em dash", () => {
+    renderIndex({
+      ruleBreaks: { data: undefined, isPending: true, isError: false, error: null, refetch: jest.fn() },
+    });
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading rule-break counts…");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(cells("repair")[1]).toHaveTextContent("Loading…");
+    expect(cells("repair")[1]).toHaveAttribute("aria-busy", "true");
+    expect(cells("repair")[1]).not.toHaveTextContent("—");
+    expect(within(cells("repair")[1]).queryByRole("link")).toBeNull();
+  });
+
   it("still lists every agent when only the outcomes fail, so the editor stays one click away", async () => {
     const stats = failed();
     renderIndex({ stats });

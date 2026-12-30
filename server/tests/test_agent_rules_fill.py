@@ -263,3 +263,19 @@ def test_first_fill_reads_checkout_files_when_repo_path_is_the_live_dot(session,
     missing = [line for line in expected if line not in texts]
     assert texts, "first fill wrote no checkout_file rows for repo_path '.'"
     assert not missing, f"checkout fill missed live CLAUDE.md lines: {missing[:3]}"
+
+
+def test_stage_only_agent_every_agent_rows_omit_chat_only_embed_lines(session):
+    # Criterion 10: every-agent surfaces that reach this agent. Planner does not
+    # run chat; triage does. Chat posture belongs on triage, not on planner.
+    from loregarden.services.agent_rules.view import agent_rules_view
+
+    fill_missing(session)
+    planner = {row.text for row in agent_rules_view(session, "planner").every_agent_rules}
+    triage = {row.text for row in agent_rules_view(session, "triage").every_agent_rules}
+    assert not any(
+        text.startswith("Never tell the operator something is fixed") for text in planner
+    ), "chat-only posture reached planner's Rules tab"
+    assert any(text.startswith("Never tell the operator something is fixed") for text in triage), (
+        "triage runs chat and must still receive the chat posture line"
+    )

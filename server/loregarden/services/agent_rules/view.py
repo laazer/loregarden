@@ -23,6 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.agent_rules_tables import AgentRuleSourceKind
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
+from loregarden.services.agent_rules.fill import chat_only_embed_texts, fill_missing
 from loregarden.services.agent_rules.matcher import (
     MatcherKind,
     MatcherSpec,
@@ -188,7 +189,22 @@ def _row(
     )
 
 
+def _every_agent_rules_for(session: Session, slug: str) -> list[AgentRule]:
+    every = list(session.exec(select(AgentRule).where(AgentRule.every_agent == True)).all())  # noqa: E712
+    if slug in _CHAT_SLUGS:
+        return every
+    chat_only = chat_only_embed_texts()
+    return [
+        rule
+        for rule in every
+        if not (
+            rule.source_kind == AgentRuleSourceKind.EVERY_AGENT_EMBED and rule.text in chat_only
+        )
+    ]
+
+
 def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
+    fill_missing(session)
     clear_match_caches()
     _agent(session, slug)
     own = list(
@@ -198,7 +214,7 @@ def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
             .where(AgentRule.agent_slug == slug)
         ).all()
     )
-    every = list(session.exec(select(AgentRule).where(AgentRule.every_agent == True)).all())  # noqa: E712
+    every = _every_agent_rules_for(session, slug)
     runs = _ended_runs(session, slug)
     adapters = _adapters(_workspace(session))
     return AgentRulesPayload(
@@ -216,32 +232,49 @@ def _rule_for(session: Session, slug: str, rule_id: str) -> AgentRule:
     return rule
 
 
-def _did(rule: AgentRule, run: AgentRun) -> str:
-    spec = None
-    if rule.matcher_json not in (None, "", "null"):
-        try:
-            spec = MatcherSpec.model_validate_json(rule.matcher_json)
-        except ValidationError:
-            logger.warning("unreadable matcher on rule %s", rule.id, exc_info=True)
-    if spec is None:
-        return run.run_code
-    if spec.kind is MatcherKind.FILES:
-        paths = []
-        try:
-            loaded = json.loads(run.changed_paths_json or "[]")
-            paths = [item for item in loaded if isinstance(item, str)]  # py-org: allow-isinstance
-        except json.JSONDecodeError:
-            logger.warning("unreadable changed_paths on run %s", run.id, exc_info=True)
-        path = paths[0] if paths else ""
-        return f"Changed {path}" if path else "Changed a file"
-    if spec.kind is MatcherKind.REQUIRED_TOOL:
-        return f"Did not call {spec.tool}"
+def _matcher_of(rule: AgentRule) -> MatcherSpec | None:
+    if rule.matcher_json in (None, "", "null"):
+        return None
+    try:
+        return MatcherSpec.model_validate_json(rule.matcher_json)
+    except ValidationError:
+        logger.warning("unreadable matcher on rule %s", rule.id, exc_info=True)
+        return None
+
+
+def _files_did(run: AgentRun) -> str:
+    paths: list[str] = []
+    try:
+        loaded = json.loads(run.changed_paths_json or "[]")
+        paths = [item for item in loaded if isinstance(item, str)]  # py-org: allow-isinstance
+    except json.JSONDecodeError:
+        logger.warning("unreadable changed_paths on run %s", run.id, exc_info=True)
+    path = paths[0] if paths else ""
+    return f"Changed {path}" if path else "Changed a file"
+
+
+def _command_did(spec: MatcherSpec, run: AgentRun) -> str:
+    if spec.guard == RuntimeGuard.STAGE_REPORT:
+        return "Ended with no stage report"
+    if spec.guard == RuntimeGuard.BACKGROUND_WORK:
+        return "Ended while a started command still ran"
     for _tool_id, command in commands_of(stdout_of(run)):
         if spec.guard and guard_denial(spec.guard, command):
             return f"Ran {command}"
         if not spec.guard:
             return f"Ran {command}"
     return "Ran a forbidden command"
+
+
+def _did(rule: AgentRule, run: AgentRun) -> str:
+    spec = _matcher_of(rule)
+    if spec is None:
+        return run.run_code
+    if spec.kind is MatcherKind.FILES:
+        return _files_did(run)
+    if spec.kind is MatcherKind.REQUIRED_TOOL:
+        return f"Did not call {spec.tool}"
+    return _command_did(spec, run)
 
 
 def _link(session: Session, run: AgentRun) -> tuple[str | None, str | None]:
@@ -262,6 +295,7 @@ def _break_stamp(run: AgentRun) -> datetime:
 
 
 def agent_rule_breaks(session: Session, slug: str, rule_id: str) -> AgentRuleBreaksPayload:
+    fill_missing(session)
     clear_match_caches()
     _agent(session, slug)
     rule = _rule_for(session, slug, rule_id)
@@ -292,26 +326,42 @@ def _unstopped(rule: AgentRule) -> bool:
     )
 
 
+def _matchable(rule: AgentRule) -> bool:
+    return rule.matcher_json not in (None, "", "null")
+
+
+def _ended_runs_by_agent(session: Session) -> dict[str, list[AgentRun]]:
+    grouped: dict[str, list[AgentRun]] = {}
+    for run in session.exec(
+        select(AgentRun)
+        .where(col(AgentRun.status).in_(tuple(TERMINAL_RUN_STATUSES)))
+        .options(undefer(AgentRun.stdout))
+    ).all():
+        grouped.setdefault(run.agent_id, []).append(run)
+    return grouped
+
+
 def agent_rule_break_index(session: Session) -> dict[str, int]:
+    fill_missing(session)
     counts: dict[str, int] = {}
-    every = list(session.exec(select(AgentRule).where(AgentRule.every_agent == True)).all())  # noqa: E712
     own_by_slug: dict[str, list[AgentRule]] = {}
     for row in session.exec(
         select(AgentRule).where(AgentRule.every_agent == False)  # noqa: E712
     ).all():
         own_by_slug.setdefault(row.agent_slug, []).append(row)
     agents = list(session.exec(select(StudioAgent)).all())
+    runs_by_agent = _ended_runs_by_agent(session)
     clear_match_caches()
     for agent in agents:
         own = own_by_slug.get(agent.slug, [])
-        runs = _ended_runs(session, agent.slug)
+        every = _every_agent_rules_for(session, agent.slug)
+        runs = runs_by_agent.get(agent.slug, [])
         total = 0
         for rule in own + every:
-            if not _unstopped(rule):
+            if not _unstopped(rule) or not _matchable(rule):
                 continue
             for run in runs:
                 if match_rule(rule, run) == MatchOutcome.BROKE:
                     total += 1
         counts[agent.slug] = total
-        session.expire_all()
     return counts

@@ -298,6 +298,27 @@ def test_cancelled_runs_enter_m(client: TestClient, db_session: Session):
     assert " of 0 " not in stash["broken_label"]
 
 
+_CHAT_ONLY_RULE = (
+    "Never tell the operator something is fixed, landed, or now looks right "
+    "unless you checked it in this turn: opened the image or file, measured it, "
+    "or ran the check. Say what you checked. Your own earlier turn, an "
+    "instruction you passed on, and another agent's report are claims, not "
+    "checks; repeat one only as a claim, with who made it. When the operator "
+    "says it is still wrong, look before you answer: they are looking at it "
+    "and you may not be."
+)
+
+
+def test_stage_only_agent_does_not_list_chat_only_every_agent_rules(client: TestClient):
+    # Fill stores chat posture lines on the every-agent table. Planner never
+    # runs chat, so those surfaces do not reach it.
+    client.get("/api/studio/agents")
+    planner = [row["text"] for row in _rules(client, "planner")["every_agent_rules"]]
+    triage = [row["text"] for row in _rules(client, "triage")["every_agent_rules"]]
+    assert _CHAT_ONLY_RULE not in planner
+    assert _CHAT_ONLY_RULE in triage
+
+
 def test_zero_prompt_agent_rules_read_still_returns_every_agent_guards(client: TestClient):
     client.get("/api/studio/agents")
     body = _rules(client, "architecture_reviewer")
@@ -377,3 +398,32 @@ def test_index_rule_breaks_counts_unstopped_breaks_including_zero(
     assert counts.get("blog_post") == 0
     assert counts.get("planner", 0) >= 1
     assert "Not measured" not in json.dumps(counts)
+
+
+def test_stage_report_break_does_not_claim_a_forbidden_command(
+    client: TestClient, db_session: Session
+):
+    """A stage run that ended with no report ran no forbidden command.
+
+    The stage-report guard breaks on a MISSING report, not on a command, so the
+    broken-runs dialog must not tell the operator the run ran one: on the live
+    snapshot every one of planner's 1,171 stage-report breaks says exactly that.
+    """
+    client.get("/api/studio/agents")
+    ws = db_session.exec(select(Workspace)).first()
+    ended_run(
+        db_session,
+        ws.id,
+        agent_id="planner",
+        run_code="NOREPORT-1",
+        stage_key="implement",
+        stdout=bash_transcript("pytest -q"),
+        finished_at=utc(1),
+    )
+    body = _rules(client, "planner")
+    rule = next(row for row in body["every_agent_rules"] if row.get("guard_key") == "stage_report")
+    breaks = client.get(BREAKS_PATH.format(slug="planner", rule_id=rule["id"]))
+    assert breaks.status_code == 200, breaks.text
+    row = next(r for r in breaks.json()["runs"] if r["run_code"] == "NOREPORT-1")
+    assert row["did"] != "Ran a forbidden command", row
+    assert "report" in row["did"].lower(), row

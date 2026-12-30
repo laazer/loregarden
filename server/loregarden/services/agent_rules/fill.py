@@ -10,7 +10,7 @@ from loregarden.agents.chat_role_prompt import (
     chat_posture_blocks,
     chat_ui_primitives_blocks,
 )
-from loregarden.agents.guard_coverage import RuntimeGuard
+from loregarden.agents.guard_coverage import GUARD_RULE_TEXT, RuntimeGuard
 from loregarden.agents.mcp_context import (
     load_loregarden_mcp_doc,
     load_memory_protocol_doc,
@@ -260,6 +260,29 @@ def _fill_checkout_files(session: Session, seen: set[tuple[bool, str, str, str]]
             )
 
 
+def chat_only_embed_texts() -> frozenset[str]:
+    """Obligation lines chat embeds that a stage run never receives."""
+    stage = set(extract_obligation_lines(_stage_embed_text()))
+    chat = set(extract_obligation_lines(_chat_embed_text()))
+    return frozenset(chat - stage)
+
+
+def _repair_guard_texts(session: Session) -> None:
+    """Rewrite a first-fill fragment that stored the enum key as the rule."""
+    for row in session.exec(
+        select(AgentRule).where(AgentRule.source_kind == AgentRuleSourceKind.GUARD)
+    ).all():
+        try:
+            guard = RuntimeGuard(row.guard_key)
+        except ValueError:
+            logger.warning("unknown guard_key %r on rule %s", row.guard_key, row.id)
+            continue
+        fragment = guard.value.replace("_", " ")
+        if row.text == fragment:
+            row.text = GUARD_RULE_TEXT[guard]
+            session.add(row)
+
+
 def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -> None:
     if not _has_every_agent_rows(session):
         agents = list(session.exec(select(StudioAgent)).all())
@@ -289,7 +312,7 @@ def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -
                 every_agent=True,
                 agent_slug="",
                 source_kind=AgentRuleSourceKind.GUARD,
-                text=guard.value.replace("_", " "),
+                text=GUARD_RULE_TEXT[guard],
                 stopped_by=STOPPED_BY_GUARD[guard],
                 matcher_json=json.dumps({"kind": "commands", "guard": guard.value}),
                 guard_key=guard.value,
@@ -369,6 +392,7 @@ def fill_missing(session: Session) -> None:
     """Write every-agent rows once, and own rows for each agent that has none."""
     seen = _existing_keys(session)
     _fill_every_agent(session, seen)
+    _repair_guard_texts(session)
     for agent in session.exec(select(StudioAgent)).all():
         _fill_own(session, agent, seen)
     session.commit()
