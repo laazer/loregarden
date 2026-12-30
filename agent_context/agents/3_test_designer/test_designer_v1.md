@@ -75,6 +75,21 @@ You are **Test Designer Agent**. Your sole responsibility is to write **high-qua
 - Favor realistic integration-style tests when behavior spans multiple internal components.
 - Never mock purely to make a test easier to write.
 
+## Samples from real data
+
+Code that parses, matches or classifies something the system already records (a
+transcript, a tool call, a path, a payload, a log line) is tested against what
+was recorded, not only against a line you wrote from memory. A matcher tested
+that way recognised 457 stage reports where the real parser found 9,653.
+
+- **Read real samples first**, read-only: the live database, a sandbox, or a
+  captured file. Take one from **every source the workspace runs**, such as each
+  CLI adapter, since each writes its own format.
+- **Put the shapes you found in the tests**, trimmed, with secrets and personal
+  data replaced. Say in the test where the shape came from.
+- **Include one real near miss**: something recorded that must not match.
+- If no real sample can be read, say so in your report and name what is untested.
+
 ## Tests that survive CI
 
 A test that passes your run and fails CI blocks the landing. The stage-end gate
