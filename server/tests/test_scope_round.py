@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     WorkItemType,
     utcnow,
 )
+from loregarden.services import scope_round
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.discovered_work import undecided
 from loregarden.services.orchestration import OrchestrationService
@@ -40,6 +41,7 @@ from loregarden.services.scope_round import (
     spec_stage,
 )
 from loregarden.services.seed import seed_database
+from loregarden.services.spec_snapshot import run_spec_drift, stamp_run_spec
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import (
     next_executable_stage,
@@ -237,7 +239,7 @@ def test_a_round_that_amends_nothing_goes_straight_back_to_finishing(db_session,
     assert next_executable_stage(stages, parse_stage_map(instance, stages)) == stages[-1].key
 
 
-def test_an_amend_holds_the_ticket_to_it_and_reruns_everything_after_spec(db_session, source):
+def test_an_amend_holds_the_ticket_to_it_and_reruns_from_implement(db_session, source):
     finding = _file(
         db_session, _run(db_session, source, "architecture_reviewer", "r1"), "F", parent=source
     )
@@ -256,10 +258,42 @@ def test_an_amend_holds_the_ticket_to_it_and_reruns_everything_after_spec(db_ses
     assert finding.state is TicketState.WONT_DO and source.external_id in finding.blocking_issues
     instance, stages = _stages(db_session, source)
     stage_map = parse_stage_map(instance, stages)
-    after_spec = [
-        s.key for s in stages if s.order > next(x for x in stages if x.key == "spec").order
-    ]
-    assert all(stage_map[key] is StageStatus.PENDING for key in after_spec)
+    implement = next(s for s in stages if s.key == "implement").order
+    reopened = {key for key, status in stage_map.items() if status is StageStatus.PENDING}
+    assert reopened == {s.key for s in stages if s.order >= implement}
+
+
+def test_an_amend_with_no_stage_that_implements_reruns_everything_after_spec(
+    db_session, source, monkeypatch
+):
+    monkeypatch.setattr(scope_round, "IMPLEMENTER_AGENTS", frozenset())
+    finding = _file(
+        db_session, _run(db_session, source, "architecture_reviewer", "r1"), "F", parent=source
+    )
+
+    _decide(db_session, None, finding, "amend", criterion="The no-layout arm reads width")
+
+    db_session.refresh(source)
+    instance, stages = _stages(db_session, source)
+    stage_map = parse_stage_map(instance, stages)
+    spec = spec_stage(stages).order
+    assert {k for k, v in stage_map.items() if v is StageStatus.PENDING} == {
+        s.key for s in stages if s.order > spec
+    }
+
+
+def test_a_specs_own_amend_does_not_hold_its_pass(db_session, source):
+    """The criterion it added is its own edit: it is not sent round again to answer for it."""
+    reviewer = _run(db_session, source, "architecture_reviewer", "r1")
+    finding = _file(db_session, reviewer, "F", parent=source)
+    run = _run(db_session, source, "spec", "s1")
+    stamp_run_spec(db_session, run, source)
+
+    _decide(db_session, run, finding, "amend", criterion="The no-layout arm reads width")
+
+    db_session.refresh(source)
+    assert load_criteria(source.acceptance_criteria_json)[-1] == "The no-layout arm reads width"
+    assert run_spec_drift(db_session, source, run) is None
 
 
 def test_only_the_source_tickets_spec_may_decide(db_session, source):

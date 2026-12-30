@@ -9,8 +9,11 @@ query.
 **The inventory is generated, never hand-maintained.** A hand-written catalog
 drifts and then confidently denies that a block exists — the same denial, with a
 file in this repository to blame it on. So `build_catalog` resolves the entry
-file from the kit's own `package.json` `"main"` and walks the `export *` chain
-behind it: a block added to the library appears here with no edit.
+files from the kit's own `package.json` and walks the `export *` chain behind
+each: a block added to the library appears here with no edit. `"main"` names the
+entry while it is source. Once it names build output, `"exports"` is the list of
+what a consumer can import, and each entry is read from the source it was built
+from (`_entry_points`).
 
 **Nothing is filtered out, and an unreadable root is never an empty list.** The
 two silent failures available to a generator over a filesystem are dropping what
@@ -20,20 +23,22 @@ entry, saying its prose was absent; an unreadable root raises `CatalogUnreadable
 naming the reason. `services/block_catalog_lookup.py` is the one place that
 catches it, and turns it into a reported failure carrying a `RetrievalBasis`.
 
-**The parser is deliberately textual.** The kit ships raw TypeScript and is
-private, so there is no build output to read and nothing to import; a regex over
-`export` lines is what is available. It is kept narrow, and
+**The parser is deliberately textual, and reads source only.** A bundle keeps
+neither the docblocks nor one file per block, and a checkout may not be built; a
+regex over the source's `export` lines is what is available. It is kept narrow, and
 `server/tests/block_catalog_fixtures.names_exported_by` re-reads the same tree
 with a *separate* regex so a mis-parse cannot confirm itself.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 #: `covers_source` is three-valued, not a boolean: a declaration, a derivation,
 #: or no prose to derive from. A boolean cannot say the third, and the third is
@@ -63,6 +68,10 @@ _SPECIFIER_SUFFIXES = (".ts", ".tsx", "/index.ts", "/index.tsx")
 #: A leading `/** … */`, and only a leading one. A docblock further down the
 #: file documents a symbol, not the module.
 _DOCBLOCK = re.compile(r"\A\s*/\*\*(.*?)\*/", re.DOTALL)
+
+#: A `package.json` target that is build output rather than source. Walking one
+#: finds no `export` lines, so it reads as a library that publishes nothing.
+_BUILT_SUFFIXES = frozenset({".js", ".cjs", ".mjs"})
 
 _EXPORT_STAR = re.compile(r"^export\s+\*\s+from\s+['\"]([^'\"]+)['\"]", re.MULTILINE)
 
@@ -144,6 +153,38 @@ class CatalogUnreadable(Exception):
     """
 
 
+def _as_conditions(value: object) -> object:
+    """`"./x.js"` is npm's short form of `{"default": "./x.js"}`."""
+    return {"default": value} if type(value) is str else value
+
+
+class _ExportTarget(BaseModel):
+    """The conditions one `"exports"` entry names a file under; `types` is not read."""
+
+    import_: str = Field(default="", alias="import")
+    default: str = ""
+    require: str = ""
+
+    def file(self) -> str:
+        return self.import_ or self.default or self.require
+
+
+class _KitManifest(BaseModel):
+    """The fields of the kit's `package.json` that say what a consumer can import."""
+
+    name: str = ""
+    main: str = ""
+    exports: dict[str, Annotated[_ExportTarget, BeforeValidator(_as_conditions)]] = Field(
+        default_factory=dict
+    )
+
+    def import_targets(self) -> dict[str, str]:
+        """Subpath to the file an `import` of it loads; `"main"` alone when none is listed."""
+        if not self.exports:
+            return {".": self.main}
+        return {subpath: target.file() for subpath, target in self.exports.items()}
+
+
 @dataclass(frozen=True)
 class BlockEntry:
     """One block the library publishes, named completely enough to import.
@@ -207,7 +248,8 @@ def build_catalog(kit_root: Path | str) -> list[BlockEntry]:
 
     Raises `CatalogUnreadable`, naming the root and the reason, for a root with
     no `package.json`, a `package.json` with no `"main"`, a `"main"` pointing at
-    a file that is not there, a root that is not a directory, and a
+    a file that is not there, a built entry whose source is not there, entry
+    files that export nothing, a root that is not a directory, and a
     `package.json` that is not JSON. It returns an empty list for none of them:
     an empty catalog from a root nobody could read reads as "the library
     provides nothing", which is the confident denial this module exists against.
@@ -221,38 +263,80 @@ def build_catalog(kit_root: Path | str) -> list[BlockEntry]:
     if not manifest.is_file():
         raise CatalogUnreadable(f"{root} has no package.json, so there is no export map to read")
     try:
-        package = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        package = _KitManifest.model_validate_json(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, ValidationError) as exc:
         raise CatalogUnreadable(f"{root}'s package.json could not be read: {exc}") from exc
 
-    main = str(package.get("main") or "").strip()
+    package_name = package.name.strip() or root.name
+    # One docblock read per MODULE, not per export: the real kit reaches 432
+    # names across 99 modules, and a read per name is 333 rereads of files the
+    # walk has already opened.
+    read_once: dict[Path, tuple[str, dict[str, tuple[str, ...]]]] = {}
+    entries: dict[str, BlockEntry] = {}
+    for import_from, source in _entry_points(root, package, package_name):
+        # Walked apart, because two subpaths may export one name for two blocks.
+        defined: dict[str, Path] = {}
+        _walk(source, defined, set())
+        for name, module in defined.items():
+            if module not in read_once:
+                read_once[module] = _docblock(module)
+            entry = _entry_for(
+                name, module, root=root, import_from=import_from, read=read_once[module]
+            )
+            entries.setdefault(entry.key, entry)
+    if not entries:
+        raise CatalogUnreadable(
+            f"{root}'s entry files export no names, so its package.json does not lead to the "
+            "library's source"
+        )
+    return list(entries.values())
+
+
+def _entry_points(root: Path, package: _KitManifest, package_name: str) -> list[tuple[str, Path]]:
+    """Each import specifier the kit offers, with the source file behind it.
+
+    A built `"main"` covers only the package root: `@lore-eden/ui` moved to
+    `./dist/index.cjs` on 2026-12-22 and publishes every area but tokens and
+    theme from its own subpath, so `import { ConfirmDialog } from
+    "@lore-eden/ui"` is an import that does not resolve.
+    """
+    main = package.main.strip()
     if not main:
         raise CatalogUnreadable(
             f'{root}\'s package.json declares no "main", so the entry file is unknown — '
             "the conventional src/index.ts is a guess, and a guess here denies every block "
             "behind the real entry point"
         )
-    entry = root / main
-    if not entry.is_file():
-        raise CatalogUnreadable(
-            f'{root}\'s package.json names "main": {main!r}, and {entry} is not there'
-        )
+    if Path(main).suffix not in _BUILT_SUFFIXES:
+        entry = root / main
+        if not entry.is_file():
+            raise CatalogUnreadable(
+                f'{root}\'s package.json names "main": {main!r}, and {entry} is not there'
+            )
+        return [(package_name, entry)]
 
-    package_name = str(package.get("name") or "").strip() or root.name
-    defined: dict[str, Path] = {}
-    _walk(entry, defined, set())
-    # One docblock read per MODULE, not per export: the real kit reaches 432
-    # names across 99 modules, and a read per name is 333 rereads of files the
-    # walk has already opened.
-    read_once: dict[Path, tuple[str, dict[str, tuple[str, ...]]]] = {}
-    entries: list[BlockEntry] = []
-    for name, module in defined.items():
-        if module not in read_once:
-            read_once[module] = _docblock(module)
-        entries.append(
-            _entry_for(name, module, root=root, package_name=package_name, read=read_once[module])
-        )
-    return entries
+    return [
+        (package_name + subpath.removeprefix("."), _source_of(root, target))
+        for subpath, target in package.import_targets().items()
+        if Path(target).suffix in _BUILT_SUFFIXES
+    ]
+
+
+def _source_of(root: Path, built: str) -> Path:
+    """The source `built` was compiled from: `dist/panes.js` -> `src/panes/index.ts`.
+
+    Checked rather than assumed: a layout this does not know raises, so a moved
+    source tree is a reported failure and never a shorter catalog.
+    """
+    base = root / "src" / Path(*Path(built).parts[1:]).with_suffix("")
+    for suffix in _SPECIFIER_SUFFIXES:
+        candidate = Path(f"{base}{suffix}")
+        if candidate.is_file():
+            return candidate
+    raise CatalogUnreadable(
+        f"{root}'s package.json exports {built!r}, which is build output, and no source for it "
+        f"is at {base}"
+    )
 
 
 def resolve_components(
@@ -412,7 +496,7 @@ def _entry_for(
     module: Path,
     *,
     root: Path,
-    package_name: str,
+    import_from: str,
     read: tuple[str, dict[str, tuple[str, ...]]],
 ) -> BlockEntry:
     try:
@@ -456,7 +540,7 @@ def _entry_for(
         covers_source=covers_source,
         usage=usage,
         prerequisites=tuple(tags.get(REQUIRES_TAG, ())),
-        import_from=package_name,
+        import_from=import_from,
     )
 
 

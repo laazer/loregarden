@@ -12,8 +12,16 @@ from loregarden.mcp.tool_ids import McpTool
 from loregarden.services.operations import Transport
 from loregarden.services.spec_snapshot import own_edit_baseline, rebaseline_after_own_edit
 
-#: Tools a run uses to write its own ticket's spec.
-SPEC_WRITING_TOOLS = frozenset({McpTool.UPDATE_TICKET.value, McpTool.WRITE_DOCUMENT.value})
+#: Tools a run uses to write its own ticket's spec. Deciding a finding `amend` adds a
+#: criterion: while it was missing here, a spec run that amended had its own pass held
+#: and ran again, 52 times between 2026-12-04 and 2026-12-30.
+SPEC_WRITING_TOOLS = frozenset(
+    {
+        McpTool.UPDATE_TICKET.value,
+        McpTool.WRITE_DOCUMENT.value,
+        McpTool.DECIDE_FINDING.value,
+    }
+)
 
 
 def keeps_own_spec_edits(dispatch: Callable[..., str]) -> Callable[..., str]:

@@ -20,7 +20,6 @@ from __future__ import annotations
 import pytest
 from block_catalog_fixtures import (
     ANCHOR_EXPORT,
-    ANCHOR_MODULE_SUFFIX,
     COVERS_ABSENT,
     COVERS_DECLARED,
     COVERS_DERIVED,
@@ -184,15 +183,70 @@ def test_the_real_library_tree_is_read_and_the_anchor_block_is_in_it():
     anything about whether an agent can find a block. The behaviour is that the
     anchor resolves; see the stage artifact for the count discrepancy.
     """
-    entries = _build(real_kit_root())
+    kit = real_kit_root()
+    entries = _build(kit)
 
     found = _by_name(entries)
     assert ANCHOR_EXPORT in found, (
         f"{ANCHOR_EXPORT} is exported by the real kit through controls/; "
         f"the generator returned {len(entries)} entries without it"
     )
-    assert found[ANCHOR_EXPORT].module.endswith(ANCHOR_MODULE_SUFFIX)
-    assert found[ANCHOR_EXPORT].import_from == REAL_PACKAGE_NAME
+    assert ANCHOR_EXPORT in names_exported_by(kit / found[ANCHOR_EXPORT].module)
+    assert found[ANCHOR_EXPORT].import_from == f"{REAL_PACKAGE_NAME}/controls"
+
+
+def _built_kit(root, exports, modules):
+    return write_kit(
+        root,
+        package={"name": "@fixture/ui", "main": "./dist/index.cjs", "exports": exports},
+        modules=modules,
+    )
+
+
+def test_a_built_kit_is_read_from_source_and_named_by_its_subpath(tmp_path):
+    """The shape the real kit took on 2026-12-22, with no `dist/` on disk.
+
+    KILLS: walking `"main"` as source, which refuses an unbuilt checkout and
+    answers [] for a built one; and an `import_from` naming the package root for
+    a block only a subpath exports.
+    """
+    root = _built_kit(
+        tmp_path / "kit",
+        {
+            ".": {"import": "./dist/index.js", "require": "./dist/index.cjs"},
+            "./controls": {"import": "./dist/controls.js"},
+            "./panes": "./dist/panes.js",
+            "./controls.css": "./dist/controls.css",
+        },
+        {
+            "src/index.ts": "export const Token = 1;\n",
+            "src/controls/index.ts": "export * from './dialog';\n",
+            "src/controls/dialog.tsx": "export function ConfirmDialog() { return null; }\n",
+            "src/panes/index.ts": "export function SplitPane() { return null; }\n",
+        },
+    )
+
+    assert {entry.name: entry.import_from for entry in _build(root)} == {
+        "Token": "@fixture/ui",
+        "ConfirmDialog": "@fixture/ui/controls",
+        "SplitPane": "@fixture/ui/panes",
+    }
+
+
+def test_two_subpaths_exporting_one_name_both_appear(tmp_path):
+    root = _built_kit(
+        tmp_path / "kit",
+        {"./chat": "./dist/chat.js", "./panes": "./dist/panes.js"},
+        {
+            "src/chat/index.ts": "export const Header = 1;\n",
+            "src/panes/index.ts": "export const Header = 2;\n",
+        },
+    )
+
+    assert sorted((entry.name, entry.import_from) for entry in _build(root)) == [
+        ("Header", "@fixture/ui/chat"),
+        ("Header", "@fixture/ui/panes"),
+    ]
 
 
 # ---- C2: every entry is resolvable, checked with a SECOND parser ---------------------
@@ -451,6 +505,20 @@ def test_an_unreadable_root_raises_with_the_reason_named(tmp_path, case, names_i
     assert str(root) in message or root.name in message, (
         f"the refusal must name the root it could not read; got {message!r}"
     )
+
+
+def test_a_built_export_with_no_source_raises_naming_it(tmp_path):
+    root = _built_kit(tmp_path / "kit", {"./panes": "./dist/panes.js"}, {})
+
+    with pytest.raises(_unreadable(), match="dist/panes.js"):
+        _build(root)
+
+
+def test_entry_files_that_export_nothing_raise_rather_than_answer_empty(tmp_path):
+    root = write_kit(tmp_path / "kit", modules={"src/index.ts": "import './app.css';\n"})
+
+    with pytest.raises(_unreadable(), match="export no names"):
+        _build(root)
 
 
 def test_a_root_that_is_not_a_directory_at_all_raises_rather_than_returning_empty(tmp_path):

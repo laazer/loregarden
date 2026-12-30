@@ -600,7 +600,7 @@ RISK_CLASSES: tuple[RiskClass, ...] = (
         name="gate scripts grading themselves",
         triggers=(".lefthook/scripts",),
         authority=".lefthook/scripts/workspace-gates.sh",
-        lanes=(QA,),
+        lanes=(ARCH, QA),
         why_a_machine_cannot_see_it="a gate that examined nothing and exited 0 looks like a pass",
     ),
 )
