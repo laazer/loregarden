@@ -48,6 +48,7 @@ from loregarden.services.capacity.docker_wait_estimate import (
     WaitEstimate,
     estimate_waits,
 )
+from loregarden.services.capacity.host_capacity import read_host_memory
 from sqlmodel import Session, select
 
 
@@ -261,7 +262,8 @@ def capacity_status(
         # The top level is the docker pool, as it was before the host pool
         # existed; `host` is the machine, which docker claims are charged to too.
         **_pool_summary(pool, ceiling),
-        "host": _pool_summary(host, host_ceiling),
+        # `memory` is measured now rather than booked, whoever is using it.
+        "host": {**_pool_summary(host, host_ceiling), "memory": read_host_memory().as_dict()},
         "holders": [_lease_payload(lease, now=stamp, run_tickets=run_tickets) for lease in holders],
         "waiting": [
             _lease_payload(

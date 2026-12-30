@@ -2,6 +2,7 @@ import type { Approval } from "../../../api/chatTypes";
 import type { DiskOverview } from "../../../api/diskTypes";
 import type {
   CapacityPoolSummary,
+  HostCapacitySummary,
   CapacityShortfall,
   DockerCapacityStatus,
   DockerLeaseRow,
@@ -147,6 +148,15 @@ export function makePoolSummary(
   };
 }
 
+export function makeHostSummary(
+  overrides: Partial<HostCapacitySummary> = {},
+): HostCapacitySummary {
+  return {
+    ...makePoolSummary(overrides),
+    memory: overrides.memory ?? { total_mb: 32768, used_mb: 16384, swap_used_mb: 0, error: "" },
+  };
+}
+
 export function makeLeaseRow(
   overrides: Partial<DockerLeaseRow> = {},
 ): DockerLeaseRow {
@@ -224,7 +234,7 @@ export function makeCapacityStatus(
   return {
     enabled: true,
     ...dockerPool,
-    host: overrides.host ?? makePoolSummary(),
+    host: overrides.host ?? makeHostSummary(),
     head_shortfall: null,
     holders: [],
     waiting: [],

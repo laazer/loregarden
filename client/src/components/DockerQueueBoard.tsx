@@ -96,7 +96,7 @@ function PoolMeters({
           format={formatCpus}
         />
         <CapacityMeter
-          label={`${title} memory`}
+          label={`${title} memory reserved`}
           used={inUse.memory_mb}
           total={ceiling.memory_mb}
           format={formatMemory}

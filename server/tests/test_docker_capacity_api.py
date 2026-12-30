@@ -18,7 +18,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity import docker_board, docker_leases
+from loregarden.services.capacity.host_capacity import HostMemory
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_workspace
 
@@ -44,6 +45,33 @@ def test_it_reports_the_ceiling_and_what_is_free(client, ceiling) -> None:
     assert payload["available"] == {"cpus": 4.0, "memory_mb": 4096, "leases": 2}
     assert payload["holders"] == []
     assert payload["waiting"] == []
+
+
+def test_the_host_carries_the_memory_really_in_use(client, ceiling, monkeypatch) -> None:
+    """Measured beside what is booked: 12 GB of leases once hid a full machine."""
+    measured = HostMemory(total=64 << 30, used=60 << 30, swap_used=28 << 30)
+    monkeypatch.setattr(docker_board, "read_host_memory", lambda: measured)
+
+    payload = client.get("/api/docker/capacity").json()
+
+    assert payload["host"]["memory"] == {
+        "total_mb": 65536,
+        "used_mb": 61440,
+        "swap_used_mb": 28672,
+        "error": "",
+    }
+    assert payload["host"]["in_use"]["memory_mb"] == 0
+    assert "memory" not in payload
+
+
+def test_memory_nobody_could_read_reaches_the_page_as_unknown(client, ceiling, monkeypatch) -> None:
+    unread = HostMemory(total=64 << 30, error="could not read memory in use: denied")
+    monkeypatch.setattr(docker_board, "read_host_memory", lambda: unread)
+
+    memory = client.get("/api/docker/capacity").json()["host"]["memory"]
+
+    assert (memory["used_mb"], memory["swap_used_mb"]) == (None, None)
+    assert memory["error"] == "could not read memory in use: denied"
 
 
 def test_a_holder_and_a_waiter_carry_what_the_rail_renders(client, isolated_db, ceiling) -> None:

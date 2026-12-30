@@ -179,12 +179,31 @@ export interface CapacityPoolSummary {
 }
 
 /**
+ * What the machine's memory is doing now, measured, whoever is using it. A
+ * figure that could not be read is null, never 0, and `error` says why.
+ */
+export interface HostMemory {
+  /** Physical memory, not the ledger's ceiling, which is smaller. */
+  total_mb: number | null;
+  /** Compressed memory included, droppable file cache left out: Activity Monitor's "Memory Used". */
+  used_mb: number | null;
+  /** Moved out to disk, so not part of `used_mb`. */
+  swap_used_mb: number | null;
+  error: string;
+}
+
+/** The machine's pool: what is booked against it, and the memory really in use. */
+export interface HostCapacitySummary extends CapacityPoolSummary {
+  memory: HostMemory;
+}
+
+/**
  * The top level is the docker pool, as it was before the host pool existed;
  * `host` is the machine, which docker claims are charged to too.
  */
 export interface DockerCapacityStatus extends CapacityPoolSummary {
   enabled: boolean;
-  host: CapacityPoolSummary;
+  host: HostCapacitySummary;
   /**
    * What the head of the line is short of, from admission's own test. Null
    * with nobody waiting; empty when the head fits and is about to start.

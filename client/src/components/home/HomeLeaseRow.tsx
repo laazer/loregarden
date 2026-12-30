@@ -79,7 +79,7 @@ export function HomeHolderRow({
       <div className="home-lease-copy">
         <LeaseName row={row} name={jobActivity(row, childLeases)} />
         <span className="home-lease-meta">
-          {cost(row)} · {status === "reserved, idle" ? "idle" : "running"}
+          {cost(row)} reserved · {status === "reserved, idle" ? "idle" : "running"}
           {held}
           {row.progress ? ` · ${row.progress.summary}` : ""}
         </span>

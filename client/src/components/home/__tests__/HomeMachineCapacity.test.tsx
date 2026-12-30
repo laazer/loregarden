@@ -7,7 +7,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { dockerApi } from "../../../api/dockerApi";
-import type { DockerCapacityStatus } from "../../../api/dockerTypes";
+import type { DockerCapacityStatus, HostMemory } from "../../../api/dockerTypes";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
 import { capacityStatus, lease } from "../../../test/dockerFixtures";
 import { renderWithRouter } from "../../../test/renderWithRouter";
@@ -110,7 +110,7 @@ it("says which limit is full when it is not cpu", async () => {
   unmount();
 
   await renderPanel(capacityStatus({ host: { ...host, available: { ...host.available, memory_mb: 100 } } }));
-  expect(screen.getByText("Full: no memory to spare")).toBeInTheDocument();
+  expect(screen.getByText("Full: jobs have reserved all the memory they may")).toBeInTheDocument();
 });
 
 it("says on each bed how much it takes, what it is doing and for which ticket", async () => {
@@ -136,6 +136,52 @@ it("says on each bed how much it takes, what it is doing and for which ticket", 
   expect(screen.getByTestId("bed-land")).toHaveTextContent("Landing checks");
   expect(screen.getByTestId("bed-push")).toHaveTextContent("Python tests before a pushfix/x");
   expect(screen.getByTestId("bed-other")).toHaveTextContent("Ink shots");
+});
+
+describe("memory", () => {
+  const { host } = capacityStatus();
+  /** Jobs reserved 12 GB, as on the day the machine ran out. */
+  const withMemory = (memory: Partial<HostMemory>) =>
+    capacityStatus({
+      host: { ...host, in_use: { ...host.in_use, memory_mb: 12288 }, memory: { ...host.memory, ...memory } },
+    });
+  const meter = () => screen.getByRole("meter", { name: "Memory" });
+
+  it("fills to what the machine really uses, with what jobs reserved drawn apart and named", async () => {
+    const { container } = await renderPanel(withMemory({ used_mb: 49152, swap_used_mb: 2048 }));
+    expect(meter()).toHaveAttribute("aria-valuenow", "49152");
+    expect(meter()).toHaveAttribute("aria-valuemax", "65536");
+    expect(meter().firstChild).toHaveStyle({ width: "75%" });
+    expect(container.querySelector(".memory-bar-reserved")).toHaveStyle({ width: "18.75%" });
+    expect(screen.getByText("48 GB of 64 GB in use")).toBeInTheDocument();
+    expect(screen.getByText("12 GB reserved by jobs · 2 GB more swapped to disk")).toBeInTheDocument();
+    expect(screen.getByText(/^Room for more: 10 cpus open, 28 GB not reserved/)).toBeInTheDocument();
+    expect(screen.queryByText(/close something/)).toBeNull();
+  });
+
+  it("says so when it is nearly full, though jobs reserved little", async () => {
+    await renderPanel(withMemory({ used_mb: 64512, swap_used_mb: 28672 }));
+    expect(screen.getByText("Nearly full: close something to make room")).toBeInTheDocument();
+    expect(screen.getByText("Memory is nearly full, but jobs can still start")).toBeInTheDocument();
+    expect(meter()).toHaveAttribute("aria-valuetext", expect.stringContaining("Nearly full"));
+    expect(screen.queryByText(/Room for more/)).toBeNull();
+  });
+
+  it("says so when much of it is in swap, which the memory in use does not show", async () => {
+    await renderPanel(withMemory({ used_mb: 49152, swap_used_mb: 28672 }));
+    expect(screen.getByText("Swapping heavily: close something to make room")).toBeInTheDocument();
+    expect(screen.getByText("Memory is swapping heavily, but jobs can still start")).toBeInTheDocument();
+  });
+
+  it("says it could not be measured rather than drawing it empty, and why when asked", async () => {
+    await renderPanel(withMemory({ used_mb: null, swap_used_mb: null, error: "could not read memory in use: no" }));
+    expect(meter()).not.toHaveAttribute("aria-valuenow");
+    expect(meter()).toBeEmptyDOMElement();
+    expect(screen.getByText("Could not be measured")).toBeInTheDocument();
+    expect(screen.getByText("12 GB reserved by jobs · swap could not be measured")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Why memory could not be measured" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("could not read memory in use: no");
+  });
 });
 
 it("reads a job out only once it is picked", async () => {

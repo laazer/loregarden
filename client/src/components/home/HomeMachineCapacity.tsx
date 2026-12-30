@@ -18,8 +18,9 @@ import {
 } from "../../lib/capacityLease";
 import { DockerLeaseReleaseDialog } from "../DockerLeaseReleaseDialog";
 import { CapacityMeter } from "../ui/CapacityMeter";
-import { CapacityGarden, MemoryBar } from "./CapacityGarden";
+import { CapacityGarden } from "./CapacityGarden";
 import { HomeHolderRow, HomeWaiterRow } from "./HomeLeaseRow";
+import { MemoryBar } from "./MemoryBar";
 import { WaitingBench } from "./WaitingBench";
 import { AllClear, LoadFailed } from "../garden/GardenState";
 import "./HomeMachineCapacity.css";
@@ -124,7 +125,7 @@ function CapacitySummary({
           pickedId={picked?.lease_id}
           onPick={pick}
         />
-        {status.host.ceiling.memory_mb > 0 ? <MemoryBar host={status.host} /> : null}
+        <MemoryBar host={status.host} />
         <WaitingBench
           waiting={waiting}
           shortfall={status.head_shortfall ?? []}
@@ -139,7 +140,7 @@ function CapacitySummary({
         <div className="home-capacity-meters">
           <CapacityMeter label="Docker CPU" used={status.in_use.cpus} total={status.ceiling.cpus} format={formatCpus} />
           <CapacityMeter
-            label="Docker mem"
+            label="Docker mem reserved"
             used={status.in_use.memory_mb}
             total={status.ceiling.memory_mb}
             format={formatMemory}

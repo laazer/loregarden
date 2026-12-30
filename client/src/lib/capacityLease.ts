@@ -4,8 +4,9 @@
  * summary, so the two cannot describe one lease differently.
  */
 
-import type { CapacityPoolSummary, CapacityShortfall, DockerLeaseRow } from "../api/dockerTypes";
+import type { CapacityShortfall, DockerLeaseRow, HostCapacitySummary } from "../api/dockerTypes";
 import { CPUS_PER_SQUARE } from "./gardenPlots";
+import { memoryStrain } from "./hostMemory";
 
 export function formatCpus(value: number): string {
   const rounded = Math.round(value * 10) / 10;
@@ -141,13 +142,17 @@ export function jobSubject(row: DockerLeaseRow, titles: TicketTitles): string | 
 const LEAST_MEMORY_MB = 512;
 
 /** Whether another job fits, in one sentence; naming what ran out when none does. */
-export function describeRoom({ ceiling, available, available_after_load }: CapacityPoolSummary): string {
+export function describeRoom({ ceiling, available, available_after_load, memory }: HostCapacitySummary): string {
   if (ceiling.cpus <= 0) return "This machine has not been measured yet";
   if (available.leases <= 0) return `Full: all ${ceiling.leases} job slots are taken`;
   // Less than a plot is drawn as none open, so it is not called room either.
   if (available_after_load.cpus < CPUS_PER_SQUARE) return "Full: no CPU to spare";
-  if (available.memory_mb < LEAST_MEMORY_MB) return "Full: no memory to spare";
-  return `Room for more: ${formatCpus(available_after_load.cpus)} and ${formatMemory(available.memory_mb)} free`;
+  if (available.memory_mb < LEAST_MEMORY_MB) return "Full: jobs have reserved all the memory they may";
+  // Admission counts reservations only, so a job still starts on a machine out
+  // of memory. Calling that "room" is what hid it.
+  const strain = memoryStrain(memory);
+  if (strain) return `${strain === "nearly-full" ? "Memory is nearly full" : "Memory is swapping heavily"}, but jobs can still start`;
+  return `Room for more: ${formatCpus(available_after_load.cpus)} open, ${formatMemory(available.memory_mb)} not reserved`;
 }
 
 /** Children still drawing on a lease. A released child draws nothing. */
