@@ -14,10 +14,12 @@ import type {
   StudioDefaults,
   StudioMcpToolGuide,
 } from "../../api/types";
+import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { Textarea } from "../ui/Textarea";
 import type { AgentDraft } from "./agentDraft";
+import { AgentPromptCompare } from "./AgentPromptCompare";
 import { GateHandoffEditor } from "./GateHandoffEditor";
 import { McpToolGuideSection } from "./McpToolGuideSection";
 import {
@@ -25,6 +27,7 @@ import {
   ROLE_DEFAULT_MODEL_EMPTY_LABEL,
   ROLE_DEFAULT_MODEL_HINT,
 } from "./studioWorkflowHelpers";
+import { roleFileTag } from "./roleFile";
 import { ToolAccessSection } from "./ToolAccessSection";
 
 interface DraftProps {
@@ -37,9 +40,22 @@ export function AgentInstructionsTab({
   draft,
   setDraft,
   readOnly,
-  slugFixed,
-}: DraftProps & { slugFixed: boolean }) {
+  agent,
+  dirty,
+  comparing,
+  onCompare,
+}: DraftProps & {
+  /** The saved agent, or null for one not saved yet. */
+  agent: StudioAgent | null;
+  dirty: boolean;
+  /** Show the live prompt beside its file in place of the field. */
+  comparing: boolean;
+  onCompare: (compare: boolean) => void;
+}) {
   const fieldId = useId();
+  const slugFixed = Boolean(agent);
+  const differs = agent !== null && roleFileTag(agent) !== null;
+  const showFile = differs && comparing;
   return (
     <>
       <div className="studio-field-row">
@@ -92,22 +108,47 @@ export function AgentInstructionsTab({
         />
       </div>
       <div className="studio-field">
-        <label htmlFor={`${fieldId}-role`} className="studio-field-label">
-          Role instructions
-        </label>
-        <p id={`${fieldId}-role-hint`} className="studio-record-section-hint">
-          What this agent does, its constraints and its output. This becomes the system prompt; the Prompt tab
-          shows it assembled.
-        </p>
-        <Textarea
-          id={`${fieldId}-role`}
-          aria-describedby={`${fieldId}-role-hint`}
-          className="studio-textarea agent-role-textarea"
-          value={draft.role_body}
-          readOnly={readOnly}
-          onChange={(e) => setDraft({ ...draft, role_body: e.target.value })}
-          placeholder="Review the staged diff against the ticket's acceptance criteria…"
-        />
+        <div className="role-field-head">
+          <label htmlFor={showFile ? undefined : `${fieldId}-role`} className="studio-field-label">
+            Role instructions
+          </label>
+          {differs ? (
+            <div className="role-field-views" role="group" aria-label="Role instructions view">
+              <Button variant="secondary" compact aria-pressed={!showFile} onClick={() => onCompare(false)}>
+                Edit
+              </Button>
+              <Button variant="secondary" compact aria-pressed={showFile} onClick={() => onCompare(true)}>
+                Compare with file
+              </Button>
+            </div>
+          ) : null}
+        </div>
+        {showFile ? (
+          <div className="role-field-compare">
+            <AgentPromptCompare
+              key={agent.slug}
+              agent={agent}
+              dirty={dirty}
+              onReplaced={() => onCompare(false)}
+            />
+          </div>
+        ) : (
+          <>
+            <p id={`${fieldId}-role-hint`} className="studio-record-section-hint">
+              What this agent does, its constraints and its output. This becomes the system prompt; the Prompt tab
+              shows it assembled.
+            </p>
+            <Textarea
+              id={`${fieldId}-role`}
+              aria-describedby={`${fieldId}-role-hint`}
+              className="studio-textarea agent-role-textarea"
+              value={draft.role_body}
+              readOnly={readOnly}
+              onChange={(e) => setDraft({ ...draft, role_body: e.target.value })}
+              placeholder="Review the staged diff against the ticket's acceptance criteria…"
+            />
+          </>
+        )}
       </div>
     </>
   );

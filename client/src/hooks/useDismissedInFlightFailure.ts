@@ -32,6 +32,8 @@ export interface DismissedInFlightFailure {
    * clear the now-unread inline channel.
    */
   reportIfDismissed: (error: unknown) => boolean;
+  /** The dismissed request succeeded: the next failure belongs to its own dialog. */
+  forgetDismissal: () => void;
 }
 
 export function useDismissedInFlightFailure(title: string): DismissedInFlightFailure {
@@ -39,6 +41,9 @@ export function useDismissedInFlightFailure(title: string): DismissedInFlightFai
   return {
     noteDismissal: () => {
       dismissed.current = true;
+    },
+    forgetDismissal: () => {
+      dismissed.current = false;
     },
     reportIfDismissed: (error: unknown) => {
       if (!dismissed.current) return false;

@@ -86,6 +86,7 @@ import type {
   StudioAgent,
   StudioAgentUpdateBody,
   StudioAgentVersion,
+  RoleFileComparison,
   StudioMcpToolGuide,
   StudioExitActionRequirementCatalog,
   StudioAgentPreview,
@@ -842,6 +843,10 @@ export const api = {
     request<StudioAgent>(`/api/studio/agents/${slug}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteStudioAgent: (slug: string) =>
     request<{ ok: boolean }>(`/api/studio/agents/${slug}`, { method: "DELETE" }),
+  studioAgentRoleFile: (slug: string) =>
+    request<RoleFileComparison>(`/api/studio/agents/${slug}/role-file`),
+  adoptStudioAgentRoleFile: (slug: string) =>
+    request<StudioAgent>(`/api/studio/agents/${slug}/role-file/use`, { method: "POST" }),
   studioAgentVersions: (slug: string) =>
     request<StudioAgentVersion[]>(`/api/studio/agents/${slug}/versions`),
   studioAgentVersion: (slug: string, version: number) =>

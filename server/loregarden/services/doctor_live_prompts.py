@@ -23,9 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.agents.registry import AGENTS
 from loregarden.config import settings
-from loregarden.db.migrations_role_refresh import role_editors
 from loregarden.db.versions.resync_method_skills import skill_editors
 from loregarden.models.domain import (
     DoctorCheck,
@@ -36,6 +34,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.skill_service import parse_skill_markdown
+from loregarden.services.studio_role_file import edit_owners, role_file_of, role_file_owners
 from sqlmodel import Session, col, select
 
 
@@ -54,21 +53,13 @@ def drifted_prompts(session: Session) -> list[DriftedPrompt]:
     return [*_drifted_roles(session), *_drifted_skills(session)]
 
 
-def _owners(built_in: bool, editors: Iterator[str] | set[str] | list[str]) -> tuple[str, ...]:
-    named = tuple(sorted(editors))
-    return named or (() if built_in else ("the operator",))
-
-
 def _drifted_roles(session: Session) -> Iterator[DriftedPrompt]:
-    files = {slug: str(cfg.get("role_file") or "") for slug, cfg in AGENTS.items()}
-    conn = session.connection()
     for agent in session.exec(select(StudioAgent).order_by(col(StudioAgent.slug))).all():
-        role_file = files.get(agent.slug)
+        role_file = role_file_of(agent.slug)
         if not role_file:
             continue
-        path = settings.seed_context_dir / role_file
-        if path.read_text(encoding="utf-8").strip() != agent.role_body.strip():
-            owners = _owners(agent.built_in, role_editors(conn, agent.id))
+        owners = role_file_owners(session, agent, role_file)
+        if owners is not None:
             yield DriftedPrompt(f"agent {agent.slug}", role_file, owners)
 
 
@@ -80,7 +71,7 @@ def _drifted_skills(session: Session) -> Iterator[DriftedPrompt]:
             continue  # An installed or operator-written skill has no file to match.
         parsed = parse_skill_markdown(skill.slug, path.read_text(encoding="utf-8"))
         if parsed.body.strip() != skill.body.strip():
-            owners = _owners(skill.built_in, skill_editors(conn, skill.id))
+            owners = edit_owners(skill.built_in, skill_editors(conn, skill.id))
             yield DriftedPrompt(f"skill {skill.slug}", f"skills/{skill.slug}/SKILL.md", owners)
 
 

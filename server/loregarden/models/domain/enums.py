@@ -36,6 +36,7 @@ from loregarden.models.domain.memory_enums import (
 from loregarden.models.domain.monitor_enums import *  # noqa: F401,F403
 from loregarden.models.domain.reference_enums import *  # noqa: F401,F403
 from loregarden.models.domain.run_enums import *  # noqa: F401,F403
+from loregarden.models.domain.studio_prompt_enums import *  # noqa: F401,F403
 from loregarden.models.domain.transport_enums import (
     ControlPlaneTransport as ControlPlaneTransport,
 )

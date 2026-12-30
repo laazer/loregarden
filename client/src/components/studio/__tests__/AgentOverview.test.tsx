@@ -73,7 +73,7 @@ function query<T>(over: Partial<UseQueryResult<T>>): UseQueryResult<T> {
 function renderOverview(record: UseQueryResult<AgentRunRecord>, onEdit = jest.fn()) {
   render(
     <MemoryRouter>
-      <AgentOverview agent={AGENT} record={record} onEdit={onEdit} />
+      <AgentOverview agent={AGENT} record={record} dirty={false} onEdit={onEdit} />
     </MemoryRouter>,
   );
   return onEdit;
