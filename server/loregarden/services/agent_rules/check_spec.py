@@ -18,9 +18,11 @@ from pydantic import BaseModel, Field
 class RuleCheckInvalid(ValueError):  # noqa: N818 — reads as the condition
     """A check that cannot be saved, and the form field that says why."""
 
-    def __init__(self, field: str, message: str) -> None:
+    def __init__(self, field: str, message: str, *, rule_id: str = "") -> None:
         super().__init__(message)
         self.payload = {"field": field, "message": message}
+        if rule_id:
+            self.payload["rule_id"] = rule_id  # the rule that is in the way
 
 
 class CheckSpec(BaseModel):

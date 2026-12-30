@@ -130,6 +130,51 @@ def extract_prompt_items(text: str) -> tuple[PromptItem, ...]:
     return tuple(found)
 
 
+#: Where a rule added in Agent Studio goes in a prompt.
+RULES_HEADING = "## Rules added in Agent Studio"
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _blocks(text: str) -> list[str]:
+    """The prompt's items and paragraphs, wrapped lines joined and markers dropped."""
+    blocks: list[list[str]] = [[]]
+    for line in _strip_frontmatter(text).splitlines():
+        stripped = line.strip()
+        if _is_boundary(stripped):
+            blocks.append([])
+        blocks[-1].append(_LIST_MARKER.sub("", stripped, count=1))
+    return [joined for parts in blocks if (joined := strip_rule_markers(" ".join(parts)))]
+
+
+def prompt_states(prompt: str, rule: str) -> bool:
+    """Whether the prompt says ``rule``, as an item, a paragraph or a sentence of one.
+
+    Not when a longer rule merely contains it: "Never push" is not said by "Never
+    push to main".
+    """
+
+    def plain(text: str) -> str:
+        return strip_rule_markers(text).casefold().rstrip(".!")
+
+    wanted = plain(rule)
+    return any(
+        wanted in {plain(block), *(plain(part) for part in _SENTENCE_END.split(block))}
+        for block in _blocks(prompt)
+    )
+
+
+def with_rule(prompt: str, rule: str) -> str:
+    """The prompt with ``rule`` as the last item under `RULES_HEADING`."""
+    lines = prompt.rstrip().splitlines()
+    if RULES_HEADING not in lines:
+        return "\n".join([*lines, "", RULES_HEADING, "", f"- {rule}", ""])
+    start = lines.index(RULES_HEADING) + 1
+    end = next((at for at in range(start, len(lines)) if lines[at].startswith("#")), len(lines))
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    return "\n".join([*lines[:end], f"- {rule}", *lines[end:], ""])
+
+
 def extract_obligation_lines(text: str) -> list[str]:
     """Keep list items and Always/Never openers as whole stripped sentences."""
     return [item.r15 for item in extract_prompt_items(text)]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 
 from loregarden.agents.rule_command_guard import RULE_CHECKS_ENV
 from loregarden.models.domain import AgentRun, utcnow
@@ -128,14 +129,19 @@ def _editable(rule: AgentRule) -> None:
         raise BuiltInRule("This rule is built in. It cannot be edited or turned off here.")
 
 
+def same_rule(text: str, rules: Sequence[AgentRule]) -> AgentRule | None:
+    """The one of ``rules`` that says exactly ``text``, whatever its case."""
+    return next((rule for rule in rules if rule.text.casefold() == text.casefold()), None)
+
+
 def _refuse_duplicate(session: Session, rule: AgentRule, slug: str, text: str) -> None:
-    same = session.exec(
+    others = session.exec(
         select(AgentRule)
         .where(AgentRule.id != rule.id)
         .where((col(AgentRule.every_agent).is_(True)) | (AgentRule.agent_slug == slug))
     ).all()
-    if any(other.text.casefold() == text.casefold() for other in same):
-        raise RuleCheckInvalid("text", "This agent already has this rule.")
+    if same := same_rule(text, others):
+        raise RuleCheckInvalid("text", "This agent already has this rule.", rule_id=same.id)
 
 
 def save_check(
@@ -160,6 +166,15 @@ def save_check(
         _refuse_duplicate(session, rule, slug, text)
         rule.text = text
         session.add(rule)
+    check = put_check(session, rule, slug, every_agent=every_agent, spec=spec)
+    session.commit()
+    return check
+
+
+def put_check(
+    session: Session, rule: AgentRule, slug: str, *, every_agent: bool, spec: CheckSpec
+) -> AgentRuleCheck:
+    """Write ``spec`` as the check on ``rule`` and turn it on. The caller commits."""
     scope = "" if every_agent else slug
     check = checks_for(session, slug).get(rule.id)
     # Every agent's check replaces the ones single agents set, and one agent's
@@ -181,7 +196,6 @@ def save_check(
     check.enabled = True
     check.updated_at = utcnow()
     session.add(check)
-    session.commit()
     return check
 
 

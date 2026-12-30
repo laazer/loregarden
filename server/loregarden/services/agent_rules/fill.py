@@ -87,7 +87,7 @@ def _adapters(workspace: Workspace | None) -> set[str]:
     return {name for name in names if name}
 
 
-def _prompt_stopped(text: str) -> tuple[str, bool]:
+def prompt_stopped(text: str) -> tuple[str, bool]:
     reviewer = is_reviewer_only(text)
     return ("Needs a reviewer" if reviewer else "Nothing", reviewer)
 
@@ -266,7 +266,7 @@ def _fill_checkout_files(session: Session, seen: set[tuple[bool, str, str, str]]
         return
     for path in _checkout_files(root, adapters or {adapter.value for adapter in CliAdapter}):
         for line in extract_obligation_lines(_read_text(path)):
-            stopped, reviewer = _prompt_stopped(line)
+            stopped, reviewer = prompt_stopped(line)
             _add_rule(
                 session,
                 every_agent=True,
@@ -327,7 +327,7 @@ def _repair_reviewer_flags(session: Session) -> None:
     for row in session.exec(select(AgentRule)).all():
         if row.source_kind not in _PROMPT_KINDS:
             continue
-        stopped, reviewer = _prompt_stopped(row.text)
+        stopped, reviewer = prompt_stopped(row.text)
         if row.reviewer_only == reviewer and row.stopped_by == stopped:
             continue
         row.reviewer_only = reviewer
@@ -409,7 +409,7 @@ def _repair_prompt_texts(session: Session) -> None:
         if not repaired or repaired == row.text:
             continue
         row.text = repaired
-        stopped, reviewer = _prompt_stopped(repaired)
+        stopped, reviewer = prompt_stopped(repaired)
         row.stopped_by = stopped
         row.reviewer_only = reviewer
         session.add(row)
@@ -447,7 +447,7 @@ def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -
             blobs.append(_chat_embed_text())
         for blob in blobs:
             for line in extract_obligation_lines(blob):
-                stopped, reviewer = _prompt_stopped(line)
+                stopped, reviewer = prompt_stopped(line)
                 _add_rule(
                     session,
                     every_agent=True,
@@ -525,7 +525,7 @@ def _fill_own(session: Session, agent: StudioAgent, seen: set[tuple[bool, str, s
     if _has_own_rows(session, agent.slug):
         return
     for line in extract_obligation_lines(agent.role_body or ""):
-        stopped, reviewer = _prompt_stopped(line)
+        stopped, reviewer = prompt_stopped(line)
         _add_rule(
             session,
             every_agent=False,

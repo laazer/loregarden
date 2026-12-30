@@ -78,7 +78,11 @@ def check_gaps(kind: RuleCheckKind, *, chats: bool, in_chain: list[CliAdapter]) 
 
 def what_broke(spec: CheckSpec, run: AgentRun) -> str:
     """One line on how ``run`` broke the check."""
-    broken = broken_by(spec, run) or [""]
+    return told(spec, run, broken_by(spec, run) or [""])
+
+
+def told(spec: CheckSpec, run: AgentRun, broken: list[str]) -> str:
+    """The same line, for a caller that has what broke it in hand."""
     first = broken[0]
     more = f" and {len(broken) - 1} more" if len(broken) > 1 else ""
     if spec.kind is RuleCheckKind.FILES:
