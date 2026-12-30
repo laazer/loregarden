@@ -12,8 +12,15 @@ The files are a fact the control plane already records on every run
 each is. When every scoped file the ticket's earlier runs changed is in one
 implementer's scope, that implementer is the owner. Files in no scope
 (`agent_context/`, `.lefthook/`) neither pick an owner nor veto one, as in
-`rework_routing.owner_of_finding`. Files in two scopes, or none at all, leave
-the choice to keyword routing.
+`rework_routing.owner_of_finding`; nor do the fixtures one side's work records
+in the other's tree (`SHARED_PATHS`).
+
+Files in both scopes are the full-stack implementer's, where the stage offers
+it. Over the 30 days to 2026-12-30, 25 tickets reached implement with files in
+both trees and 22 of them went on to change both, against 1 of the 69 with
+server files alone. Handing such a ticket between the scoped implementers cost
+it a median of 4 implement runs (lg-adopt-from-3488). A stage that does not
+offer that agent, or a branch with no scoped file, is left to keyword routing.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from loregarden.agents.registry import FULLSTACK_AGENT_ID
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     AgentRun,
@@ -30,8 +38,9 @@ from loregarden.models.domain import (
     Ticket,
     WorkflowStageDef,
 )
-from loregarden.services.agent_scope import AGENT_PATH_SCOPES, is_path_in_scope
+from loregarden.services.agent_scope import AGENT_PATH_SCOPES, SHARED_PATHS, is_path_in_scope
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.rework_routing import owner_of_finding
 from loregarden.services.studio_routing import stage_offers_agent
 from pydantic import TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
@@ -42,7 +51,7 @@ _CHANGED_PATHS = TypeAdapter(list[str])
 
 @dataclass(frozen=True)
 class BranchOwner:
-    """The one implementer whose scope holds every scoped file the branch changed."""
+    """The one implementer that may change every scoped file the branch changed."""
 
     agent_id: str
     skill_name: str
@@ -70,24 +79,44 @@ def _changed_paths(session: Session, ticket: Ticket) -> list[str]:
 def branch_owner(session: Session, ticket: Ticket, stage: WorkflowStageDef) -> BranchOwner | None:
     """The implementer ``stage`` should run for ``ticket``, by its branch's files, or None.
 
-    None for any stage but a classify stage, when the branch changed no scoped
-    file, when its files span two scopes, or when ``stage`` cannot run the
-    owner: keyword routing decides then, as before.
+    Files in two scopes belong to the full-stack implementer. None for any stage
+    but a classify stage, when the branch changed no scoped file, or when
+    ``stage`` cannot run the owner: keyword routing decides then.
     """
     if stage.stage_type != "classify":
         return None
     owners: dict[str, list[str]] = {}
     for path in _changed_paths(session, ticket):
+        if is_path_in_scope(path, SHARED_PATHS):
+            continue
         for agent_id, prefixes in AGENT_PATH_SCOPES.items():
             if is_path_in_scope(path, prefixes):
                 owners.setdefault(agent_id, []).append(path)
-    if len(owners) != 1:
+    if not owners:
         return None
-    ((agent_id, paths),) = owners.items()
+    agent_id = next(iter(owners)) if len(owners) == 1 else FULLSTACK_AGENT_ID
+    paths = {path for held in owners.values() for path in held}
     offered = stage_offers_agent(stage, agent_id)
     if offered is None:
         return None
-    return BranchOwner(agent_id=agent_id, skill_name=offered[1], paths=tuple(sorted(set(paths))))
+    return BranchOwner(agent_id=agent_id, skill_name=offered[1], paths=tuple(sorted(paths)))
+
+
+def rework_owner(
+    session: Session, ticket: Ticket, stage: WorkflowStageDef | None, context: str
+) -> str:
+    """Who a reject naming no agent goes to, or "" to leave it to routing.
+
+    A branch in both trees stays with the full-stack implementer even when the
+    finding cites one of them: that run holds the session, and a scoped sibling
+    could not follow the fix across. Any other branch goes to `owner_of_finding`.
+    """
+    if stage is None:
+        return ""
+    owner = branch_owner(session, ticket, stage)
+    if owner is not None and owner.agent_id == FULLSTACK_AGENT_ID:
+        return owner.agent_id
+    return owner_of_finding(stage, context)
 
 
 def unpinned(ticket: Ticket) -> bool:

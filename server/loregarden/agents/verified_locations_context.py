@@ -41,6 +41,7 @@ IMPLEMENTER_AGENTS = frozenset(
     {
         "backend_implementer",
         "frontend_implementer",
+        "fullstack_implementer",
         "implementation_backend",
         "implementation_frontend",
     }
