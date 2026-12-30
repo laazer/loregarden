@@ -168,6 +168,7 @@ export const API_WRITE_COVERAGE = {
   createStudioAgent: { kind: "human_only", reason: OVERSIGHT },
   updateStudioAgent: { kind: "human_only", reason: OVERSIGHT },
   deleteStudioAgent: { kind: "human_only", reason: OVERSIGHT },
+  adoptStudioAgentRoleFile: { kind: "human_only", reason: OVERSIGHT },
   restoreStudioAgentVersion: { kind: "human_only", reason: OVERSIGHT },
   generateStudioWorkflow: { kind: "not_a_write", reason: DRAFT },
   createStudioWorkflow: { kind: "human_only", reason: OVERSIGHT },

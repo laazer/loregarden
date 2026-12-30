@@ -68,6 +68,28 @@
   color: var(--amb);
 }
 
+/* A prompt that differs from its file: a control, so it opens the comparison. Used by the
+   agents index too. */
+.role-file-tag {
+  display: inline-block;
+  width: fit-content;
+  text-decoration: none;
+}
+
+.role-file-tag[data-state="edited"] {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  color: var(--bll);
+}
+
+.role-file-tag[data-state="out_of_date"] {
+  border-color: color-mix(in srgb, var(--amb) 55%, transparent);
+  color: var(--aml);
+}
+
+.role-file-tag:hover {
+  color: var(--tx);
+}
+
 .studio-record-actions {
   margin-left: auto;
   display: flex;

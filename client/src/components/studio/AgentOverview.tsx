@@ -24,6 +24,8 @@ export type AgentTab = "overview" | "instructions" | "runtime" | "prompt";
 interface Props {
   agent: StudioAgent;
   record: UseQueryResult<AgentRunRecord>;
+  /** The editor holds edits not saved yet. */
+  dirty: boolean;
   onEdit: (tab: AgentTab) => void;
 }
 
@@ -159,7 +161,7 @@ function Configuration({ agent, onEdit }: { agent: StudioAgent; onEdit: Props["o
   );
 }
 
-export function AgentOverview({ agent, record, onEdit }: Props) {
+export function AgentOverview({ agent, record, dirty, onEdit }: Props) {
   return (
     <>
       {agent.description ? <p className="studio-record-description">{agent.description}</p> : null}
@@ -193,9 +195,9 @@ export function AgentOverview({ agent, record, onEdit }: Props) {
             </h3>
             <Configuration agent={agent} onEdit={onEdit} />
           </section>
-          <AgentVersionHistory slug={agent.slug} currentVersion={agent.version} />
         </div>
       </div>
+      <AgentVersionHistory agent={agent} dirty={dirty} />
     </>
   );
 }

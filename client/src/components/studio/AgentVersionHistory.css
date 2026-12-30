@@ -1,0 +1,132 @@
+/* An agent's versions as a vine, and the one picked from it. */
+
+/* As wide as its versions; a long history scrolls sideways inside the page. */
+.version-vine {
+  display: flex;
+  overflow-x: auto;
+  padding: 2px 18px 8px 2px;
+}
+
+.version-vine-item {
+  flex: 1 0 82px;
+  max-width: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 0 0 6px;
+  border-radius: 8px;
+  color: var(--txm);
+  font-size: var(--fs-small);
+  text-align: right;
+}
+
+/* The vine starts at its first mark, with no stem before it. */
+.version-vine-item:first-child {
+  flex: 0 0 56px;
+}
+
+.version-vine-art {
+  display: flex;
+  align-self: stretch;
+  height: 34px;
+  margin-right: 12px;
+}
+
+/* Every version here has happened, so its stem is grown and a settings bud is green; the
+   run rows draw a closed bud faint because that stage is still to come. */
+.version-vine .vine-row-node[data-mark="bud-closed"] .vine-row-stem path {
+  stroke: color-mix(in srgb, var(--grn) 66%, var(--bg1));
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+
+.version-vine .vine-row-node[data-mark="bud-closed"] .vine-row-mark {
+  top: 11px;
+  right: -6px;
+  width: 12px;
+  height: 12px;
+}
+
+.version-vine .vine-bud--bud-closed {
+  fill: color-mix(in srgb, var(--grn) 45%, var(--bg1));
+  stroke: var(--grn);
+}
+
+.version-vine-number {
+  color: var(--tx);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-vine-item[aria-pressed="true"] .version-vine-number {
+  color: var(--ac2);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.version-vine-item:hover .version-vine-number {
+  color: var(--ac2);
+}
+
+.version-vine-day {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.version-vine-hand {
+  font-size: var(--fs-micro);
+  color: var(--bll);
+}
+
+.version-picked {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.version-picked-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.version-picked-reason {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.version-picked-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-automatic > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.version-automatic > summary:hover,
+.version-automatic > summary:focus-visible {
+  color: var(--tx);
+}
+
+.version-automatic-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: var(--fs-small);
+}
+
+.version-automatic-list > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--bd);
+}
