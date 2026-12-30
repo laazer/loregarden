@@ -48,6 +48,8 @@ export interface Toast {
    * claims and all.
    */
   claims: string[];
+  /** See `ToastInput.group`. */
+  group?: string;
 }
 
 export interface ToastInput {
@@ -57,6 +59,11 @@ export interface ToastInput {
   /** See `Toast.copyMessage`: the uncapped text behind a capped `message`. */
   copyMessage?: string;
   duration?: number;
+  /**
+   * One toast per group: a push refreshes the group's toast in place whatever
+   * its words, for many failures with one cause.
+   */
+  group?: string;
 }
 
 /**
@@ -131,6 +138,7 @@ export const useToastStore = create<ToastState>((set, get) => {
       title: input.title,
       message: input.message ?? "",
       copyMessage: input.copyMessage,
+      group: input.group,
       duration: input.duration ?? DEFAULT_DURATION[tone],
       revision: ++seq,
     };
@@ -142,9 +150,11 @@ export const useToastStore = create<ToastState>((set, get) => {
     // the dedupe was meant to help with.
     const existing = get().toasts.find(
       (toast) =>
-        toast.tone === raised.tone &&
-        toast.title === raised.title &&
-        toast.message === raised.message,
+        toast.group === raised.group &&
+        (raised.group !== undefined ||
+          (toast.tone === raised.tone &&
+            toast.title === raised.title &&
+            toast.message === raised.message)),
     );
     if (existing) {
       set((state) => ({
@@ -257,6 +267,19 @@ export function releaseToast(claimId: string): void {
   useToastStore.getState().release(claimId);
 }
 
+/** Whether a group's toast is on screen, optionally only under this title. */
+export function hasToastGroup(group: string, title?: string): boolean {
+  return useToastStore
+    .getState()
+    .toasts.some((toast) => toast.group === group && (title === undefined || toast.title === title));
+}
+
+/** Take a group's toast away: what it reported is over. */
+export function dismissToastGroup(group: string): void {
+  const { toasts, dismiss } = useToastStore.getState();
+  for (const toast of toasts) if (toast.group === group) dismiss(toast.id);
+}
+
 /**
  * Best readable line for whatever a rejected action threw.
  *
@@ -324,24 +347,10 @@ export function toastWarning(title: string, error: unknown, fallback: string): s
   return pushToast({ tone: "warning", title, message: describeError(error, fallback) });
 }
 
-export interface ToastActionFailedOptions {
-  /**
-   * ms before the toast expires. Omitted, an error toast is sticky — the one
-   * caller that passes it is `queryCache.onError`, whose cold-cache load
-   * failure carries nothing to copy and re-reports itself on the next poll.
-   */
-  duration?: number;
-}
-
-export function toastActionFailed(
-  title: string,
-  error: unknown,
-  options?: ToastActionFailedOptions,
-): string {
+export function toastActionFailed(title: string, error: unknown): string {
   return pushToast({
     tone: "error",
     title: title.endsWith("failed") ? title : `${title} failed`,
     message: describeError(error),
-    duration: options?.duration,
   });
 }

@@ -1,7 +1,8 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
-import type { QueryKey } from "@tanstack/react-query";
+import type { Query, QueryKey } from "@tanstack/react-query";
 
 import { ApiError } from "./http";
+import { reportReadFailure, settleReadFailure } from "./readFailureToast";
 import { toastActionFailed } from "../state/toastStore";
 
 /**
@@ -15,8 +16,8 @@ import { toastActionFailed } from "../state/toastStore";
  * Mutations always toast — a user pressed something and it did not happen.
  * Queries toast only when there is no cached data to fall back on: a failed
  * background refetch over good data still shows the operator real numbers, and
- * toasting it would fire on a timer. The toast store dedupes identical toasts,
- * so a retrying query reports once rather than once per attempt.
+ * toasting it would fire on a timer. Every such read shares one toast
+ * (`readFailureToast.ts`), so an outage reports once, not once per query.
  */
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -32,13 +33,9 @@ export function createQueryClient(): QueryClient {
         if (query.meta?.suppressErrorToast) return;
         // The other half of this policy is in `hooks/usePolledReadFailure.ts`.
         if (query.state.data !== undefined) return;
-        // The one caller that bounds an error toast. A cold-cache load failure
-        // carries no value for the operator to copy and re-reports itself on
-        // the next poll; left sticky, an outage would park four permanent
-        // toasts in the corner of every screen. A mutation failure — something
-        // a person pressed — stays sticky.
-        toastActionFailed(query.meta?.errorTitle ?? "Load", error, { duration: 9000 });
+        reportReadFailure(client, query as Query, error);
       },
+      onSuccess: () => settleReadFailure(client),
     }),
   });
   for (const [queryKey, defaults] of NEAR_STATIC_QUERIES) {
