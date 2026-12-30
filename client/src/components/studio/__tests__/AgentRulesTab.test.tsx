@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
+import type { AgentRuleBreaksPayload } from "../../../api/studioTypes";
 import { AgentRulesTab } from "../AgentRulesTab";
 
 type RuleRow = {
@@ -75,7 +76,7 @@ const PAYLOAD: RulesPayload = {
 
 function renderTab(
   rules: UseQueryResult<RulesPayload> = query({ data: PAYLOAD }),
-  breaks: UseQueryResult<{ runs: unknown[] }> = query({ data: { runs: [] } }),
+  breaks: UseQueryResult<AgentRuleBreaksPayload> = query({ data: { runs: [] } }),
 ) {
   return render(
     <MemoryRouter>

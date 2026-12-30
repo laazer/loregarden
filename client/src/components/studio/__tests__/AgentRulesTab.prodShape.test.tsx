@@ -7,6 +7,7 @@ import { render, screen } from "@testing-library/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
+import type { AgentRuleBreaksPayload, AgentRuleRow, AgentRulesPayload } from "../../../api/studioTypes";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
 import { AgentRulesTab } from "../AgentRulesTab";
 import agentsFixture from "../../../test/fixtures/prod-shape/studio-agents.json";
@@ -17,7 +18,7 @@ function query<T>(over: Partial<UseQueryResult<T>>): UseQueryResult<T> {
   return { data: undefined, isPending: false, isError: false, error: null, refetch: jest.fn(), ...over } as UseQueryResult<T>;
 }
 
-const OWN = Array.from({ length: 13 }, (_, i) => ({
+const OWN: AgentRuleRow[] = Array.from({ length: 13 }, (_, i) => ({
   id: `own-${i}`,
   text: `Never skip obligation ${i} on a live prompt line that wraps.`,
   stopped_by: i === 0 ? "Needs a reviewer" : "Nothing",
@@ -25,7 +26,7 @@ const OWN = Array.from({ length: 13 }, (_, i) => ({
   reviewer_only: i === 0,
 }));
 
-const EVERY = Array.from({ length: 51 }, (_, i) => ({
+const EVERY: AgentRuleRow[] = Array.from({ length: 51 }, (_, i) => ({
   id: `every-${i}`,
   text: i < 7 ? `Do not git stash (${i})` : `Always keep checkout instruction ${i}`,
   stopped_by: i < 7 ? "Shared-stash hook" : "Nothing",
@@ -44,8 +45,8 @@ describe("Rules tab at live volume (D16)", () => {
       <MemoryRouter>
         <AgentRulesTab
           slug="planner"
-          rules={query({ data: { own_rules: OWN, every_agent_rules: EVERY } })}
-          breaks={query({ data: { runs: [] } })}
+          rules={query<AgentRulesPayload>({ data: { own_rules: OWN, every_agent_rules: EVERY } })}
+          breaks={query<AgentRuleBreaksPayload>({ data: { runs: [] } })}
         />
       </MemoryRouter>,
     );

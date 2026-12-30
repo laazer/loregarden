@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
+import type { AgentRuleBreaksPayload, AgentRuleRow, AgentRulesPayload } from "../../../api/studioTypes";
 import { findUsabilityProblems } from "../../../lib/usabilityCheck";
 import { AgentRulesTab } from "../AgentRulesTab";
 
@@ -15,7 +16,7 @@ function query<T>(over: Partial<UseQueryResult<T>>): UseQueryResult<T> {
   return { data: undefined, isPending: false, isError: false, error: null, refetch: jest.fn(), ...over } as UseQueryResult<T>;
 }
 
-const LONG = Array.from({ length: 51 }, (_, i) => ({
+const LONG: AgentRuleRow[] = Array.from({ length: 51 }, (_, i) => ({
   id: `r${i}`,
   text: `Rule ${String(i).padStart(2, "0")}`,
   stopped_by: "Nothing",
@@ -24,13 +25,13 @@ const LONG = Array.from({ length: 51 }, (_, i) => ({
   source_kind: "checkout_file",
 }));
 
-function renderTab(payload: { own_rules: unknown[]; every_agent_rules: unknown[] }, breaks?: unknown) {
+function renderTab(payload: AgentRulesPayload, breaks?: AgentRuleBreaksPayload) {
   return render(
     <MemoryRouter>
       <AgentRulesTab
         slug="planner"
-        rules={query({ data: payload })}
-        breaks={query({ data: breaks ?? { runs: [] } })}
+        rules={query<AgentRulesPayload>({ data: payload })}
+        breaks={query<AgentRuleBreaksPayload>({ data: breaks ?? { runs: [] } })}
       />
     </MemoryRouter>,
   );
