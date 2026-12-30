@@ -224,6 +224,20 @@ def test_a_folder_an_earlier_call_went_to_is_where_the_next_one_runs(
     assert broken_by(spec, run) == broken
 
 
+def test_rewording_a_rule_settles_whether_a_reviewer_must_judge_it(client: TestClient, rules):
+    rule_id = rules[0].id
+    path = CHECK_PATH.format(slug="planner", rule_id=rule_id)
+    for wording, reviewer in (("Never guess a premise", True), ("Never touch the locks", False)):
+        assert _put(client, rule_id, text=wording).status_code == 200
+        assert client.delete(path).status_code == 200
+        # The read refuses to be the one that puts a stale answer right.
+        shown = client.get(RULES_PATH.format(slug="planner"))
+        assert shown.status_code == 200, shown.text
+        row = _row(shown.json(), rule_id)
+        assert row["reviewer_only"] is reviewer
+        assert row["stopped_by"] == ("Needs a reviewer" if reviewer else "Nothing")
+
+
 def test_past_runs_are_counted_by_the_check(client: TestClient, db_session: Session, rules):
     rule_id = rules[0].id
     ws = workspace(db_session)

@@ -197,3 +197,9 @@ def is_reviewer_only(text: str) -> bool:
     if _FILE.search(text) or _COMMAND.search(text) or _TOOL.search(text):
         return False
     return True
+
+
+def prompt_stopped(text: str) -> tuple[str, bool]:
+    """What stops a prompt rule nobody checks, and whether only a reviewer can judge it."""
+    reviewer = is_reviewer_only(text)
+    return ("Needs a reviewer" if reviewer else "Nothing", reviewer)

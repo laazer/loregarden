@@ -18,9 +18,10 @@ from loregarden.services.agent_rules.checks import BUILT_IN_SOURCES, put_check, 
 from loregarden.services.agent_rules.extract import (
     extract_obligation_lines,
     prompt_states,
+    prompt_stopped,
     with_rule,
 )
-from loregarden.services.agent_rules.fill import fill_missing, prompt_stopped
+from loregarden.services.agent_rules.fill import fill_missing
 from loregarden.services.agent_rules.view import known_agent, rules_of
 from loregarden.services.studio_service import StudioService
 from pydantic import BaseModel, Field
