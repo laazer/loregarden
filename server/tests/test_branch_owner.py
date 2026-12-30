@@ -13,6 +13,7 @@ import json
 from uuid import uuid4
 
 import pytest
+from loregarden.agents.registry import FULLSTACK_AGENT_ID
 from loregarden.models.domain import (
     AgentRun,
     ClassifyRoute,
@@ -23,6 +24,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
+from loregarden.services.agent_scope import crossed_paths
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestrator_decisions import decisions_of
 from loregarden.services.seed import seed_database
@@ -42,6 +44,14 @@ IMPLEMENT = WorkflowStageDef(
         ClassifyRoute(specialties=["frontend", "ui", "panel"], agent_id="frontend_implementer"),
         ClassifyRoute(specialties=["backend"], agent_id="backend_implementer", default=True),
     ],
+)
+FULLSTACK_IMPLEMENT = IMPLEMENT.model_copy(
+    update={
+        "classify_routes": [
+            *IMPLEMENT.classify_routes,
+            ClassifyRoute(specialties=["fullstack"], agent_id=FULLSTACK_AGENT_ID),
+        ]
+    }
 )
 DONE = WorkflowStageDef(key="done", name="Done", order=2, terminal=True)
 
@@ -124,6 +134,46 @@ def test_a_branch_with_only_server_files_runs_the_backend_implementer(db_session
 def test_files_in_two_scopes_or_none_leave_the_choice_to_keywords(db_session, ticket, paths):
     _changed(db_session, ticket, *paths)
     assert branch_owner(db_session, ticket, IMPLEMENT) is None
+
+
+def test_files_in_both_scopes_run_the_fullstack_implementer(db_session, ticket):
+    """Of 25 tickets whose tests spanned both trees before implement, 22 went on to change both."""
+    _changed(db_session, ticket, "server/tests/test_x.py")
+    _changed(db_session, ticket, "client/src/a.test.ts", "docs/notes.md")
+
+    routed = resolve_run_agent(
+        ticket,
+        FULLSTACK_IMPLEMENT,
+        agent_id=None,
+        skill_name=None,
+        branch=branch_owner(db_session, ticket, FULLSTACK_IMPLEMENT),
+    )
+
+    assert routed.agent_id == FULLSTACK_AGENT_ID
+    assert routed.by_branch is not None
+    assert routed.by_branch.paths == ("client/src/a.test.ts", "server/tests/test_x.py")
+
+
+@pytest.mark.parametrize(
+    ("path", "owner"),
+    [("server/x.py", "backend_implementer"), ("client/src/a.ts", "frontend_implementer")],
+)
+def test_files_in_one_scope_keep_their_own_implementer(db_session, ticket, path, owner):
+    _changed(db_session, ticket, path)
+    found = branch_owner(db_session, ticket, FULLSTACK_IMPLEMENT)
+    assert found is not None and found.agent_id == owner
+
+
+def test_recorded_fixtures_do_not_make_server_work_fullstack(db_session, ticket):
+    """`client/src/test/fixtures/prod-shape` is recorded from the server's responses."""
+    _changed(db_session, ticket, "server/x.py", "client/src/test/fixtures/prod-shape/a.json")
+    found = branch_owner(db_session, ticket, FULLSTACK_IMPLEMENT)
+    assert found is not None and found.agent_id == "backend_implementer"
+
+
+def test_the_fullstack_implementer_may_change_both_trees():
+    """No scope entry, so its passing run is never handed to a sibling to check."""
+    assert crossed_paths(FULLSTACK_AGENT_ID, ["server/x.py", "client/src/a.ts"]) == {}
 
 
 def test_a_failed_runs_files_are_not_the_branchs(db_session, ticket):

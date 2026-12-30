@@ -51,7 +51,8 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.rework_routing import handoff_target, owner_of_finding, same_stage_agent
+from loregarden.services.rework_routing import handoff_target, same_stage_agent
+from loregarden.services.stages.branch_owner import rework_owner
 from loregarden.services.stages.stage_report import (
     StageReport,
 )
@@ -122,10 +123,10 @@ def _reroute_or_block_for_rework(
         reroute_to_agent=report.reroute_to_agent or "",
     )
     # A reject that names no agent goes to the implementer owning the files it
-    # cites, rather than back through keyword routing (`rework_routing`).
+    # cites, rather than back through keyword routing (`branch_owner.rework_owner`).
     # A rework back into its own stage stays with the agent that did the work.
     next_agent = report.reroute_to_agent or (
-        owner_of_finding(by_key.get(target_stage), full_context)
+        rework_owner(orch.session, ticket, by_key.get(target_stage), full_context)
         if target_stage != run.stage_key
         else same_stage_agent(
             by_key.get(run.stage_key), agent_id=run.agent_id, target_stage=target_stage

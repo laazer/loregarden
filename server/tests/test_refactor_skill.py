@@ -243,11 +243,13 @@ def test_the_migration_inserts_the_lanes_last_before_the_fallback(tmp_path):
 
     routes = _routes(engine, template_id)
     # The full chain runs, so the later 20261014_loregarden_implement_no_gdscript
-    # also drops the seeded gdscript_reviewer route from this template.
+    # also drops the seeded gdscript_reviewer route from this template, and
+    # 20261230_fullstack_implementer_route adds its own ahead of the fallback.
     assert [(r["agent_id"], r.get("skill_name", "")) for r in routes] == [
         ("frontend_implementer", ""),
         ("backend_implementer", _SKILL),
         ("frontend_implementer", _SKILL),
+        ("fullstack_implementer", ""),
         ("backend_implementer", ""),  # the default fallback stays last
     ]
 
@@ -269,4 +271,9 @@ def test_the_migration_leaves_an_already_routed_template_alone(tmp_path):
     )
     apply_migrations(engine)
 
-    assert len(_routes(engine, template_id)) == 1
+    refactor_lanes = [
+        route["agent_id"]
+        for route in _routes(engine, template_id)
+        if "refactor" in route["specialties"]
+    ]
+    assert refactor_lanes == ["backend_implementer"]
