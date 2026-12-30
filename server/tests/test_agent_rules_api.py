@@ -491,3 +491,46 @@ def test_stage_report_break_does_not_claim_a_forbidden_command(
     row = next(r for r in breaks.json()["runs"] if r["run_code"] == "NOREPORT-1")
     assert row["did"] != "Ran a forbidden command", row
     assert "report" in row["did"].lower(), row
+
+
+def test_rules_reads_do_not_hold_every_runs_stdout_at_once(client: TestClient, db_session: Session):
+    """Every Rules read judges runs one at a time.
+
+    `_ended_runs` and `_ended_runs_by_agent` both undefer `AgentRun.stdout` over
+    a whole `.all()`, so one read materialises every ended run's transcript. On
+    the live snapshot that is 8.85 GB resident and 120 s for
+    GET /api/studio/agent-rule-breaks (measured 2026-12-30, 12,032 ended runs).
+    The bound is on the pattern, not one call site: each of the three reads is
+    asserted, so a fix at one of them cannot leave the others loading the lot.
+    """
+    import tracemalloc
+
+    client.get("/api/studio/agents")
+    ws = db_session.exec(select(Workspace)).first()
+    chunk = bash_transcript("git stash") + ("\n" + "x" * 1000) * 120
+    runs = 60
+    for _ in range(runs):
+        ended_run(db_session, ws.id, agent_id="planner", stdout=chunk)
+    stored = runs * len(chunk)
+
+    body = _rules(client, "planner")
+    rule_id = next(
+        row["id"] for row in body["every_agent_rules"] if row.get("guard_key") == "shared_stash"
+    )
+    reads = {
+        "rules view": RULES_PATH.format(slug="planner"),
+        "break runs": BREAKS_PATH.format(slug="planner", rule_id=rule_id),
+        "index counts": INDEX_COUNTS_PATH,
+    }
+    over = {}
+    for name, path in reads.items():
+        tracemalloc.start()
+        assert client.get(path).status_code == 200
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        if peak >= stored // 2:
+            over[name] = peak
+    assert over == {}, (
+        f"these reads held at least half of {stored:,} stored stdout bytes at once: {over}; "
+        "judge each run and release it before reading the next"
+    )
