@@ -21,6 +21,7 @@ So the shape of this module is deliberate:
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ from loregarden.services.ux_answers import (
 )
 from sqlmodel import Session
 from tests.factories import make_ticket, make_workspace
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 RECORD_TOOL = "loregarden_record_ux_answers"
 SERVER_PACKAGE = Path(__file__).resolve().parents[1] / "loregarden"
@@ -401,12 +402,17 @@ def test_the_component_set_is_resolved_by_one_function():
     """
     resolver = symbol(catalog_module(), "resolve_components", "R4/R5")
 
+    # Parsing the whole package is what makes this slow; only these files can match.
+    names_component = re.compile(r"\bdef\s+\w*component")
     definitions: list[str] = []
     for path in SERVER_PACKAGE.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
+        source = path.read_text(encoding="utf-8")
+        if not names_component.search(source):
+            continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover - a module that does not parse is not a resolver
             continue
         for node in ast.walk(tree):
@@ -460,7 +466,7 @@ THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS = (
     "StaleReadNotice",
 )
 
-CLIENT_UI = REPO_ROOT / "client" / "src" / "components" / "ui"
+CLIENT_UI = OWN_CHECKOUT_ROOT / "client" / "src" / "components" / "ui"
 
 
 @pytest.mark.parametrize("component", THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS)
