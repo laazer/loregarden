@@ -876,7 +876,10 @@ textarea::placeholder {
   }
 }
 
+/* A column, so the page inside is held to this height and scrolls itself. */
 .studio-body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
