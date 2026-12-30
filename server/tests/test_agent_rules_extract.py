@@ -63,6 +63,25 @@ def test_reviewer_only_when_the_forbidden_act_is_a_judgment():
     assert reviewer_only("You must not infer a path.") is True
 
 
+def test_spec_named_judgment_lines_stay_reviewer_only_when_they_mention_a_run_or_slash():
+    # R10 names triage's live "Never invent a ticket" line. `\brun\b` in "run id"
+    # is not a command, and `/` in "ticket/agent" is not a file. Mutation: those
+    # tokens make is_reviewer_only false, so Stopped by prints Nothing.
+    assert (
+        reviewer_only(
+            "Never invent a ticket, agent, or run id. Reference only ids present in the snapshot above"
+        )
+        is True
+    )
+    assert reviewer_only("Do not invent ticket/agent ids. Look them up via MCP first.") is True
+    assert (
+        reviewer_only(
+            "Do not assume you must preserve existing behaviour; the run context tells you whether you must."
+        )
+        is True
+    )
+
+
 def test_a_judgment_line_that_also_names_a_file_command_or_tool_is_not_reviewer_only():
     # Mutation: marking every unmatched line Needs a reviewer hides rules 3574 can check.
     assert reviewer_only("Never assume server/foo.py is unchanged.") is False

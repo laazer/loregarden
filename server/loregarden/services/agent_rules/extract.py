@@ -8,8 +8,21 @@ _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n?", re.DOTALL)
 _LIST_MARKER = re.compile(r"^(?:[-*]\s+|\d+\.\s+)")
 _OBLIGATION = re.compile(r"\b(never|always|do not|don't|must not|must|shall not)\b", re.I)
 _JUDGMENT = re.compile(r"\b(assume|guess|invent|infer)\b", re.I)
-_FILE = re.compile(r"(?:/|\.\w{1,8}\b)")
-_COMMAND = re.compile(r"\b(run|pytest|git|npm|bash|command)\b", re.I)
+# A path has an extension, a trailing slash, two or more segments, or a leading
+# ./ ../ /. `ticket/agent` is a pair of names, not a file.
+_FILE = re.compile(
+    r"(?:"
+    r"\.\w{1,8}\b"
+    r"|[\w.-]+/(?!\w)"
+    r"|(?:[\w.-]+/){2,}"
+    r"|(?:^|[\s`'\"(])(?:\.{1,2})?/[\w.-]+"
+    r")"
+)
+# `run` is a command unless it is the noun in "run id" or "run context".
+_COMMAND = re.compile(
+    r"\b(?:pytest|git|npm|bash|command)\b|\brun\b(?!\s+ids?\b)(?!\s+context\b)",
+    re.I,
+)
 _TOOL = re.compile(r"\bloregarden_[a-z0-9_]+\b", re.I)
 
 

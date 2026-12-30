@@ -267,6 +267,28 @@ def chat_only_embed_texts() -> frozenset[str]:
     return frozenset(chat - stage)
 
 
+_PROMPT_KINDS = frozenset(
+    {
+        AgentRuleSourceKind.ROLE_BODY,
+        AgentRuleSourceKind.EVERY_AGENT_EMBED,
+        AgentRuleSourceKind.CHECKOUT_FILE,
+    }
+)
+
+
+def _repair_reviewer_flags(session: Session) -> None:
+    """Recompute Needs a reviewer from stored prompt text after a classifier fix."""
+    for row in session.exec(select(AgentRule)).all():
+        if row.source_kind not in _PROMPT_KINDS:
+            continue
+        stopped, reviewer = _prompt_stopped(row.text)
+        if row.reviewer_only == reviewer and row.stopped_by == stopped:
+            continue
+        row.reviewer_only = reviewer
+        row.stopped_by = stopped
+        session.add(row)
+
+
 def _repair_guard_texts(session: Session) -> None:
     """Rewrite a first-fill fragment that stored the enum key as the rule."""
     for row in session.exec(
@@ -393,6 +415,7 @@ def fill_missing(session: Session) -> None:
     seen = _existing_keys(session)
     _fill_every_agent(session, seen)
     _repair_guard_texts(session)
+    _repair_reviewer_flags(session)
     for agent in session.exec(select(StudioAgent)).all():
         _fill_own(session, agent, seen)
     session.commit()

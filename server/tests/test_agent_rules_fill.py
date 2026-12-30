@@ -229,6 +229,15 @@ def test_reviewer_only_prompt_row_is_flagged(session):
     assert rows[0].matcher_json in (None, "", "null")
 
 
+def test_triage_never_invent_row_is_needs_a_reviewer(session):
+    # R10 live hit: triage's role_body names inventing a ticket/agent/run id.
+    fill_missing(session)
+    rows = [row for row in own_rows(session, "triage") if "Never invent a ticket" in row.text]
+    assert rows, "extractor missed triage's Never invent a ticket line"
+    assert rows[0].reviewer_only is True
+    assert rows[0].stopped_by == "Needs a reviewer"
+
+
 def test_fill_does_not_rewrite_an_agent_that_already_has_own_rows(session):
     fill_missing(session)
     first = own_rows(session, "planner")

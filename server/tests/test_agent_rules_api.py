@@ -319,6 +319,19 @@ def test_stage_only_agent_does_not_list_chat_only_every_agent_rules(client: Test
     assert _CHAT_ONLY_RULE in triage
 
 
+def test_triage_never_invent_rule_stopped_by_is_needs_a_reviewer(client: TestClient):
+    # Criterion 1/7: the spec names this live triage line as a judgment.
+    client.get("/api/studio/agents")
+    rows = [
+        row
+        for row in _rules(client, "triage")["own_rules"]
+        if "Never invent a ticket" in row["text"]
+    ]
+    assert rows, "triage Rules tab omitted the Never invent a ticket line"
+    assert rows[0]["stopped_by"] == "Needs a reviewer", rows[0]
+    assert rows[0]["reviewer_only"] is True, rows[0]
+
+
 def test_zero_prompt_agent_rules_read_still_returns_every_agent_guards(client: TestClient):
     client.get("/api/studio/agents")
     body = _rules(client, "architecture_reviewer")
