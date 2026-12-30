@@ -13,8 +13,11 @@ finding (`decide_finding`), and its pass is the round's end:
 - With no ``AMEND``, the stages after spec stay done and the ticket goes on
   to the stage it was about to enter. A round that changes nothing costs one
   spec run.
-- An ``AMEND`` adds a criterion, and a new criterion invalidates the tests
-  and the code downstream of the spec. So every stage after spec reopens.
+- An ``AMEND`` adds a criterion, which the code does not meet yet. So the
+  stage that implements reopens, and every stage after it. Test design does
+  not: the implementer writes the new criterion's test first (`amend_brief`),
+  and verify and review judge it. Before, each of the 45 amending rounds in
+  30 days also cost a test-design run.
 
 No round opens once the gate has passed. A ticket whose gate stage is done
 has answered for every criterion it is held to, and a finding filed at or
@@ -230,15 +233,29 @@ def _amend_rounds(session: Session, source_id: str) -> int:
     ).one()
 
 
-def _reopen_after_spec(orch: OrchestrationService, source: Ticket) -> None:
-    """Every stage after spec back to pending: a new criterion invalidates them."""
+def implementing_stage(stages: list[WorkflowStageDef]) -> WorkflowStageDef | None:
+    """The first stage after spec that writes the ticket's code, if the workflow has one."""
+    spec = spec_stage(stages)
+    if spec is None:
+        return None
+    after = (s for s in stages if s.order > spec.order and _implements(s))
+    return min(after, key=lambda s: s.order, default=None)
+
+
+def _reopen_for_amend(orch: OrchestrationService, source: Ticket) -> None:
+    """The implementing stage and all after it back to pending; the others keep their status.
+
+    With no stage that implements, everything after spec reopens.
+    """
     instance = workflow_instance_for(orch.session, source.id)
     _, stages = resolve_ticket_stages(orch.session, source)
     spec = spec_stage(stages)
     if instance is None or spec is None:
         return
+    implementing = implementing_stage(stages)
+    first = implementing.order if implementing else spec.order + 1
     for stage in sorted(stages, key=lambda s: s.order):
-        if stage.order > spec.order:
+        if stage.order >= first:
             set_stage_status(source, instance, stages, stage.key, StageStatus.PENDING)
     orch.session.add_all([source, instance])
 
@@ -307,7 +324,7 @@ def decide_finding(
         orch.update_ticket_manual(
             source, UpdateTicketRequest(acceptance_criteria=[*criteria, criterion.strip()])
         )
-        _reopen_after_spec(orch, source)
+        _reopen_for_amend(orch, source)
     if decision in (FindingDecision.AMEND, FindingDecision.DROP):
         orch.update_ticket_manual(finding, UpdateTicketRequest(state=TicketState.WONT_DO))
         finding.blocking_issues = (

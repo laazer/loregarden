@@ -1003,10 +1003,10 @@ def test_review_becomes_multi_angle(tmp_path):
 
     assert review["stage_type"] == "parallel"
     lanes = [a["agent_id"] for a in review["parallel_agents"]]
-    # Distinct lenses: structure, correctness, exploitability — and, since 0123,
-    # what the change looks like to the person using it. The fourth lane is the
-    # one none of the other three were ever looking at.
-    assert lanes == ["architecture_reviewer", "static_qa", "security_reviewer", "visual_qa"]
+    # Distinct lenses: structure, exploitability — and, since 0123, what the
+    # change looks like to the person using it. 0027 also added a static_qa lane,
+    # whose checks `static_qa_into_architecture` moved into the first.
+    assert lanes == ["architecture_reviewer", "security_reviewer", "visual_qa"]
     # The old single route would be a second, contradictory answer to "who reviews".
     assert review["classify_routes"] == []
 

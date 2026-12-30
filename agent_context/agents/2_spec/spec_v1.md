@@ -124,7 +124,7 @@ Read each finding (`loregarden_get_ticket`), then decide it with
 
 | Decision | When | Effect |
 |---|---|---|
-| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); every stage after spec reruns. For an instance of a class the ticket already holds a criterion for, word it as what the class test must also catch, not as the instance |
+| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); implement onward reruns, and the implementer writes its test. For an instance of a class the ticket already holds a criterion for, word it as what the class test must also catch, not as the instance |
 | `follow_up` | Real work beyond these criteria that one of the **parent's** criteria needs. Pass that criterion as `criterion` (its label or heading is enough). A parent that states no criteria waits on no finding | The parent's work: it stays open until this is done |
 | `defer` | Real, but not this tree's work | Stays in the backlog; nothing waits on it |
 | `drop` | Not worth doing, or already covered | Closed `wont_do` |
