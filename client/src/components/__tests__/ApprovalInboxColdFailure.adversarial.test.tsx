@@ -47,7 +47,7 @@ jest.mock("../../api/client");
 
 const mockApi = api as jest.Mocked<typeof api>;
 
-const INBOX_ZERO = "Nothing needs you";
+const INBOX_ZERO = "Inbox clear";
 const ERROR_LINE = "Approvals didn’t load";
 
 /**
@@ -110,6 +110,7 @@ async function settle(ms: number): Promise<void> {
 describe("ApprovalInboxPanel cold failure, adversarially", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockApi.tickets.mockResolvedValue([]);
     act(() => useNotificationStore.getState().clear());
     useUiStore.getState().setInboxOpen(true);
   });
