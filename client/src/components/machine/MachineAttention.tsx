@@ -15,7 +15,7 @@ import { machinePath, ticketPath } from "../../lib/appNavigation";
 import { formatDiskBytes } from "../../lib/diskUsage";
 import { diskUsedFraction, type AttentionItem } from "../../lib/machineAttention";
 import { Button } from "../ui/Button";
-import { AllClear } from "../garden/GardenState";
+import { AllClear, LoadFailed } from "../garden/GardenState";
 import "./MachineAttention.css";
 
 function formatHours(seconds: number): string {
@@ -61,8 +61,10 @@ interface Props {
   items: AttentionItem[];
   disk: DiskScanControl;
   /** Set when the disk read failed: the band says so rather than reading as "disk fine". */
-  diskError: string;
-  onRetryDisk: () => void;
+  diskFailure: { error: unknown } | null;
+  onRetryDisk: () => Promise<unknown>;
+  /** The capacity ledger has not been read; the board below says why. "Nothing needs you" would be a guess. */
+  ledgerUnknown: boolean;
   /** Either read is still on its first fetch: "nothing needs you" would be a guess. */
   checking: boolean;
   onEndLease: (lease: DockerLeaseRow) => void;
@@ -101,7 +103,7 @@ function LeaseEnd({
   );
 }
 
-function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "items" | "diskError" | "onRetryDisk" | "checking">) {
+function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "items" | "diskFailure" | "onRetryDisk" | "ledgerUnknown" | "checking">) {
   switch (item.kind) {
     case "disk": {
       const { volume } = item;
@@ -227,32 +229,20 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
   }
 }
 
-export function MachineAttention({ items, diskError, onRetryDisk, checking, ...props }: Props) {
+export function MachineAttention({ items, diskFailure, onRetryDisk, ledgerUnknown, checking, ...props }: Props) {
   return (
     <section className="machine-attention" aria-labelledby="machine-attention-heading">
       <h2 id="machine-attention-heading" className="machine-attention-heading">
         Needs attention
         {items.length ? <span className="machine-attention-count">{items.length}</span> : null}
       </h2>
-      {diskError ? (
-        <div className="machine-attention-item machine-attention-item--warn" role="alert">
-          <div className="machine-attention-copy">
-            <div className="machine-attention-title bud">Could not read the disk</div>
-            <div className="machine-attention-detail">{diskError}</div>
-          </div>
-          <div className="machine-attention-actions">
-            <Button variant="secondary" compact onClick={onRetryDisk}>
-              Try again
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      {diskFailure ? <LoadFailed line what="Disk usage" error={diskFailure.error} onRetry={onRetryDisk} /> : null}
       {items.length === 0 ? (
-        diskError ? null : checking ? (
+        diskFailure ? null : checking ? (
           <p className="machine-attention-empty" role="status">
             Checking the disk and the capacity ledger…
           </p>
-        ) : (
+        ) : ledgerUnknown ? null : (
           <AllClear line title="Nothing needs you" />
         )
       ) : (

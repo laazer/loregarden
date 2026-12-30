@@ -17,8 +17,10 @@ import { McpServerModal } from "../components/mcp/McpServerModal";
 import { McpSwitchboard } from "../components/mcp/McpSwitchboard";
 import { PageTopbar } from "../components/TopbarPageSlot";
 import { LoadFailed, NothingYet } from "../components/garden/GardenState";
+import { useHeldFailure } from "../hooks/useHeldFailure";
 import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 import { Button } from "../components/ui/Button";
+import { PaneSkeleton } from "../components/ui/PaneSkeleton";
 import "./McpGatewayPage.css";
 
 function errorText(error: unknown): string {
@@ -113,6 +115,7 @@ export function McpGatewayPage() {
     refetchInterval: 5000,
   });
   const agents = useQuery({ queryKey: ["studio-agents"], queryFn: api.studioAgents });
+  const agentsFailure = useHeldFailure(agents, "studio-agents");
   // The auto-approve set lives in the server's policy module; mirroring it here
   // would drift and then misreport what runs unattended.
   const policy = useQuery({ queryKey: ["mcp-policy"], queryFn: api.mcpPolicy, staleTime: Infinity });
@@ -169,8 +172,8 @@ export function McpGatewayPage() {
   const selected = rows.find((s) => s.id === selectedId) ?? null;
 
   const metrics = useMemo(
-    () => gatewayMetrics(servers.data, agentRows, telemetry.data),
-    [servers.data, agentRows, telemetry.data],
+    () => gatewayMetrics(servers.data, agents.data, telemetry.data),
+    [servers.data, agents.data, telemetry.data],
   );
   const rules = useMemo(
     () => routingRules(rows, agentRows, policy.data),
@@ -183,7 +186,8 @@ export function McpGatewayPage() {
   const activityFor = (name: string) => telemetry.data?.per_server?.[name];
   const rateLabel = (name: string) => {
     const activity = activityFor(name);
-    return activity ? `${activity.calls_per_min}/min` : "no calls";
+    if (activity) return `${activity.calls_per_min}/min`;
+    return telemetry.data ? "no calls" : "calls unknown";
   };
   const toolLabel = (server: McpServerView) =>
     server.tools_listed_at ? `${server.tools.length} tools` : "tools not listed";
@@ -256,27 +260,39 @@ export function McpGatewayPage() {
             ))}
           </div>
 
-          <div className="mcp-section-head">
-            <span className="mcp-section-title">Routing switchboard</span>
-            <span className="mcp-section-note">
-              every MCP-enabled agent reaches every enabled server, unless its Agent Studio grant names servers
-            </span>
-          </div>
-          <McpSwitchboard
-            agents={boardAgents}
-            servers={boardServers}
-            selectedServer={selected?.id ?? null}
-            onSelectServer={(key) => setSelectedId(key === LOREGARDEN_SERVER ? null : key)}
-          />
+          {agents.data === undefined ? (
+            // Both sections are drawn from the agents: without them neither can
+            // say who reaches what, and "none" would be a guess.
+            agentsFailure ? (
+              <LoadFailed what="Agent routing" error={agentsFailure.error} onRetry={agents.refetch} />
+            ) : (
+              <PaneSkeleton variant="list" label="Loading agent routing…" />
+            )
+          ) : (
+            <>
+              <div className="mcp-section-head">
+                <span className="mcp-section-title">Routing switchboard</span>
+                <span className="mcp-section-note">
+                  every MCP-enabled agent reaches every enabled server, unless its Agent Studio grant names servers
+                </span>
+              </div>
+              <McpSwitchboard
+                agents={boardAgents}
+                servers={boardServers}
+                selectedServer={selected?.id ?? null}
+                onSelectServer={(key) => setSelectedId(key === LOREGARDEN_SERVER ? null : key)}
+              />
 
-          <div className="mcp-section-head">
-            <span className="mcp-section-title">Routing rules</span>
-            {/* The table scrolls, so the count is what says how much is below
-                the fold rather than leaving the operator to guess. */}
-            {rules.length > 0 && <span className="count-pill">{rules.length}</span>}
-            <span className="mcp-section-note">what each agent may call, and what stops for you</span>
-          </div>
-          <McpRoutingRules rules={rules} standard={standard} />
+              <div className="mcp-section-head">
+                <span className="mcp-section-title">Routing rules</span>
+                {/* The table scrolls, so the count is what says how much is below
+                    the fold rather than leaving the operator to guess. */}
+                {rules.length > 0 && <span className="count-pill">{rules.length}</span>}
+                <span className="mcp-section-note">what each agent may call, and what stops for you</span>
+              </div>
+              <McpRoutingRules rules={rules} standard={standard} />
+            </>
+          )}
         </main>
 
         <aside className="mcp-detail" data-testid="mcp-server-detail">

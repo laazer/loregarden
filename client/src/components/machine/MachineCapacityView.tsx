@@ -5,7 +5,7 @@ import { useDockerCapacity } from "../../hooks/useDockerCapacity";
 import { machinePath } from "../../lib/appNavigation";
 import { formatDiskBytes, volumeTone } from "../../lib/diskUsage";
 import { machineAttention } from "../../lib/machineAttention";
-import { describeError } from "../../state/toastStore";
+import { useHeldFailure } from "../../hooks/useHeldFailure";
 import { DockerQueueBoard } from "../DockerQueueBoard";
 import { CapacityMeter } from "../ui/CapacityMeter";
 import { MachineAttention } from "./MachineAttention";
@@ -33,6 +33,8 @@ export function MachineCapacityView() {
   const items = machineAttention(docker.status, volume);
   const checking = (docker.loading && !docker.status) || overview.isPending;
 
+  const diskFailure = useHeldFailure(overview, "disk");
+
   const startScan = () => {
     scan.mutate(undefined, { onSuccess: () => navigate(machinePath("disk")) });
   };
@@ -55,10 +57,9 @@ export function MachineCapacityView() {
                   scanning: disk?.status.state === "running" || scan.isPending,
                   onScan: startScan,
                 }}
-                diskError={
-                  overview.isError ? describeError(overview.error, "The disk overview did not load.") : ""
-                }
-                onRetryDisk={() => void overview.refetch()}
+                diskFailure={diskFailure}
+                onRetryDisk={overview.refetch}
+                ledgerUnknown={!docker.status}
                 onEndLease={ending.onEnd}
                 pendingLeaseId={ending.pendingId}
               />

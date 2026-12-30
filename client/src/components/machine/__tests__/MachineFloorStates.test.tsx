@@ -12,7 +12,7 @@
  * Written before the view exists.
  */
 
-import { act } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import {
@@ -28,6 +28,7 @@ import {
   NOW,
 } from "./floorHarness";
 import { navigateToTicket } from "../../../lib/useAppNavigation";
+import { ApiError } from "../../../api/http";
 import { pushToast } from "../../../state/toastStore";
 
 jest.mock("../../../state/QueueStatusContext", () => ({
@@ -266,8 +267,16 @@ describe("error over existing content (R19)", () => {
 });
 
 describe("error with nothing ever received (R20)", () => {
+  const reload = jest.fn(async () => {});
+
   beforeEach(() => {
-    queue({ loading: false, error: "Network request failed", activeRuns: [] });
+    queue({
+      loading: false,
+      error: "HTTP 500",
+      failure: new ApiError(500, "HTTP 500"),
+      reload,
+      activeRuns: [],
+    });
   });
 
   it("takes a full pane in a role=alert region, naming the error (R20-a)", () => {
@@ -275,7 +284,17 @@ describe("error with nothing ever received (R20)", () => {
 
     const alert = floor(container).querySelector('[role="alert"]')!;
     expect(alert).not.toBeNull();
-    expect(alert.textContent).toMatch(/Network request failed|Could not load the floor/);
+    expect(alert.textContent).toContain("The floor didn’t load");
+    expect(alert.textContent).not.toContain("HTTP 500");
+  });
+
+  it("reads again from the pane, and does not repeat the failure as a toast", async () => {
+    jest.useRealTimers();
+    renderFloor();
+
+    expect(mockToast).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("renders neither the floor nor the list (R20-a)", () => {

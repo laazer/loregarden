@@ -85,6 +85,26 @@ describe("BaxterChatPage", () => {
     await waitFor(() => expect(mockedApi.approvals).toHaveBeenCalled());
   });
 
+  it("says nothing is urgent once both reads have answered with nothing", async () => {
+    renderChat();
+    expect(await screen.findByText(/Nothing urgent/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Approvals", () => mockedApi.approvals],
+    ["Tickets", () => mockedApi.tickets],
+  ])("does not say nothing is urgent when %s failed to load", async (what, read) => {
+    read().mockRejectedValueOnce(new Error("database is locked"));
+    renderChat();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`${what} didn’t load`);
+    expect(screen.queryByText(/Nothing urgent/)).not.toBeInTheDocument();
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/Nothing urgent/)).toBeInTheDocument();
+  });
+
   it("leaves the model picker to the omnibar rather than the composer", async () => {
     // One picker per conversation, and it is the bar's on every screen — the
     // composer carrying a second copy is the same choice offered twice.

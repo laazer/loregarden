@@ -46,6 +46,10 @@ export interface ParallelExecutionWSStatus {
   estimatedWaitSeconds: number | null;
   loading: boolean;
   error: string | null;
+  /** What the failed read threw, for a surface that says why. */
+  failure: unknown;
+  /** Read the fallback again now; never rejects. */
+  reload: () => Promise<void>;
   connectionState: QueueSocketStatus;
   isWebSocket: boolean;
 }
@@ -113,6 +117,8 @@ export function useParallelExecutionWS(
         estimatedWaitSeconds: snapshot.estimated_wait_seconds ?? null,
         loading: false,
         error: null,
+        failure: null,
+        reload: fallback.reload,
         connectionState: status,
         isWebSocket: true,
       };
@@ -129,6 +135,8 @@ export function useParallelExecutionWS(
       // dashboard would flash an empty queue before its first snapshot.
       loading: live ? true : fallback.loading,
       error: fallback.error,
+      failure: fallback.failure,
+      reload: fallback.reload,
       connectionState: status,
       isWebSocket: false,
     };

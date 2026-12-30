@@ -19,6 +19,7 @@ import { primitiveGallerySections } from "../components/chat/primitiveGallery";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
 import { navigateToReview } from "../lib/useAppNavigation";
 import { Button } from "../components/ui/Button";
+import { LoadFailed } from "../components/garden/GardenState";
 import { ChatWaitCard } from "../components/chat/ChatWaitCard";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
@@ -34,6 +35,7 @@ import { useComposerAttachments } from "../hooks/useComposerAttachments";
 import { useComposerHostActions } from "../hooks/useComposerHostActions";
 import { useChatWorkbench } from "../hooks/useChatWorkbench";
 import { useChatWorkbenchState } from "../hooks/useChatWorkbenchActions";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 import { useChatMessageActions } from "../hooks/useChatMessageActions";
 import { chatScopeLabel, useChatScope, type ChatScopeState } from "../hooks/useChatScope";
 import { useNewChatWorkspaces, type NewChatWorkspaces } from "../hooks/useNewChatWorkspaces";
@@ -404,11 +406,14 @@ export function BaxterChatView({
   // Home-chat cards (those ride on the session snapshot). A global chat's is
   // every workspace's.
   const approvalsQ = useQuery({
+    // Drawn in the welcome, with a retry, like the tickets below.
+    meta: { suppressErrorToast: true },
     queryKey: ["baxter-chat-approvals"],
     queryFn: () => api.approvals(),
     refetchInterval: 15_000,
   });
   const ticketsQ = useQuery({
+    meta: { suppressErrorToast: true },
     queryKey: ["baxter-chat-tickets", scope],
     queryFn: () =>
       api.tickets({
@@ -457,6 +462,14 @@ export function BaxterChatView({
   const threadRef = useRef<HTMLDivElement>(null);
   useScrollbarGutterVar(threadRef, chatRef, "--garden-sb");
 
+  const waitingKnown = approvalsQ.data !== undefined && ticketsQ.data !== undefined;
+  const approvalsFailure = usePolledReadFailure(approvalsQ, "baxter-chat-approvals", approvalsQ.data !== undefined).blocking;
+  const ticketsFailure = usePolledReadFailure(ticketsQ, scope, ticketsQ.data !== undefined).blocking;
+  const waitingFailures = [
+    { what: "Approvals", failure: approvalsFailure, onRetry: approvalsQ.refetch },
+    { what: "Tickets", failure: ticketsFailure, onRetry: ticketsQ.refetch },
+  ].flatMap(({ what, failure, onRetry }) => (failure ? [{ what, error: failure.error, onRetry }] : []));
+
   const summaryLine = useMemo(() => {
     const parts: string[] = [];
     if (approvals.length) {
@@ -466,9 +479,12 @@ export function BaxterChatView({
     const inProgress = tickets.filter((t) => t.state === "in_progress").length;
     if (blocked) parts.push(`${blocked} blocked`);
     if (inProgress) parts.push(`${inProgress} in progress`);
-    if (!parts.length) parts.push("Nothing urgent — ask what we should ship next");
+    // Zero is only good news once both have answered.
+    if (!parts.length) {
+      parts.push(waitingKnown ? "Nothing urgent — ask what we should ship next" : "Ask what we should ship next");
+    }
     return parts.join(" · ");
-  }, [approvals.length, tickets]);
+  }, [approvals.length, tickets, waitingKnown]);
 
   const queueKey = scope ? composerQueueKey("baxter-home", chat.sessionId, scope) : null;
   const enqueueMessage = useComposerQueueStore((s) => s.enqueue);
@@ -804,12 +820,17 @@ export function BaxterChatView({
               now={now}
               summary={research ? RESEARCH_SUMMARY : summaryLine}
               note={
-                <ChatScopeNote
-                  scope={scope}
-                  initiatives={initiatives}
-                  workspaceSlugs={newChatWorkspaces?.createSlugs}
-                  hostSlug={chat.snapshot?.host_workspace_slug ?? null}
-                />
+                <>
+                  <ChatScopeNote
+                    scope={scope}
+                    initiatives={initiatives}
+                    workspaceSlugs={newChatWorkspaces?.createSlugs}
+                    hostSlug={chat.snapshot?.host_workspace_slug ?? null}
+                  />
+                  {waitingFailures.map((failure) => (
+                    <LoadFailed key={failure.what} line {...failure} />
+                  ))}
+                </>
               }
             />
 

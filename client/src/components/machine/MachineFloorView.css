@@ -34,16 +34,6 @@
   color: var(--aml);
 }
 
-.machine-floor__cold {
-  margin: 0;
-  padding: 24px;
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  background: var(--bg2);
-  color: var(--rdl);
-  font-size: var(--fs-body);
-}
-
 .machine-floor__summary {
   display: flex;
   align-items: center;
