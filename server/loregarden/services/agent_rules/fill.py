@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import lru_cache
 from pathlib import Path
 
 from loregarden.agents.chat_role_prompt import (
@@ -140,6 +141,17 @@ def _has_own_rows(session: Session, slug: str) -> bool:
     )
 
 
+def _own_row_slugs(session: Session) -> set[str]:
+    return {
+        slug
+        for slug in session.exec(
+            select(AgentRule.agent_slug).where(AgentRule.every_agent == False)  # noqa: E712
+        ).all()
+        if slug
+    }
+
+
+@lru_cache(maxsize=1)
 def _stage_embed_text() -> str:
     parts = [
         load_loregarden_mcp_doc(transport=ControlPlaneTransport.MCP),
@@ -150,6 +162,7 @@ def _stage_embed_text() -> str:
     return "\n\n".join(part for part in parts if part)
 
 
+@lru_cache(maxsize=1)
 def _chat_embed_text() -> str:
     blocks = [
         *chat_posture_blocks(surface=ChatSurface.HOME, interactive=True),
@@ -264,6 +277,7 @@ def _fill_checkout_files(session: Session, seen: set[tuple[bool, str, str, str]]
             )
 
 
+@lru_cache(maxsize=1)
 def chat_only_embed_texts() -> frozenset[str]:
     """Obligation lines chat embeds that a stage run never receives."""
     stage = set(extract_obligation_lines(_stage_embed_text()))
@@ -278,6 +292,32 @@ _PROMPT_KINDS = frozenset(
         AgentRuleSourceKind.CHECKOUT_FILE,
     }
 )
+_PROMPT_REPAIR_STAMP: dict[str, frozenset[tuple[str, str]]] = {}
+_EMPTY_OWN_ATTEMPT: dict[tuple[str, str], tuple[str, str, str]] = {}
+
+
+def _session_url(session: Session) -> str:
+    bind = session.get_bind()
+    return str(bind.url) if bind is not None else ""
+
+
+def _own_fill_token(agent: StudioAgent) -> tuple[str, str, str]:
+    return (
+        agent.role_body or "",
+        agent.gate_checks_json or "",
+        agent.handoff_checks_json or "",
+    )
+
+
+def _prompt_repair_stamp(session: Session) -> tuple[str, frozenset[tuple[str, str]]]:
+    bind = session.get_bind()
+    url = str(bind.url) if bind is not None else ""
+    stamp = frozenset(
+        (row.id, row.text)
+        for row in session.exec(select(AgentRule)).all()
+        if row.source_kind in _PROMPT_KINDS
+    )
+    return url, stamp
 
 
 def _repair_reviewer_flags(session: Session) -> None:
@@ -348,6 +388,9 @@ def _dedup_prompt_rows(session: Session) -> None:
 
 def _repair_prompt_texts(session: Session) -> None:
     """Rewrite stored pre-R15 prompt fragments to whole stripped sentences."""
+    url, stamp = _prompt_repair_stamp(session)
+    if url and _PROMPT_REPAIR_STAMP.get(url) == stamp:
+        return
     agents = {agent.slug: agent for agent in session.exec(select(StudioAgent)).all()}
     embed_map = _merge_maps(
         prompt_rewrite_map(_stage_embed_text()),
@@ -368,6 +411,8 @@ def _repair_prompt_texts(session: Session) -> None:
         session.add(row)
     session.flush()
     _dedup_prompt_rows(session)
+    if url:
+        _PROMPT_REPAIR_STAMP[url] = _prompt_repair_stamp(session)[1]
 
 
 def _repair_guard_texts(session: Session) -> None:
@@ -425,7 +470,11 @@ def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -
         _fill_checkout_files(session, seen)
 
 
-def refresh_gate_handoff(session: Session, agent: StudioAgent) -> None:
+def refresh_gate_handoff(
+    session: Session,
+    agent: StudioAgent,
+    seen: set[tuple[bool, str, str, str]] | None = None,
+) -> None:
     """Replace this agent's stored gate and handoff rows from its current JSON."""
     for row in session.exec(
         select(AgentRule)
@@ -439,7 +488,8 @@ def refresh_gate_handoff(session: Session, agent: StudioAgent) -> None:
     ).all():
         session.delete(row)
     session.flush()
-    seen = _existing_keys(session)
+    if seen is None:
+        seen = _existing_keys(session)
     for text in _check_rows(agent.gate_checks_json, gate=True):
         _add_rule(
             session,
@@ -488,7 +538,7 @@ def _fill_own(session: Session, agent: StudioAgent, seen: set[tuple[bool, str, s
             matcher_json=json.dumps({"kind": "files"}),
             seen=seen,
         )
-    refresh_gate_handoff(session, agent)
+    refresh_gate_handoff(session, agent, seen)
 
 
 def fill_missing(session: Session) -> None:
@@ -498,8 +548,20 @@ def fill_missing(session: Session) -> None:
     _repair_guard_texts(session)
     _repair_prompt_texts(session)
     _repair_reviewer_flags(session)
+    filled = _own_row_slugs(session)
+    url = _session_url(session)
     for agent in session.exec(select(StudioAgent)).all():
+        if agent.slug in filled:
+            if url:
+                _EMPTY_OWN_ATTEMPT.pop((url, agent.slug), None)
+            continue
+        token = _own_fill_token(agent)
+        if url and _EMPTY_OWN_ATTEMPT.get((url, agent.slug)) == token:
+            continue
         _fill_own(session, agent, seen)
+        session.flush()
+        if url and not _has_own_rows(session, agent.slug):
+            _EMPTY_OWN_ATTEMPT[(url, agent.slug)] = token
     session.commit()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import NamedTuple
 
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n?", re.DOTALL)
@@ -96,7 +97,8 @@ def _keep_r15(joined: str) -> bool:
     return bool(_OBLIGATION.search(joined))
 
 
-def extract_prompt_items(text: str) -> list[PromptItem]:
+@lru_cache(maxsize=512)
+def extract_prompt_items(text: str) -> tuple[PromptItem, ...]:
     """Join wrapped list items and Always/Never openers, then strip markers."""
     lines = _strip_frontmatter(text).splitlines()
     found: list[PromptItem] = []
@@ -125,7 +127,7 @@ def extract_prompt_items(text: str) -> list[PromptItem]:
         found.append(
             PromptItem(r15=r15, pre_r15=_pre_r15_line(body, listed), first_line=first_line)
         )
-    return found
+    return tuple(found)
 
 
 def extract_obligation_lines(text: str) -> list[str]:
