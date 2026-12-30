@@ -21,8 +21,9 @@ function renderBand(overrides: Partial<ComponentProps<typeof MachineAttention>> 
     items: [],
     checking: false,
     disk: { scanned: false, scanning: false, onScan: jest.fn() },
-    diskError: "",
-    onRetryDisk: jest.fn(),
+    diskFailure: null,
+    onRetryDisk: jest.fn(async () => undefined),
+    ledgerUnknown: false,
     onEndLease: jest.fn(),
     pendingLeaseId: null,
     ...overrides,
@@ -115,10 +116,16 @@ describe("MachineAttention", () => {
   });
 
   it("keeps a failed disk read apart from a disk with room", async () => {
-    const props = renderBand({ diskError: "disk overview: 500" });
-    expect(screen.getByRole("alert")).toHaveTextContent("disk overview: 500");
+    const props = renderBand({ diskFailure: { error: new Error("database is locked") } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Disk usage didn’t load");
+    expect(screen.queryByText("database is locked")).not.toBeInTheDocument();
     expect(screen.queryByText(/Nothing needs you/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(props.onRetryDisk).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not claim all is well while the capacity ledger is unread", () => {
+    renderBand({ ledgerUnknown: true });
+    expect(screen.queryByText(/Nothing needs you/)).not.toBeInTheDocument();
   });
 });

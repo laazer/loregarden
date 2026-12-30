@@ -34,6 +34,8 @@ function queueStatus(overrides: Partial<ParallelExecutionWSStatus> = {}): Parall
     estimatedWaitSeconds: null,
     loading: false,
     error: null,
+    failure: null,
+    reload: async () => {},
     connectionState: "open",
     isWebSocket: true,
     ...overrides,

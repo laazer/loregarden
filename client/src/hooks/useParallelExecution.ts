@@ -3,12 +3,12 @@
  * Polls API for active/queued runs and queue statistics.
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { API_BASE } from '../api/client';
+import { request } from '../api/http';
 import { describeError } from '../state/toastStore';
 import { DEFAULT_PARALLEL_STATS } from '../lib/queueSocket';
-import type { ActiveRun, ParallelStats, QueueLane, QueuedRun } from '../lib/queueSocket';
+import type { ActiveRun, ParallelStats, QueueLane, QueuedRun, QueueStatusSnapshot } from '../lib/queueSocket';
 
 // The shapes moved down to lib/queueSocket, where the socket that carries them
 // lives; re-exported so components keep importing them from the hook they use.
@@ -23,6 +23,10 @@ export interface ParallelExecutionStatus {
   estimatedWaitSeconds: number | null;
   loading: boolean;
   error: string | null;
+  /** What the failed read threw, for a surface that says why. */
+  failure: unknown;
+  /** Read again now; a failure lands in `failure`, never as a rejection. */
+  reload: () => Promise<void>;
 }
 
 const DEFAULT_POLL_INTERVAL = 5000; // 5 seconds
@@ -44,70 +48,55 @@ export function useParallelExecution(
   const [estimatedClearSeconds, setEstimatedClearSeconds] = useState<number | null>(null);
   const [estimatedWaitSeconds, setEstimatedWaitSeconds] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+
+  // Set only while this hook is mounted and wanted, so an answer that lands
+  // after the socket took over cannot overwrite what the socket carries.
+  const wanted = useRef(false);
+
+  const reload = useCallback(async () => {
+    try {
+      const data = await request<Partial<QueueStatusSnapshot> & { available_slots?: number }>('/api/parallel/status');
+      if (!wanted.current) return;
+      setActiveRuns(data.active_runs || []);
+      setQueuedRuns(data.queued_runs || []);
+      setLanes(data.lanes || []);
+      setStats(data.stats || {
+        max_concurrent: 3,
+        active_count: data.active_runs?.length || 0,
+        available_slots: data.available_slots || 3,
+        queued_count: data.queued_runs?.length || 0,
+        total_slots_occupied: data.active_runs?.length || 0,
+        longest_wait_seconds: 0,
+      });
+      // Absent (older backend) and null (no run history) mean the same
+      // thing to the dashboard: no estimate to show.
+      setEstimatedClearSeconds(data.estimated_clear_seconds ?? null);
+      setEstimatedWaitSeconds(data.estimated_wait_seconds ?? null);
+      setFailure(null);
+    } catch (err) {
+      // Previous data is kept; the failure is what the consumers draw.
+      if (wanted.current) setFailure(err);
+    } finally {
+      if (wanted.current) setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    let intervalId: ReturnType<typeof setInterval>;
-
     if (!enabled) {
       setLoading(false);
       return;
     }
 
-    const fetchStatus = async () => {
-      try {
-        const response = await fetch(
-          `${API_BASE}/api/parallel/status`
-        );
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        const data = await response.json();
-
-        if (isMounted) {
-          setActiveRuns(data.active_runs || []);
-          setQueuedRuns(data.queued_runs || []);
-          setLanes(data.lanes || []);
-          setStats(data.stats || {
-            max_concurrent: 3,
-            active_count: data.active_runs?.length || 0,
-            available_slots: data.available_slots || 3,
-            queued_count: data.queued_runs?.length || 0,
-            total_slots_occupied: data.active_runs?.length || 0,
-            longest_wait_seconds: 0,
-          });
-          // Absent (older backend) and null (no run history) mean the same
-          // thing to the dashboard: no estimate to show.
-          setEstimatedClearSeconds(data.estimated_clear_seconds ?? null);
-          setEstimatedWaitSeconds(data.estimated_wait_seconds ?? null);
-          setError(null);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(describeError(err, 'Failed to fetch status'));
-          // Keep previous data on error
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    // Initial fetch
-    fetchStatus();
-
-    // Poll for updates
-    intervalId = setInterval(fetchStatus, pollInterval);
+    wanted.current = true;
+    void reload();
+    const intervalId = setInterval(() => void reload(), pollInterval);
 
     return () => {
-      isMounted = false;
+      wanted.current = false;
       clearInterval(intervalId);
     };
-  }, [pollInterval, enabled]);
+  }, [pollInterval, enabled, reload]);
 
   return {
     activeRuns,
@@ -117,6 +106,8 @@ export function useParallelExecution(
     estimatedClearSeconds,
     estimatedWaitSeconds,
     loading,
-    error,
+    error: failure === null ? null : describeError(failure, 'Failed to fetch status'),
+    failure,
+    reload,
   };
 }

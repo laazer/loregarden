@@ -38,6 +38,8 @@ const baseStatus: QueueStatusValue = {
   estimatedWaitSeconds: null,
   isWebSocket: true,
   error: null,
+  failure: null,
+  reload: async () => {},
   loading: false,
   onQueueEvent: jest.fn(() => () => {}),
 };

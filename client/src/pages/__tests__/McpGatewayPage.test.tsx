@@ -265,3 +265,24 @@ it("says once what the standard set is, and each sharing agent's row says it hol
   const table = screen.getByRole("table", { name: /routing rules/i });
   expect(within(table).getAllByText("Standard set")).toHaveLength(2);
 });
+
+it("does not call an unread agent list an empty one", async () => {
+  mockApi.studioAgents.mockRejectedValueOnce(new Error("database is locked"));
+  mockApi.studioAgents.mockResolvedValue([studioAgent()]);
+  renderPage();
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Agent routing didn’t load");
+  expect(screen.queryByText(/No agents defined yet|Nothing to route yet/)).not.toBeInTheDocument();
+
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Routing switchboard")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("says calls are unknown, not zero, when they were never read", async () => {
+  mockApi.mcpTelemetry.mockRejectedValue(new Error("database is locked"));
+  renderPage();
+  expect((await screen.findAllByText(/calls unknown/)).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/no calls/)).not.toBeInTheDocument();
+});

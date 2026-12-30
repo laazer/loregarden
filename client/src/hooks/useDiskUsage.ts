@@ -18,6 +18,8 @@ const SCANNING_POLL_MS = 1000;
 export function useDiskOverview() {
   const queryClient = useQueryClient();
   const overview = useQuery({
+    // Both pages that read this draw its failure, with a retry.
+    meta: { suppressErrorToast: true },
     queryKey: OVERVIEW_KEY,
     queryFn: diskApi.overview,
     refetchInterval: (query) =>
