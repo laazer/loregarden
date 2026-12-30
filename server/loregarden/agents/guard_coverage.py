@@ -34,6 +34,19 @@ class RuntimeGuard(str, Enum):
     """The turn may not end before its stage report is out."""
 
 
+#: Operator-facing rule sentences. Two already lived as member docstrings; the
+#: other five are the prohibition each hook actually refuses.
+GUARD_RULE_TEXT: dict[RuntimeGuard, str] = {
+    RuntimeGuard.SHARED_STASH: "Do not take or move entries on the shared git stash.",
+    RuntimeGuard.UNLEASED_SUITE: "Do not start a parallel test suite without a capacity lease.",
+    RuntimeGuard.HOOK_BYPASS: "Do not skip this repository's git hooks.",
+    RuntimeGuard.BROAD_KILL: "Do not kill processes that belong to another session's push.",
+    RuntimeGuard.CONTROL_PLANE_HTTP: "Do not call this control plane's HTTP API from the shell.",
+    RuntimeGuard.BACKGROUND_WORK: "The turn may not end while a command it started still runs.",
+    RuntimeGuard.STAGE_REPORT: "The turn may not end before its stage report is out.",
+}
+
+
 class LaunchPath(str, Enum):
     """A way this control plane starts an agent."""
 

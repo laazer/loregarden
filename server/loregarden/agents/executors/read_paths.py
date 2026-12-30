@@ -44,7 +44,7 @@ from pathlib import Path
 
 from loregarden.agents.executors.shell_reads import shell_reads
 from loregarden.models.domain import AgentRun
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -108,22 +108,59 @@ class ReadArgs(BaseModel):
         return [value for value in (self.file_path, self.notebook_path, self.path) if value]
 
 
+class CursorRejected(BaseModel):
+    """A hook or permission refusal Cursor records as result.rejected."""
+
+    command: str = ""
+    reason: str = ""
+
+
+class CursorCallResult(BaseModel):
+    """The outcome a cursor `completed` tool call records."""
+
+    error: str = ""
+    rejected: CursorRejected | None = None
+
+
 class CursorCallBody(BaseModel):
     """The cursor schema nests the arguments one level deeper than Claude."""
 
     args: dict[str, object] = Field(default_factory=dict)
+    result: CursorCallResult = Field(default_factory=CursorCallResult)
 
 
 class ContentBlock(BaseModel):
-    """One block of an assistant message. Claude puts tool calls here."""
+    """One block of an assistant or user message. Claude puts tool calls here."""
 
     type: str = ""
     name: str = ""
+    id: str = ""
+    tool_use_id: str = ""
+    is_error: bool = False
     input: dict[str, object] = Field(default_factory=dict)
+    content: str = ""
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _content_text(cls, value: object) -> object:
+        # Claude tool_result content is sometimes a list of blocks, not a string.
+        if value is None:
+            return ""
+        if isinstance(value, str):  # py-org: allow-isinstance — foreign tool_result payload
+            return value
+        return str(value)
 
 
 class TranscriptMessage(BaseModel):
     content: list[ContentBlock] = Field(default_factory=list)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _list_content(cls, value: object) -> object:
+        # Claude user turns store content as a string; tool_result blocks are a list.
+        if isinstance(value, str):  # py-org: allow-isinstance — Claude string user content
+            return []
+        return value
 
 
 class CodexItem(BaseModel):
@@ -132,19 +169,24 @@ class CodexItem(BaseModel):
     id: str = ""
     type: str = ""
     command: str = ""
+    status: str = ""
+    path: str = ""
+    file_path: str = ""
 
 
 class TranscriptEvent(BaseModel):
     """One line of the transcript, in whichever schema the adapter writes.
 
     `message.content` is a list of blocks on assistant events and a bare string
-    on user events. The string form fails validation, which is the intended
-    outcome: a user event carries no tool call, so skipping it loses nothing.
+    on user events. The string form is coerced to an empty list so a Claude
+    tool_result (a list) still validates and a prose user turn contributes no
+    tool call.
     """
 
     type: str = ""
     #: Cursor writes each tool call twice, `started` and `completed`.
     subtype: str = ""
+    call_id: str = ""
     message: TranscriptMessage | None = None
     tool_call: dict[str, object] = Field(default_factory=dict)
     #: Codex's payload on `item.started` / `item.completed`.

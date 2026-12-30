@@ -51,7 +51,12 @@ export function SortableHead<K extends string>({
               className={column.numeric ? "num" : undefined}
               aria-sort={sort.key === column.key ? sort.dir : "none"}
             >
-              <Button variant="plain" className="studio-index-sort" onClick={() => onSort(column)}>
+              <Button
+                variant="plain"
+                className="studio-index-sort"
+                title={column.label}
+                onClick={() => onSort(column)}
+              >
                 {column.label}
                 <span aria-hidden className="studio-index-sort-mark">
                   {sort.key === column.key ? (sort.dir === "ascending" ? "↑" : "↓") : ""}

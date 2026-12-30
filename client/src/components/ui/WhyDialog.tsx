@@ -17,22 +17,28 @@ export function WhyDialog({
   label,
   title,
   subtitle,
-  text = "Why",
+  text,
+  trigger,
   compact = true,
+  className,
   children,
 }: {
-  /** The button's accessible name, which must contain `text`. Name the thing it is about. */
+  /** The button's accessible name, which must contain the visible text. Name the thing it is about. */
   label: string;
   title: string;
   subtitle?: string;
-  /** What the button shows. */
+  /** What the button shows. Defaults to "Why". */
   text?: string;
+  /** Visible button text. Defaults to "Why"; a fallback-gap names the adapter. Alias of `text`. */
+  trigger?: string;
   compact?: boolean;
+  className?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const titleId = useId();
   const close = () => setOpen(false);
+  const shown = text ?? trigger ?? "Why";
   return (
     <>
       <Button
@@ -41,9 +47,11 @@ export function WhyDialog({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
+        className={className}
+        title={shown}
         onClick={() => setOpen(true)}
       >
-        {text}
+        {shown}
       </Button>
       <ModalShell open={open} onDismiss={close} labelledBy={titleId} panelClassName="modal-panel-wide">
         <div className="modal-header">

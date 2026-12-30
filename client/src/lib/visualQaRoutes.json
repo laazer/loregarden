@@ -15,6 +15,7 @@
   { "name": "chat", "path": "/chat" },
   { "name": "mcp", "path": "/mcp" },
   { "name": "studio-agents", "path": "/studio/agents" },
+  { "name": "studio-agent-rules", "path": "/studio/agents/planner?tab=rules" },
   { "name": "studio-workflows", "path": "/studio/workflows" },
   { "name": "studio-gates", "path": "/studio/gates" },
   { "name": "studio-skills", "path": "/studio/skills" },

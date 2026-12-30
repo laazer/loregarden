@@ -31,14 +31,18 @@ function ok<T>(data: T) {
 }
 
 function renderIndex() {
+  // Spread a variable: AgentIndex's Props omit ruleBreaks until implement, and a
+  // JSX attribute literal would fail tsc on that extra key.
+  const props = {
+    agents: ok(AGENTS),
+    stats: ok(STATS),
+    ruleBreaks: ok(Object.fromEntries(AGENTS.map((agent) => [agent.slug, 0]))),
+    onNewAgent: jest.fn(),
+    newAgentOpen: false as const,
+  };
   return render(
     <MemoryRouter>
-      <AgentIndex
-        agents={ok(AGENTS)}
-        stats={ok(STATS)}
-        onNewAgent={jest.fn()}
-        newAgentOpen={false}
-      />
+      <AgentIndex {...props} />
     </MemoryRouter>,
   );
 }

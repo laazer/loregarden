@@ -46,6 +46,11 @@ export function StudioPage() {
     queryFn: api.studioAgentRunStats,
     enabled: showAgentIndex,
   });
+  const agentRuleBreaks = useQuery({
+    queryKey: ["studio-agent-rule-breaks"],
+    queryFn: api.studioAgentRuleBreakIndex,
+    enabled: showAgentIndex,
+  });
   const [newAgentOpen, setNewAgentOpen] = useState(false);
   const workflows = useQuery({ queryKey: ["studio-workflows"], queryFn: api.studioWorkflows, meta: { suppressErrorToast: true } });
   const agentsFailure = usePolledReadFailure(agents, "agents", Boolean(agents.data)).blocking;
@@ -126,6 +131,7 @@ export function StudioPage() {
         <AgentIndex
           agents={agents}
           stats={agentRunStats}
+          ruleBreaks={agentRuleBreaks}
           onNewAgent={() => setNewAgentOpen(true)}
           newAgentOpen={newAgentOpen}
         />
