@@ -27,6 +27,7 @@ from lore_eden.instances import (
     TemplateParamError,
     register_self,
 )
+from lore_eden.instances.manager import STOP_GRACE_SECONDS
 from loregarden import main as main_module
 from loregarden.config import settings
 from loregarden.main import app
@@ -120,6 +121,10 @@ def test_server_runs_sandboxed_on_a_snapshot_of_main(
     assert captures == ctx.instance_dir / "review-captures"
     assert (captures / "t1" / "shot.png").read_bytes() == b"png"
     assert spec.labels["branch"] == "feat-x"
+    # Without its own limit uvicorn waits forever for a request being answered, and
+    # every stop during one ends in SIGKILL once the launcher's grace runs out.
+    wait = int(spec.command[spec.command.index("--timeout-graceful-shutdown") + 1])
+    assert 0 < wait < STOP_GRACE_SECONDS
 
 
 def test_a_fresh_server_database_copies_nothing(
