@@ -124,3 +124,27 @@ test('closes on Escape', async () => {
 
   expect(screen.queryByText('Wire the approval gate')).not.toBeInTheDocument();
 });
+
+test('a failed read says so, not that nothing is ready, and can be retried', async () => {
+  mockTickets.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+  renderPicker();
+  fireEvent.click(screen.getByLabelText('Add a ticket to slot 2'));
+
+  expect(await screen.findByText('Tickets didn’t load')).toBeInTheDocument();
+  expect(screen.queryByText('No tickets ready to run')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Wire the approval gate')).toBeInTheDocument();
+});
+
+test('names the search that hid everything and clears it', async () => {
+  renderPicker();
+  fireEvent.click(screen.getByLabelText('Add a ticket to slot 2'));
+  await screen.findByText('Wire the approval gate');
+  fireEvent.change(screen.getByPlaceholderText('Search tickets…'), { target: { value: 'zzz' } });
+
+  expect(screen.getByText('No ticket matches “zzz”')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear the filter' }));
+  expect(screen.getByText('Wire the approval gate')).toBeInTheDocument();
+});
