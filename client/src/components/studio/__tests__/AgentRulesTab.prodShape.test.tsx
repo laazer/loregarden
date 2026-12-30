@@ -44,7 +44,7 @@ describe("Rules tab at live volume (D16)", () => {
     const { container } = render(
       <MemoryRouter>
         <AgentRulesTab
-          slug="planner"
+          slug="planner" agentName="Planner"
           rules={query<AgentRulesPayload>({ data: { own_rules: OWN, every_agent_rules: EVERY } })}
           breaks={query<AgentRuleBreaksPayload>({ data: { runs: [] } })}
         />

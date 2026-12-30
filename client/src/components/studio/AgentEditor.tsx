@@ -33,7 +33,7 @@ import { readAgentDeleteRefusal, resolveWorkflowDestination, type AgentDeleteRef
 import { agentUpdateBody, draftFromAgent, EMPTY_AGENT, type AgentDraft } from "./agentDraft";
 import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
-import { AgentRulesTab } from "./AgentRulesTab";
+import { AgentRulesTab, RULE_PARAM } from "./AgentRulesTab";
 import { AgentPreviewContent } from "./AgentPreviewContent";
 import { agentPrompt, refreshPrompt, roleFileTag } from "./promptRecord";
 import { PromptSaveDialog } from "./PromptSaveDialog";
@@ -82,6 +82,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
     else params.set("tab", next);
     if (compare) params.set("view", "compare");
     else params.delete("view");
+    params.delete(RULE_PARAM);
     setSearchParams(params, { replace: true });
   };
   const [askReason, setAskReason] = useState(false);
@@ -305,6 +306,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       {tab === "rules" && slug ? (
         <AgentRulesTab
           slug={slug}
+          agentName={agent?.name || slug}
           rules={rules}
           breaks={breaks}
           onOpenBreaks={setBreaksRuleId}

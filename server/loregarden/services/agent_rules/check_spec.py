@@ -43,11 +43,11 @@ def _lines(values: list[str]) -> list[str]:
 
 def _path_problem(pattern: str) -> str:
     if pattern.startswith(("/", "~")) or ".." in pattern.split("/"):
-        return f"`{pattern}` is not inside the repository. Start from its top folder."
+        return f"“{pattern}” is not inside the repository. Start from its top folder."
     try:
         covers(pattern, "probe")
     except ValueError:
-        return f"`{pattern}` has a brace that is not closed."
+        return f"“{pattern}” has a brace that is not closed."
     return ""
 
 
@@ -55,7 +55,7 @@ def _tool_problem(name: str) -> str:
     # A name nothing carries would send every run back.
     if name in {tool.value for tool in McpTool}:
         return ""
-    return f"There is no tool named `{name}`. Use a Loregarden tool's full name."
+    return f"There is no tool named “{name}”. Use a Loregarden tool's full name."
 
 
 _PROBLEMS = {

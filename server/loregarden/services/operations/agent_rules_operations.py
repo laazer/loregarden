@@ -13,6 +13,7 @@ from loregarden.services.agent_rules.checks import save_check, turn_off
 from loregarden.services.agent_rules.view import (
     agent_rule_break_index,
     agent_rule_breaks,
+    agent_rule_row,
     agent_rules_view,
     rule_for,
 )
@@ -76,9 +77,10 @@ def _index(session: Session, _args: IndexCountsArgs, _caller: Caller):
 
 
 def _save_check(session: Session, args: SaveCheckArgs, _caller: Caller):
+    rule = rule_for(session, args.slug, args.rule_id)
     save_check(
         session,
-        rule_for(session, args.slug, args.rule_id),
+        rule,
         args.slug,
         text=args.text,
         every_agent=args.every_agent,
@@ -87,12 +89,13 @@ def _save_check(session: Session, args: SaveCheckArgs, _caller: Caller):
         exceptions=args.exceptions,
         on_break=args.on_break,
     )
-    return agent_rules_view(session, args.slug).model_dump()
+    return agent_rule_row(session, args.slug, rule).model_dump()
 
 
 def _turn_off(session: Session, args: RuleBreaksArgs, _caller: Caller):
-    turn_off(session, rule_for(session, args.slug, args.rule_id), args.slug)
-    return agent_rules_view(session, args.slug).model_dump()
+    rule = rule_for(session, args.slug, args.rule_id)
+    turn_off(session, rule, args.slug)
+    return agent_rule_row(session, args.slug, rule).model_dump()
 
 
 AGENT_RULES_OPERATIONS = (

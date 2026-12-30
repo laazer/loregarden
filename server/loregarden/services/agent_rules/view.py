@@ -288,6 +288,15 @@ def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
     )
 
 
+def agent_rule_row(session: Session, slug: str, rule: AgentRule) -> AgentRuleRow:
+    """One rule as the tab lists it, with its past runs not counted.
+
+    What a save answers with: counting reads every transcript the agent has.
+    """
+    check = checks_for(session, slug).get(rule.id)
+    return _row(rule, check, [], slug, _adapters(_workspace(session)))
+
+
 def rule_for(session: Session, slug: str, rule_id: str) -> AgentRule:
     rule = session.get(AgentRule, rule_id)
     if rule is None:

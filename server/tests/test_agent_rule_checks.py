@@ -113,6 +113,10 @@ def _put(client: TestClient, rule_id: str, slug: str = "planner", **body):
     return client.put(CHECK_PATH.format(slug=slug, rule_id=rule_id), json={**FILES, **body})
 
 
+def _view(client: TestClient, slug: str = "planner") -> dict:
+    return client.get(RULES_PATH.format(slug=slug)).json()
+
+
 def _row(body: dict, rule_id: str, group: str = "own_rules") -> dict:
     return next(row for row in body[group] if row["id"] == rule_id)
 
@@ -126,20 +130,23 @@ def test_a_check_is_turned_on_edited_and_turned_off(client: TestClient, rules):
     rule_id = rules[0].id
     on = _put(client, rule_id)
     assert on.status_code == 200, on.text
-    row = _row(on.json(), rule_id)
+    row = on.json()
+    assert row["id"] == rule_id
+    # Its runs are counted when the tab is read, not while a save is waited for.
+    assert row["broken_label"] == "Not measured"
     assert row["text"] == FILES["text"]
     assert row["stopped_by"] == "Sent back to the agent"
     assert row["check"]["enabled"] is True
 
     edited = _put(client, rule_id, patterns=["a", "b"], on_break="ask").json()
-    assert _row(edited, rule_id)["check"]["patterns"] == ["a", "b"]
-    assert _row(edited, rule_id)["stopped_by"] == "Asks you"
+    assert edited["check"]["patterns"] == ["a", "b"]
+    assert edited["stopped_by"] == "Asks you"
 
     off = client.delete(CHECK_PATH.format(slug="planner", rule_id=rule_id)).json()
-    assert _row(off, rule_id)["stopped_by"] == "Nothing"
+    assert off["stopped_by"] == "Nothing"
     # What it said is kept, for turning it on again.
-    assert _row(off, rule_id)["check"]["patterns"] == ["a", "b"]
-    assert _row(off, rule_id)["check"]["enabled"] is False
+    assert off["check"]["patterns"] == ["a", "b"]
+    assert off["check"]["enabled"] is False
 
 
 @pytest.mark.parametrize(
@@ -158,7 +165,7 @@ def test_an_empty_field_is_refused_by_name_and_nothing_is_saved(
 @pytest.mark.parametrize("method", ["put", "delete"])
 def test_a_built_in_rule_cannot_be_changed(client: TestClient, rules, source, method):
     slug = "backend_implementer"
-    view = client.get(RULES_PATH.format(slug=slug)).json()
+    view = _view(client, slug)
     row = next(
         r for r in view["own_rules"] + view["every_agent_rules"] if r["source_kind"] == source
     )
@@ -166,7 +173,7 @@ def test_a_built_in_rule_cannot_be_changed(client: TestClient, rules, source, me
     path = CHECK_PATH.format(slug=slug, rule_id=row["id"])
     refused = client.put(path, json=FILES) if method == "put" else client.delete(path)
     assert refused.status_code == 403
-    assert client.get(RULES_PATH.format(slug=slug)).json() == view
+    assert _view(client, slug) == view
 
 
 def test_another_agents_rule_is_not_found(client: TestClient, rules):
@@ -177,12 +184,13 @@ def test_every_agent_covers_one_added_later_and_can_be_narrowed_again(
     client: TestClient, db_session: Session, rules
 ):
     rule_id = rules[0].id
-    body = _put(client, rule_id, every_agent=True).json()
+    _put(client, rule_id, every_agent=True)
+    body = _view(client)
     assert _row(body, rule_id, "every_agent_rules")["check"]["every_agent"] is True
     db_session.add(StudioAgent(slug="newcomer", name="Newcomer", role_body=""))
     db_session.commit()
     assert [given.rule_id for given in checks_on(db_session, "newcomer")] == [rule_id]
-    newcomer = client.get(RULES_PATH.format(slug="newcomer")).json()
+    newcomer = _view(client, "newcomer")
     assert _row(newcomer, rule_id, "every_agent_rules")["check"]["enabled"] is True
 
     _put(client, rule_id, every_agent=False)
@@ -193,7 +201,8 @@ def test_every_agent_covers_one_added_later_and_can_be_narrowed_again(
 
 def test_a_command_check_says_it_does_not_hold_on_codex(client: TestClient, rules):
     rule_id = rules[0].id
-    body = client.put(CHECK_PATH.format(slug="planner", rule_id=rule_id), json=COMMANDS).json()
+    client.put(CHECK_PATH.format(slug="planner", rule_id=rule_id), json=COMMANDS)
+    body = _view(client)
     for gaps in (_row(body, rule_id)["fallback_gaps"], body["check_gaps"]["commands"]):
         assert "codex" in [gap["adapter"] for gap in gaps]
     assert body["check_gaps"]["files"] == []
@@ -206,7 +215,8 @@ def test_past_runs_are_counted_by_the_check(client: TestClient, db_session: Sess
         ended_run(
             db_session, ws.id, agent_id="planner", stdout=bash_transcript(command, denied=True)
         )
-    body = client.put(CHECK_PATH.format(slug="planner", rule_id=rule_id), json=COMMANDS).json()
+    client.put(CHECK_PATH.format(slug="planner", rule_id=rule_id), json=COMMANDS)
+    body = _view(client)
     row = _row(body, rule_id)
     # Refused or not, it was tried: a break on Codex is counted the same way.
     assert (row["broken_count"], row["measured_count"]) == (1, 3)
@@ -226,7 +236,8 @@ def test_a_required_tool_is_only_counted_from_when_calls_were_recorded(
     db_session.commit()
     denied = ended_run(db_session, ws.id, agent_id="planner")
     record_tool_call(db_session, denied, "mcp__loregarden__loregarden_find_code", decision="denied")
-    body = _put(client, rule_id, kind="required_tool", patterns=["loregarden_find_code"]).json()
+    _put(client, rule_id, kind="required_tool", patterns=["loregarden_find_code"])
+    body = _view(client)
     assert (_row(body, rule_id)["broken_count"], _row(body, rule_id)["measured_count"]) == (1, 2)
 
 
@@ -237,7 +248,7 @@ def test_a_check_that_cannot_be_read_is_shown_and_given_as_unreadable(
     _put(client, rule_id)
     db_session.execute(text("UPDATE agent_rule_checks SET patterns_json = '[1, '"))
     db_session.commit()
-    row = _row(client.get(RULES_PATH.format(slug="planner")).json(), rule_id)
+    row = _row(_view(client), rule_id)
     assert row["stopped_by"] == "Check cannot be read"
     assert row["check"]["problem"]
     (given,) = checks_on(db_session, "planner")
@@ -287,7 +298,7 @@ def test_a_check_outlives_its_agents_rules_being_refilled(
     _put(client, gate.id, text=gate.text)
     changed = client.patch("/api/studio/agents/planner", json=gates)
     assert changed.status_code == 200, changed.text
-    body = client.get(RULES_PATH.format(slug="planner")).json()
+    body = _view(client)
     assert _row(body, gate.id)["check"]["enabled"] is True
     assert [row["text"] for row in body["own_rules"]].count(gate.text) == 1
 

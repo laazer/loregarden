@@ -6,6 +6,15 @@
   gap: 24px;
 }
 
+.agent-rules[hidden] {
+  display: none;
+}
+
+.agent-rules-table td.num,
+.agent-rules-stopped > button {
+  white-space: nowrap;
+}
+
 .agent-rules-section {
   display: flex;
   flex-direction: column;
@@ -66,7 +75,7 @@
 }
 
 @media (max-width: 640px) {
-  .agent-rules-table .agent-rules-text {
-    overflow-wrap: anywhere;
+  .agent-rules-table td::before {
+    white-space: nowrap;
   }
 }

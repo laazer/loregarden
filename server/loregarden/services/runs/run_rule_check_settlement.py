@@ -224,6 +224,7 @@ def _breaks(session: Session, runs: list[AgentRun]) -> list[tuple[AgentRun, Rule
             broken = _break_of(session, run, check)
             if broken is not None:
                 found.append((run, broken))
+        forget_run(run)  # what it read belongs to this session
     return found
 
 

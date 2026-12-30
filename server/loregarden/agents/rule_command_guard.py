@@ -88,13 +88,13 @@ def pattern_problem(line: str) -> str:
     try:
         words = shlex.split(line)
     except ValueError:
-        return f"`{line}` has a quote that is not closed."
+        return f"“{line}” has a quote that is not closed."
     if not words:
         return "Name a command."
     if _SHELL_OPERATORS & set(line) or "$(" in line:
-        return f"`{line}` is more than one command. Put each on its own line."
+        return f"“{line}” is more than one command. Put each on its own line."
     if words[0].startswith("-") or _ASSIGNMENT.match(words[0]):
-        return f"`{line}` does not start with a command."
+        return f"“{line}” does not start with a command."
     return ""
 
 

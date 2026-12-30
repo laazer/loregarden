@@ -1,10 +1,12 @@
 /**
  * A saved agent's Rules tab: which rules it has, what stops each one, and how
  * often measured runs broke it. Two tables — this agent's rules, and the rules
- * every agent has — with a dialog over a positive broken count.
+ * every agent has — with a dialog over a positive broken count, and a form that
+ * turns a rule into a check the server holds.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import type { AgentRuleRow, AgentRulesPayload } from "../../api/studioTypes";
 import { useIndexSort, type IndexColumn } from "../../lib/indexSort";
@@ -12,17 +14,17 @@ import { LoadFailed, NothingYet } from "../garden/GardenState";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
-import { WhyDialog } from "../ui/WhyDialog";
 import { SortableHead } from "./StudioIndex";
 import {
   RULES_PAGE,
-  adapterTitle,
   breaksButtonName,
   brokenCountOf,
   matchesRuleFilter,
   sortRuleRows,
   type RulesSortKey,
 } from "./agentRules";
+import { RuleCheckForm } from "./RuleCheckForm";
+import { RuleGaps } from "./RuleGaps";
 import { RuleBreaksDialog, type BreaksQuery } from "./RuleBreaksDialog";
 import "./AgentRulesTab.css";
 import "./StudioIndex.css";
@@ -43,6 +45,7 @@ export interface RulesQuery {
 
 export interface AgentRulesTabProps {
   slug: string;
+  agentName: string;
   rules: RulesQuery;
   breaks: BreaksQuery;
   onOpenBreaks?: (ruleId: string) => void;
@@ -50,19 +53,10 @@ export interface AgentRulesTabProps {
 }
 
 function StoppedBy({ row }: { row: AgentRuleRow }) {
-  const gaps = row.fallback_gaps ?? [];
   return (
     <span className="agent-rules-stopped">
       {row.stopped_by}
-      {gaps.map((gap) => {
-        const adapter = adapterTitle(gap.adapter);
-        const label = `Does not hold on ${adapter}`;
-        return (
-          <WhyDialog key={gap.adapter} label={label} title={row.stopped_by} trigger={label}>
-            {gap.reason}
-          </WhyDialog>
-        );
-      })}
+      <RuleGaps gaps={row.fallback_gaps ?? []} title={row.stopped_by} />
     </span>
   );
 }
@@ -100,6 +94,7 @@ function RulesTable({
   rows,
   openRuleId,
   onOpen,
+  onEdit,
 }: {
   heading: string;
   headingId: string;
@@ -107,6 +102,7 @@ function RulesTable({
   rows: AgentRuleRow[];
   openRuleId: string | null;
   onOpen: (row: AgentRuleRow) => void;
+  onEdit: (row: AgentRuleRow) => void;
 }) {
   const [query, setQuery] = useState("");
   const { sort, onSort } = useIndexSort<RulesSortKey>({ key: "broken", dir: "descending" });
@@ -135,7 +131,7 @@ function RulesTable({
         <p className="studio-record-muted">{empty}</p>
       ) : (
         <table className="studio-index-table agent-rules-table">
-          <SortableHead columns={COLUMNS} sort={sort} onSort={onSort} />
+          <SortableHead columns={COLUMNS} sort={sort} onSort={onSort} trailing="Check" />
           <tbody>
             {filtered.map((row) => (
               <tr key={row.id}>
@@ -148,6 +144,19 @@ function RulesTable({
                 <td className="num" data-label="Broken">
                   <BrokenCell row={row} open={openRuleId === row.id} onOpen={onOpen} />
                 </td>
+                <td className="num">
+                  {row.editable ? (
+                    <Button
+                      variant="secondary"
+                      compact
+                      data-rule-check={row.id}
+                      aria-label={`${row.check?.enabled ? "Edit" : "Enforce…"} ${row.text}`}
+                      onClick={() => onEdit(row)}
+                    >
+                      {row.check?.enabled ? "Edit" : "Enforce…"}
+                    </Button>
+                  ) : null}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -157,8 +166,34 @@ function RulesTable({
   );
 }
 
-export function AgentRulesTab({ rules, breaks, onOpenBreaks, onCloseBreaks }: AgentRulesTabProps) {
+/** The rule whose check is being edited, kept in the address so Back leaves the form. */
+export const RULE_PARAM = "rule";
+
+export function AgentRulesTab({ slug, agentName, rules, breaks, onOpenBreaks, onCloseBreaks }: AgentRulesTabProps) {
   const [openRule, setOpenRule] = useState<AgentRuleRow | null>(null);
+
+  const [params, setParams] = useSearchParams();
+  const editingId = params.get(RULE_PARAM);
+  const tables = useRef<HTMLDivElement>(null);
+  const cameFrom = useRef<string | null>(null);
+  // Leaving the form, by Back too, returns focus to the row it was opened from.
+  useEffect(() => {
+    if (editingId) {
+      cameFrom.current = editingId;
+      return;
+    }
+    if (!cameFrom.current) return;
+    const buttons = tables.current?.querySelectorAll<HTMLElement>("[data-rule-check]") ?? [];
+    [...buttons].find((button) => button.dataset.ruleCheck === cameFrom.current)?.focus();
+    cameFrom.current = null;
+  }, [editingId]);
+
+  const showForm = (ruleId: string | null) => {
+    const next = new URLSearchParams(params);
+    if (ruleId) next.set(RULE_PARAM, ruleId);
+    else next.delete(RULE_PARAM);
+    setParams(next, { replace: !ruleId });
+  };
 
   const close = () => {
     setOpenRule(null);
@@ -192,30 +227,46 @@ export function AgentRulesTab({ rules, breaks, onOpenBreaks, onCloseBreaks }: Ag
     );
   }
 
+  const editing = [...own, ...every].find((row) => row.id === editingId && row.editable);
   return (
-    <div className="agent-rules">
-      <RulesTable
-        heading="This agent's rules"
-        headingId="agent-own-rules"
-        empty="This agent has no rules of its own."
-        rows={own}
-        openRuleId={openRule?.id ?? null}
-        onOpen={open}
-      />
-      <RulesTable
-        heading="Rules every agent has"
-        headingId="agent-every-rules"
-        empty="No rules that every agent has."
-        rows={every}
-        openRuleId={openRule?.id ?? null}
-        onOpen={open}
-      />
-      <RuleBreaksDialog
-        open={openRule !== null}
-        ruleText={openRule?.text ?? ""}
-        breaks={breaks}
-        onClose={close}
-      />
-    </div>
+    <>
+      {editing ? (
+        <RuleCheckForm
+          key={editing.id}
+          slug={slug}
+          agentName={agentName}
+          rule={editing}
+          gaps={rules.data.check_gaps}
+          onDone={() => showForm(null)}
+        />
+      ) : null}
+      {/* Hidden, not unmounted: the filter and sort are there on the way back. */}
+      <div className="agent-rules" ref={tables} hidden={Boolean(editing)}>
+        <RulesTable
+          heading="This agent's rules"
+          headingId="agent-own-rules"
+          empty="This agent has no rules of its own."
+          rows={own}
+          openRuleId={openRule?.id ?? null}
+          onOpen={open}
+          onEdit={(row) => showForm(row.id)}
+        />
+        <RulesTable
+          heading="Rules every agent has"
+          headingId="agent-every-rules"
+          empty="No rules that every agent has."
+          rows={every}
+          openRuleId={openRule?.id ?? null}
+          onOpen={open}
+          onEdit={(row) => showForm(row.id)}
+        />
+        <RuleBreaksDialog
+          open={openRule !== null}
+          ruleText={openRule?.text ?? ""}
+          breaks={breaks}
+          onClose={close}
+        />
+      </div>
+    </>
   );
 }

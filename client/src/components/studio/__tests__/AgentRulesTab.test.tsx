@@ -80,7 +80,7 @@ function renderTab(
 ) {
   return render(
     <MemoryRouter>
-      <AgentRulesTab slug="backend_implementer" rules={rules} breaks={breaks} />
+      <AgentRulesTab slug="backend_implementer" agentName="Planner" rules={rules} breaks={breaks} />
     </MemoryRouter>,
   );
 }
@@ -116,7 +116,7 @@ describe("Rules tab layout (R4, D2, D3, D4)", () => {
     const labels = within(own)
       .getAllByRole("row")
       .slice(1)
-      .map((row) => within(row).getAllByRole("cell").at(-1)?.textContent);
+      .map((row) => within(row).getAllByRole("cell").find((cell) => cell.dataset.label === "Broken")?.textContent);
     expect(labels[0]).toMatch(/0 of 4 runs/);
     expect(labels.at(-1)).toMatch(/Not measured/);
   });
