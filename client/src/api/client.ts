@@ -87,6 +87,11 @@ import type {
   StudioAgentUpdateBody,
   StudioAgentVersion,
   RoleFileComparison,
+  PromptVersion,
+  SkillPromptText,
+  SkillUsage,
+  StudioSkill,
+  StudioSkillUpdateBody,
   StudioMcpToolGuide,
   StudioExitActionRequirementCatalog,
   StudioAgentPreview,
@@ -833,6 +838,28 @@ export const api = {
     request<StudioGeneratedAgent>("/api/studio/agents/generate", {
       method: "POST",
       body: JSON.stringify({ description }),
+    }),
+  studioSkills: () => request<StudioSkill[]>("/api/studio/skills"),
+  studioSkillUsage: () => request<SkillUsage[]>("/api/studio/skill-usage"),
+  updateStudioSkill: (slug: string, body: StudioSkillUpdateBody) =>
+    request<StudioSkill>(`/api/studio/skills/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  studioSkillPrompt: (slug: string) =>
+    request<SkillPromptText>(`/api/studio/skills/${encodeURIComponent(slug)}/prompt`),
+  studioSkillFile: (slug: string) =>
+    request<RoleFileComparison>(`/api/studio/skills/${encodeURIComponent(slug)}/file`),
+  adoptStudioSkillFile: (slug: string) =>
+    request<StudioSkill>(`/api/studio/skills/${encodeURIComponent(slug)}/file/use`, { method: "POST" }),
+  studioSkillVersions: (slug: string) =>
+    request<PromptVersion[]>(`/api/studio/skills/${encodeURIComponent(slug)}/versions`),
+  studioSkillVersion: (slug: string, version: number) =>
+    request<PromptVersion>(`/api/studio/skills/${encodeURIComponent(slug)}/versions/${version}`),
+  restoreStudioSkillVersion: (slug: string, version: number, change_note: string) =>
+    request<StudioSkill>(`/api/studio/skills/${encodeURIComponent(slug)}/versions/${version}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ change_note }),
     }),
   studioAgents: () => request<StudioAgent[]>("/api/studio/agents"),
   studioAgentRunStats: () => request<AgentRunStats[]>("/api/studio/agent-run-stats"),

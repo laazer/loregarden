@@ -21,6 +21,9 @@ from loregarden.models.domain import (
     ArtifactKind,
     RoleFileComparison,
     RoleFileState,
+    Skill,
+    SkillFileComparison,
+    SkillPromptText,
     StudioAgent,
     StudioAgentCreate,
     StudioAgentPreview,
@@ -76,8 +79,17 @@ from loregarden.services.studio_generation import (
     tool_names,
 )
 from loregarden.services.studio_mcp_tool_guides import MCP_TOOL_GUIDES
-from loregarden.services.studio_role_file import compare_role_file, role_file_state
+from loregarden.services.studio_role_file import (
+    compare_role_file,
+    read_role_file,
+    role_file_state,
+)
 from loregarden.services.studio_routing import SKIP_CONDITIONS
+from loregarden.services.studio_skill_file import (
+    compare_skill_file,
+    skill_prompt_text,
+    with_file_and_reach,
+)
 from loregarden.services.studio_workflow_validation import (
     available_agent_ids,
     available_skills,
@@ -746,16 +758,45 @@ class StudioService:
         self.session.commit()
 
     def list_skills(self) -> list[StudioSkillView]:
-        return SkillService(self.session).list_skills()
+        rows = {skill.slug: skill for skill in self.session.exec(select(Skill)).all()}
+        return [
+            with_file_and_reach(self.session, rows[view.slug], view)
+            for view in SkillService(self.session).list_skills()
+        ]
 
     def get_skill(self, slug: str) -> StudioSkillView | None:
-        return SkillService(self.session).get_skill(slug)
+        view = SkillService(self.session).get_skill(slug)
+        return self._skill_with_file(view) if view else None
+
+    def _skill_with_file(self, view: StudioSkillView) -> StudioSkillView:
+        skill = SkillService(self.session).stored_skill(view.slug)
+        return with_file_and_reach(self.session, skill, view)
+
+    def skill_prompt_text(self, slug: str) -> SkillPromptText:
+        return skill_prompt_text(SkillService(self.session).stored_skill(slug))
+
+    def compare_skill_file(self, slug: str) -> SkillFileComparison:
+        return compare_skill_file(self.session, SkillService(self.session).stored_skill(slug))
+
+    def use_skill_file(self, slug: str) -> StudioSkillView:
+        """Replace the live skill with its file, as a new version."""
+        comparison = self.compare_skill_file(slug)
+        if comparison.state is RoleFileState.MATCHES:
+            return self._skill_with_file(SkillService(self.session).view(slug))
+        return self.update_skill(
+            slug,
+            StudioSkillUpdate(
+                # The whole file: its front matter names the skill and describes it.
+                markdown=read_role_file(comparison.role_file),
+                change_note=f"Replaced with agent_context/{comparison.role_file}",
+            ),
+        )
 
     def create_skill(self, body: StudioSkillCreate) -> StudioSkillView:
-        return SkillService(self.session).create_skill(body)
+        return self._skill_with_file(SkillService(self.session).create_skill(body))
 
     def update_skill(self, slug: str, body: StudioSkillUpdate) -> StudioSkillView:
-        return SkillService(self.session).update_skill(slug, body)
+        return self._skill_with_file(SkillService(self.session).update_skill(slug, body))
 
     def list_skill_versions(self, slug: str) -> list[StudioSkillVersionView]:
         return SkillService(self.session).list_skill_versions(slug)
@@ -766,7 +807,8 @@ class StudioService:
     def restore_skill_version(
         self, slug: str, version: int, body: StudioSkillRestore | None = None
     ) -> StudioSkillView:
-        return SkillService(self.session).restore_skill_version(slug, version, body)
+        restored = SkillService(self.session).restore_skill_version(slug, version, body)
+        return self._skill_with_file(restored)
 
     def list_agent_versions(self, slug: str) -> list[StudioAgentVersionView]:
         agent = self.session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).first()

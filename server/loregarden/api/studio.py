@@ -188,6 +188,45 @@ def list_studio_skills(session: Session = Depends(get_session)) -> list[dict]:
     return [item.model_dump() for item in StudioService(session).list_skills()]
 
 
+@router.get("/skill-usage")
+def list_skill_usage(session: Session = Depends(get_session)) -> list[dict]:
+    """Runs and stages per skill. Its own path, as `/agent-run-stats` is."""
+    return run_rest_operation(session, OperationId.STUDIO_SKILL_USAGE, {})
+
+
+@router.get("/skills/{slug}/prompt")
+def get_studio_skill_prompt(slug: str, session: Session = Depends(get_session)) -> dict:
+    """The skill's text as a prompt carries it, split where the cap cuts it."""
+    return run_rest_operation(
+        session,
+        OperationId.STUDIO_SKILL_PROMPT,
+        {"slug": slug},
+        refusals={ValueError: refusal(404)},
+    )
+
+
+@router.get("/skills/{slug}/file")
+def compare_studio_skill_file(slug: str, session: Session = Depends(get_session)) -> dict:
+    """The live skill beside the text of its file."""
+    return run_rest_operation(
+        session,
+        OperationId.STUDIO_SKILL_FILE_COMPARE,
+        {"slug": slug},
+        refusals={ValueError: refusal(404)},
+    )
+
+
+@router.post("/skills/{slug}/file/use")
+def use_studio_skill_file(slug: str, session: Session = Depends(get_session)) -> dict:
+    """Make the file's text the live skill, as a new version."""
+    return run_rest_operation(
+        session,
+        OperationId.STUDIO_SKILL_FILE_USE,
+        {"slug": slug},
+        refusals={ValueError: refusal(404)},
+    )
+
+
 @router.get("/skills/{slug}")
 def get_studio_skill(slug: str, session: Session = Depends(get_session)) -> dict:
     skill = StudioService(session).get_skill(slug)

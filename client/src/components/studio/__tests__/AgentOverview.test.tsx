@@ -7,7 +7,7 @@ import type { AgentRunRecord, StudioAgent } from "../../../api/types";
 import { AgentOverview } from "../AgentOverview";
 
 // Its own query and its own tests; the overview only places it.
-jest.mock("../AgentVersionHistory", () => ({ AgentVersionHistory: () => null }));
+jest.mock("../PromptVersionHistory", () => ({ PromptVersionHistory: () => null }));
 
 const AGENT = {
   slug: "repair",

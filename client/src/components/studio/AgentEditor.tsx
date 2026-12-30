@@ -35,8 +35,8 @@ import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
 import { AgentRulesTab } from "./AgentRulesTab";
 import { AgentPreviewContent } from "./AgentPreviewContent";
-import { AgentPromptSaveDialog } from "./AgentPromptSaveDialog";
-import { refreshAgent, roleFileTag } from "./roleFile";
+import { agentPrompt, refreshPrompt, roleFileTag } from "./promptRecord";
+import { PromptSaveDialog } from "./PromptSaveDialog";
 import { RecordTag, StudioEditorShell, type EditorTab } from "./StudioEditorShell";
 
 const EXISTING_TABS: EditorTab<AgentTab>[] = [
@@ -181,7 +181,7 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
   }
 
   function onSaved(saved: StudioAgent) {
-    void refreshAgent(qc, saved.slug);
+    void refreshPrompt(qc, agentPrompt(saved));
     // An agent saved in place is already on its page, and on the tab it was saved from.
     if (!agent) navigateToStudioAgent(saved.slug, true);
   }
@@ -340,10 +340,10 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
       ) : null}
 
       {agent ? (
-        <AgentPromptSaveDialog
+        <PromptSaveDialog
           key={agent.slug}
           open={askReason}
-          agent={agent}
+          record={agentPrompt(agent)}
           nextPrompt={draft.role_body}
           onSave={async (reason) => onSaved(await write(reason))}
           onSaved={() => setAskReason(false)}

@@ -15,7 +15,7 @@ from loregarden.services.studio_service import StudioService
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-_NOT_FOR_AGENTS = {
+NOT_FOR_AGENTS = {
     Transport.MCP: "Agent Studio's own; agents read loregarden_doctor's live prompt check",
     Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
 }
@@ -42,13 +42,13 @@ STUDIO_ROLE_FILE_OPERATIONS = (
         effect=Effect.READ,
         args=RoleFileRef,
         handler=_compare,
-        unavailable_on=_NOT_FOR_AGENTS,
+        unavailable_on=NOT_FOR_AGENTS,
     ),
     Operation(
         id=OperationId.STUDIO_ROLE_FILE_USE,
         effect=Effect.WRITE,
         args=RoleFileRef,
         handler=_use,
-        unavailable_on=_NOT_FOR_AGENTS,
+        unavailable_on=NOT_FOR_AGENTS,
     ),
 )

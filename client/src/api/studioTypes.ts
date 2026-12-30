@@ -29,6 +29,48 @@ export interface RoleFileComparison {
   state: RoleFileState;
   live_text: string;
   file_text: string;
+  /** For a skill: how many of the file's characters a prompt would leave out. */
+  file_cut?: number;
+}
+
+export interface StudioSkill {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  body: string;
+  /** Empty for a skill with no file. */
+  role_file: string;
+  role_file_state: RoleFileState | null;
+  /** Characters once placeholders are filled in, and how many of them a prompt carries. */
+  prompt_length: number;
+  prompt_cap: number;
+  built_in: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** What `PATCH /api/studio/skills/{slug}` is sent. A name or description left out is reset. */
+export interface StudioSkillUpdateBody {
+  name: string;
+  description: string;
+  body: string;
+  change_note: string;
+}
+
+/** A skill's text as a prompt carries it, split where the cap cuts it. */
+export interface SkillPromptText {
+  kept: string;
+  cut: string;
+}
+
+export interface SkillUsage {
+  slug: string;
+  /** Finished runs. */
+  runs: number;
+  last_run_at: string | null;
+  uses: { workflow: string; stage: string; agent_id: string }[];
 }
 
 export interface StudioAgent {
@@ -105,7 +147,8 @@ export interface ToolGrantWarning {
 /** What a version changed. Mirrors the server `VersionChange` enum. */
 export type VersionChange = "first" | "prompt" | "settings" | "tools";
 
-export interface StudioAgentVersion {
+/** One saved version of an agent or a skill. */
+export interface PromptVersion {
   version: number;
   created_by: string;
   change_note: string;
@@ -115,10 +158,15 @@ export interface StudioAgentVersion {
   change: VersionChange;
   /** Columns that differ from the version before, the prompt aside. */
   changed_settings: string[];
-  added_tools: string[];
+  /** Agents only. */
+  added_tools?: string[];
   /** Read with one version, not with the list. Null there: it was saved without its prompt. */
   prompt?: string | null;
   prompt_before?: string | null;
+}
+
+export interface StudioAgentVersion extends PromptVersion {
+  added_tools: string[];
   snapshot?: StudioAgent | null;
 }
 

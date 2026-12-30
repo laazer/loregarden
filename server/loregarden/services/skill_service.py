@@ -22,8 +22,10 @@ from loregarden.models.domain import (
     StudioSkillVersionView,
     StudioSkillView,
 )
+from loregarden.services.prompt_history import SnapshotFields, VersionStep, version_steps
+from loregarden.services.thresholds.documents import MACHINE_AUTHORS
 from sqlalchemy.engine import Connection
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +178,23 @@ def _skill_snapshot_view(skill: Skill, snap: dict) -> StudioSkillView:
     )
 
 
+_HISTORY_FIELDS = SnapshotFields(
+    body="body", settings=("name", "description", "required_capabilities_json")
+)
+
+
+def _version_view(step: VersionStep) -> StudioSkillVersionView:
+    return StudioSkillVersionView(
+        version=step.row.version,
+        created_by=step.row.created_by,
+        change_note=step.row.change_note,
+        created_at=step.row.created_at,
+        by_person=step.row.created_by not in MACHINE_AUTHORS,
+        change=step.change,
+        changed_settings=step.changed_settings,
+    )
+
+
 def _apply_parsed_markdown(skill: Skill, raw: str, body: StudioSkillUpdate) -> None:
     """Apply markdown to `skill`; an explicit name/description in the payload wins."""
     parsed = parse_skill_markdown(skill.slug, raw)
@@ -310,6 +329,17 @@ class SkillService:
             return None
         return _skill_view(skill)
 
+    def stored_skill(self, slug: str) -> Skill:
+        skill = self.session.exec(
+            select(Skill).where(Skill.slug == validate_skill_slug(slug))
+        ).first()
+        if not skill:
+            raise ValueError(f"Skill not found: {slug}")
+        return skill
+
+    def view(self, slug: str) -> StudioSkillView:
+        return _skill_view(self.stored_skill(slug))
+
     def create_skill(self, body: StudioSkillCreate) -> StudioSkillView:
         slug = validate_skill_slug(body.slug)
         if self.session.exec(select(Skill).where(Skill.slug == slug)).first():
@@ -357,11 +387,7 @@ class SkillService:
         return _skill_view(skill)
 
     def update_skill(self, slug: str, body: StudioSkillUpdate) -> StudioSkillView:
-        skill = self.session.exec(
-            select(Skill).where(Skill.slug == validate_skill_slug(slug))
-        ).first()
-        if not skill:
-            raise ValueError(f"Skill not found: {slug}")
+        skill = self.stored_skill(slug)
         _apply_skill_update(skill, body)
         if not skill.body.strip():
             raise ValueError("Skill body must not be empty")
@@ -371,37 +397,28 @@ class SkillService:
             skill, created_by=body.created_by or "studio-ui", change_note=body.change_note
         )
 
-    def list_skill_versions(self, slug: str) -> list[StudioSkillVersionView]:
-        skill = self.session.exec(
-            select(Skill).where(Skill.slug == validate_skill_slug(slug))
-        ).first()
-        if not skill:
-            raise ValueError(f"Skill not found: {slug}")
+    def _version_steps(self, skill: Skill) -> list[VersionStep]:
         rows = self.session.exec(
             select(SkillVersion)
             .where(SkillVersion.skill_id == skill.id)
-            .order_by(SkillVersion.version.desc())
+            .order_by(col(SkillVersion.version))
         ).all()
-        return [
-            StudioSkillVersionView(
-                version=row.version,
-                created_by=row.created_by,
-                change_note=row.change_note,
-                created_at=row.created_at,
-            )
-            for row in rows
-        ]
+        return list(version_steps(rows, _HISTORY_FIELDS))
+
+    def list_skill_versions(self, slug: str) -> list[StudioSkillVersionView]:
+        """Every version, newest first."""
+        return [_version_view(step) for step in self._version_steps(self.stored_skill(slug))][::-1]
 
     def get_skill_version(self, slug: str, version: int) -> StudioSkillVersionView:
-        skill, row = self._version_row(slug, version)
-        snap = json.loads(row.snapshot_json or "{}")
-        return StudioSkillVersionView(
-            version=row.version,
-            created_by=row.created_by,
-            change_note=row.change_note,
-            created_at=row.created_at,
-            snapshot=_skill_snapshot_view(skill, snap),
-        )
+        skill = self.stored_skill(slug)
+        step = next((s for s in self._version_steps(skill) if s.row.version == version), None)
+        if step is None:
+            raise ValueError(f"Version {version} not found for skill {slug}")
+        view = _version_view(step)
+        view.prompt = step.prompt
+        view.prompt_before = step.prompt_before
+        view.snapshot = _skill_snapshot_view(skill, step.snapshot)
+        return view
 
     def restore_skill_version(
         self, slug: str, version: int, body: StudioSkillRestore | None = None
@@ -432,11 +449,7 @@ class SkillService:
         return _skill_view(skill)
 
     def _version_row(self, slug: str, version: int) -> tuple[Skill, SkillVersion]:
-        skill = self.session.exec(
-            select(Skill).where(Skill.slug == validate_skill_slug(slug))
-        ).first()
-        if not skill:
-            raise ValueError(f"Skill not found: {slug}")
+        skill = self.stored_skill(slug)
         row = self.session.exec(
             select(SkillVersion).where(
                 SkillVersion.skill_id == skill.id, SkillVersion.version == version

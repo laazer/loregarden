@@ -171,6 +171,12 @@ class OperationId(StrEnum):
     #: (`studio_role_file_operations.py`).
     STUDIO_ROLE_FILE_COMPARE = "studio_role_file_compare"
     STUDIO_ROLE_FILE_USE = "studio_role_file_use"
+    #: A skill's use, what of it reaches an agent, and its live text against its file
+    #: (`studio_skill_operations.py`).
+    STUDIO_SKILL_USAGE = "studio_skill_usage"
+    STUDIO_SKILL_PROMPT = "studio_skill_prompt"
+    STUDIO_SKILL_FILE_COMPARE = "studio_skill_file_compare"
+    STUDIO_SKILL_FILE_USE = "studio_skill_file_use"
     #: A workspace's test-time trend, for its Metrics page (`workspace_metrics_operations.py`).
     WORKSPACE_METRICS = "workspace_metrics"
     #: Whether a workspace's own dev server answers, for its dashboard's Preview

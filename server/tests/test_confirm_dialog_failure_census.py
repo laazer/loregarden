@@ -9,7 +9,7 @@ can therefore have its only failure renderer taken away before the request
 answers — which is finding lg-carry-product-3278, and why
 `ReferenceRepoDelete` and `ReferenceSourceDelete` came to report a dismissed
 in-flight failure as a toast. `ReferenceRepoDelete` left with Ticket Studio;
-`ReferenceSourceDelete` remains, and `AgentPromptReplaceDialog` does the same.
+`ReferenceSourceDelete` remains, and `PromptReplaceDialog` does the same.
 
 The amended criterion says *the class, not the instance*: both callers are
 fixed, every call site is censused, and any other site whose only failure
@@ -46,7 +46,7 @@ CENSUS = (
     "components/memory/DiscreditConfirmModal.tsx",
     "components/memory/ProposalsPanel.tsx",
     "components/memory/ReferenceSourceDelete.tsx",
-    "components/studio/AgentPromptReplaceDialog.tsx",
+    "components/studio/PromptReplaceDialog.tsx",
     "components/waiting/TicketWaitingOn.tsx",
 )
 
@@ -140,7 +140,7 @@ def test_only_the_callers_that_report_a_dismissal_suppress(client_src: Path) -> 
     suppressing = [caller.path for caller in census(client_src) if caller.suppresses]
     assert suppressing == [
         "components/memory/ReferenceSourceDelete.tsx",
-        "components/studio/AgentPromptReplaceDialog.tsx",
+        "components/studio/PromptReplaceDialog.tsx",
     ]
     assert all(caller.reports_dismissal for caller in census(client_src) if caller.suppresses), (
         "a suppressing caller must report a dismissed in-flight failure"

@@ -79,9 +79,9 @@ const RETIRED_ARTIFACT_TABS: Record<string, ArtifactTab> = {
   hive: "agents",
 };
 
-export type StudioSection = "agents" | "workflows" | "gates";
+export type StudioSection = "agents" | "workflows" | "gates" | "skills";
 
-export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "gates"];
+export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "gates", "skills"];
 
 export const STUDIO_NEW_RESOURCE = "new";
 
@@ -108,7 +108,7 @@ export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
-const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|gates)(?:\/([^/]+))?/;
+const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|gates|skills)(?:\/([^/]+))?/;
 
 /**
  * A URL segment is whatever the address bar holds, and a bare `%` is not valid
@@ -186,6 +186,15 @@ export function studioAgentPath(slug: string, tab?: string): string {
 /** An agent's Instructions, open on its prompt beside its file. */
 export function studioAgentComparePath(slug: string): string {
   return `${studioAgentPath(slug, "instructions")}&view=compare`;
+}
+
+export function studioSkillPath(slug: string): string {
+  return studioResourcePath("skills", slug);
+}
+
+/** A skill's Instructions, open on its text beside its file. */
+export function studioSkillComparePath(slug: string): string {
+  return `${studioSkillPath(slug)}?tab=instructions&view=compare`;
 }
 
 export function studioAgentNewPath(): string {
@@ -282,6 +291,9 @@ export function studioSectionFromPath(pathname: string): StudioSection {
   }
   if (pathname === "/studio/gates" || pathname.startsWith("/studio/gates/")) {
     return "gates";
+  }
+  if (pathname === "/studio/skills" || pathname.startsWith("/studio/skills/")) {
+    return "skills";
   }
   return "agents";
 }

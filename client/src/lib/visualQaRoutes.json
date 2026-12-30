@@ -18,6 +18,7 @@
   { "name": "studio-agent-rules", "path": "/studio/agents/planner?tab=rules" },
   { "name": "studio-workflows", "path": "/studio/workflows" },
   { "name": "studio-gates", "path": "/studio/gates" },
+  { "name": "studio-skills", "path": "/studio/skills" },
   { "name": "machine", "path": "/machine" },
   { "name": "machine-lanes", "path": "/machine/lanes" },
   { "name": "machine-floor", "path": "/machine/floor" },

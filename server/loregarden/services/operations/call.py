@@ -66,6 +66,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.operations.stage_asks import STAGE_ASKS
 from loregarden.services.operations.studio_role_file_operations import STUDIO_ROLE_FILE_OPERATIONS
+from loregarden.services.operations.studio_skill_operations import STUDIO_SKILL_OPERATIONS
 from loregarden.services.operations.survey_queue import SURVEY_QUEUE
 from loregarden.services.operations.ticket_checkout_release_operations import (
     TICKET_CHECKOUT_RELEASE_OPERATIONS,
@@ -131,6 +132,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *STUDIO_ROLE_FILE_OPERATIONS,
+        *STUDIO_SKILL_OPERATIONS,
         *WORKSPACE_METRICS_OPERATIONS,
         *WORKSPACE_PREVIEW_OPERATIONS,
         *RETRIEVAL_OPERATIONS,
