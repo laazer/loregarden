@@ -11,7 +11,7 @@ jest.mock("../../api/client");
 
 const mockApi = api as jest.Mocked<typeof api>;
 
-const INBOX_ZERO = "Nothing needs you";
+const INBOX_ZERO = "Inbox clear";
 
 function approval(id: string, workspaceSlug: string): Approval {
   return {
@@ -49,7 +49,7 @@ function errorLines(container: HTMLElement): string[] {
  * AC-13. The drawer's `empty` short-circuit used to be `approvalCount === 0 &&
  * notificationCount === 0`, and `usePendingApprovalCount` answered `0` for a
  * cold fetch failure as readily as for an inbox with nothing in it. So a server
- * that was down produced "Nothing needs you": a
+ * that was down produced "Inbox clear": a
  * confident false statement, on the one surface this ticket is named for, that
  * outlived the 9s toast and never mounted the list carrying AC-8's error line.
  *
@@ -61,6 +61,7 @@ function errorLines(container: HTMLElement): string[] {
 describe("ApprovalInboxPanel cold approvals failure", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockApi.tickets.mockResolvedValue([]);
     act(() => useNotificationStore.getState().clear());
     useUiStore.getState().setInboxOpen(true);
   });

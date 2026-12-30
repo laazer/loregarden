@@ -11,7 +11,9 @@ import { Button } from "./ui/Button";
 import { IconCloseButton } from "./IconCloseButton";
 import { InboxSection } from "./inbox/InboxSection";
 import { ApprovalsList, usePendingApprovalCount } from "./inbox/ApprovalsList";
-import { AllClear, NothingYet } from "./garden/GardenState";
+import { InboxClear } from "./inbox/InboxClear";
+import { NothingYet } from "./garden/GardenState";
+import { PaneSkeleton } from "./ui/PaneSkeleton";
 
 function toneAccent(tone: string): string {
   if (tone === "error") return "var(--rdl)";
@@ -120,7 +122,7 @@ export function ApprovalInboxPanel() {
   const notificationCount = notifications.length;
   const totalCount = approvalCount + notificationCount;
   // A cold approvals failure counts as zero, so without the third conjunct a
-  // server that is down renders "Inbox zero — nothing needs your attention":
+  // server that is down renders "Inbox clear":
   // a confident false statement that outlives the toast. Taking the other
   // branch mounts `ApprovalsList`, which reports the failure where the cards
   // would be. A failed refetch over data the drawer already has is not a cold
@@ -168,7 +170,9 @@ export function ApprovalInboxPanel() {
               </Button>
             </div>
           ) : null}
-          {!empty || runWithNoApproval ? (
+          {empty && !approvalsAnswered ? (
+            <PaneSkeleton variant="list" label="Loading the inbox…" />
+          ) : !empty || runWithNoApproval ? (
             <>
               <InboxSection
                 heading="h2"
@@ -256,7 +260,7 @@ export function ApprovalInboxPanel() {
               </InboxSection>
             </>
           ) : (
-            <AllClear title="Nothing needs you" />
+            <InboxClear onLeave={() => setInboxOpen(false)} />
           )}
         </div>
       </aside>

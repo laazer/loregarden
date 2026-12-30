@@ -1,0 +1,25 @@
+/* The clear inbox takes the drawer's whole height, so the plant stands in it
+   rather than at the top of a blank column. */
+.inbox-clear {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding-bottom: 12vh;
+  box-sizing: border-box;
+}
+
+/* The min-height holds the button's place while the count is read, so the plant
+   does not jump when it arrives. */
+.inbox-clear > .garden-state {
+  width: 100%;
+  min-height: 336px;
+  box-sizing: border-box;
+  justify-content: flex-start;
+}
+
+.inbox-clear > .garden-state > .garden-plant {
+  width: min(320px, 100%);
+  height: auto;
+}
