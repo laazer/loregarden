@@ -6,8 +6,8 @@ ticket's work. That decision is the spec's, because the spec is what says
 what this ticket's work *is*. Before this, the reviewer decided by default,
 since "file a ticket and pass" had one outcome: a new ticket.
 
-So before a ticket enters a gate or terminal stage with findings undecided,
-its spec stage is reopened, and only that stage. The spec agent decides each
+So before a ticket enters a gate, a terminal stage or a stage that implements
+with findings undecided, its spec stage is reopened, and only that stage. The spec agent decides each
 finding (`decide_finding`), and its pass is the round's end:
 
 - With no ``AMEND``, the stages after spec stay done and the ticket goes on
@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 
-from loregarden.agents.registry import SPEC_AGENT_ID
+from loregarden.agents.registry import IMPLEMENTER_AGENTS, SPEC_AGENT_ID
 from loregarden.models.domain import (
     FindingDecision,
     OrchestrationRun,
@@ -126,15 +126,30 @@ def _finishing_after_gate(
     )
 
 
+def _implements(stage: WorkflowStageDef) -> bool:
+    """Whether ``stage`` can run an agent that writes the ticket's code."""
+    agents = {stage.agent_id, *(route.agent_id for route in stage.classify_routes)}
+    return bool(agents & IMPLEMENTER_AGENTS)
+
+
 def round_due(
     session: Session, ticket: Ticket, stages: list[WorkflowStageDef], target: WorkflowStageDef
 ) -> bool:
     """Whether ``ticket`` must decide its findings before it enters ``target``.
 
+    A gate or terminal stage, and a stage that runs an implementer: a finding
+    decided only at the gate reopens implement when it is amended, after the
+    rework that could have carried it. In the 30 days to 2026-12-30, 17 of the
+    51 tickets that amended had run implement while the finding was undecided.
+
     Never after the gate passed: those findings are deferred instead
     (`defer_after_gate`), because a signed ticket's scope is settled.
     """
-    if target.stage_type != StageType.GATE and not is_terminal_stage(target):
+    if (
+        target.stage_type != StageType.GATE
+        and not is_terminal_stage(target)
+        and not _implements(target)
+    ):
         return False
     spec = spec_stage(stages)
     if spec is None or spec.order >= target.order:

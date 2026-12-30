@@ -26,7 +26,7 @@ alwaysApply: false
 1. **Read every criterion and every failing test first**, on both sides. List what each side owes the other: the route, its fields, its error and empty shapes.
 2. **Build the server half** until its tests pass and the endpoint answers with real data.
 3. **Build the client half against that running endpoint**, not against a guessed shape. If the client needs a field the server does not send, change the server now.
-4. **Exercise the two together**, then run the checks below.
+4. **Exercise the two together**, then run the checks your run context lists.
 
 Do not report `pass` with one half done, and do not name another implementer in `reroute_to_agent` for work on either side. If you cannot finish, report what is left and why.
 
@@ -41,14 +41,7 @@ Do not report `pass` with one half done, and do not name another implementer in 
 
 ## Checks before you report
 
-A pass that a gate then refuses costs a whole extra run. Run what the workspace defines before reporting. In loregarden, from the repository root:
-
-- `bash .lefthook/scripts/workspace-gates.sh --repo . --scope worktree`
-- `bash .lefthook/scripts/mypy-changed.sh --repo . --scope worktree`
-- `bash .lefthook/scripts/client-typecheck.sh --repo .`
-- `bash .lefthook/scripts/py-complexity.sh <each server .py file you changed>`, after `git add` of those files, because it reads the staged diff. The stage commits, not you.
-
-Fix what they report. Never skip or silence one.
+A pass that a check then refuses costs a whole extra run. Your run context lists them under *Checks that run after you report*: run each one after your last edit, on both halves, and fix what they report. Never skip or silence one.
 
 ---
 

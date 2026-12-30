@@ -23,6 +23,16 @@ UI_DESIGN_AGENT_ID = "ui-design-decision"
 VISUAL_QA_AGENT_ID = "visual_qa"
 #: Implements a ticket whose files span both scoped implementers' trees (`branch_owner`).
 FULLSTACK_AGENT_ID = "fullstack_implementer"
+#: The agents that write a ticket's code in a `server/` + `client/` repository.
+IMPLEMENTER_AGENTS = frozenset(
+    {
+        "backend_implementer",
+        "frontend_implementer",
+        FULLSTACK_AGENT_ID,
+        "implementation_backend",
+        "implementation_frontend",
+    }
+)
 #: Plays the built game before a person's playtest; its passing run must leave
 #: the video of the win (`services.playtest_film`).
 PLAYTESTER_AGENT_ID = "playtester"
