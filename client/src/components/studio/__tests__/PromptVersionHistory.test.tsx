@@ -15,7 +15,8 @@ import { api } from "../../../api/client";
 import { ApiError } from "../../../api/http";
 import type { StudioAgent, StudioAgentVersion } from "../../../api/studioTypes";
 import { useToastStore } from "../../../state/toastStore";
-import { AgentVersionHistory } from "../AgentVersionHistory";
+import { agentPrompt } from "../promptRecord";
+import { PromptVersionHistory } from "../PromptVersionHistory";
 
 jest.mock("../../../api/client", () => ({
   api: {
@@ -70,12 +71,12 @@ const PROMPTS: Record<number, [string | null, string | null]> = {
   6: ["You write short plans.", "You write short plans."],
 };
 
-function renderHistory(props: { agent?: StudioAgent; dirty?: boolean } = {}) {
+function renderHistory({ agent = AGENT, dirty = false }: { agent?: StudioAgent; dirty?: boolean } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return render(<AgentVersionHistory agent={AGENT} dirty={false} {...props} />, { wrapper });
+  return render(<PromptVersionHistory record={agentPrompt(agent)} dirty={dirty} />, { wrapper });
 }
 
 const pick = async (name: RegExp) =>

@@ -1080,6 +1080,18 @@ class RoleFileComparison(SQLModel):
     file_text: str
 
 
+class SkillFileComparison(RoleFileComparison):
+    #: How many of the file's characters a prompt would leave out.
+    file_cut: int
+
+
+class SkillPromptText(SQLModel):
+    """A skill's text as a prompt carries it, split where the cap cuts it."""
+
+    kept: str
+    cut: str
+
+
 class StudioAgentVersionView(SQLModel):
     version: int
     created_by: str = ""
@@ -1135,6 +1147,13 @@ class StudioSkillView(SQLModel):
     pack_id: str | None = None
     pack_commit: str | None = None
     upstream_name: str | None = None
+    #: Relative to `agent_context/`; empty for a skill with no file. None of these four
+    #: is set on a saved version's snapshot.
+    role_file: str = ""
+    role_file_state: RoleFileState | None = None
+    #: Characters once placeholders are filled in, and how many of them a prompt carries.
+    prompt_length: int | None = None
+    prompt_cap: int | None = None
     built_in: bool = False
     read_only: bool = False
     version: int = 1
@@ -1143,10 +1162,17 @@ class StudioSkillView(SQLModel):
 
 
 class StudioSkillVersionView(SQLModel):
+    """As `StudioAgentVersionView`; a skill has no tools to add."""
+
     version: int
     created_by: str = ""
     change_note: str = ""
     created_at: datetime
+    by_person: bool
+    change: VersionChange
+    changed_settings: list[str]
+    prompt: str | None = None
+    prompt_before: str | None = None
     snapshot: StudioSkillView | None = None
 
 

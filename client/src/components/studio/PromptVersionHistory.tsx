@@ -1,5 +1,5 @@
 /**
- * How an agent's prompt came to say what it says. Its versions are a vine, oldest first:
+ * How an agent's prompt or a skill came to say what it says. Its versions are a vine, oldest first:
  * a leaf where the prompt changed, a bud where only settings did. Pick one to read why it
  * was saved and what it changed, or to put it back.
  *
@@ -10,24 +10,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { api, type StudioAgent, type StudioAgentVersion } from "../../api/client";
+import type { PromptVersion } from "../../api/types";
 import { useHeldFailure } from "../../hooks/useHeldFailure";
-import { addedTools, changedSettings, versionDay, versionReason } from "../../lib/agentVersions";
+import { addedTools, changedSettings, versionDay, versionReason } from "../../lib/promptVersions";
 import { LoadFailed, NothingYet } from "../garden/GardenState";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { VineRowNode } from "../vine/VineRow";
-import { AgentPromptReplaceDialog } from "./AgentPromptReplaceDialog";
 import { PromptDiffView } from "./PromptDiffView";
-import { refreshAgent, updatesEffect } from "./roleFile";
-import "./AgentVersionHistory.css";
+import { PROMPT_SOURCES, promptKeys, refreshPrompt, updatesEffect, type PromptRecord } from "./promptRecord";
+import { PromptReplaceDialog } from "./PromptReplaceDialog";
+import "./PromptVersionHistory.css";
 
-function useVersion(slug: string, version: number | null) {
+function useVersion(record: PromptRecord, version: number | null) {
   return useQuery({
     // The failure is drawn where the text would be.
     meta: { suppressErrorToast: true },
-    queryKey: ["studio-agent-version", slug, version],
-    queryFn: () => api.studioAgentVersion(slug, version!),
+    queryKey: promptKeys.version(record, version),
+    queryFn: () => PROMPT_SOURCES[record.kind].version(record.slug, version!),
     enabled: version !== null,
     // A saved version never changes.
     staleTime: Infinity,
@@ -40,7 +40,7 @@ function Vine({
   onPick,
 }: {
   /** Oldest first. */
-  versions: StudioAgentVersion[];
+  versions: PromptVersion[];
   picked: number;
   onPick: (version: number) => void;
 }) {
@@ -75,25 +75,26 @@ function Vine({
   );
 }
 
-function PickedText({ slug, version, full }: { slug: string; version: StudioAgentVersion; full: boolean }) {
-  const detail = useVersion(slug, version.version);
-  const failure = useHeldFailure(detail, `${slug}/${version.version}`);
+function PickedText({ record, version, full }: { record: PromptRecord; version: PromptVersion; full: boolean }) {
+  const detail = useVersion(record, version.version);
+  const failure = useHeldFailure(detail, `${record.slug}/${version.version}`);
   const name = `v${version.version}`;
+  const { textName } = PROMPT_SOURCES[record.kind];
   if (!detail.data) {
     return failure ? (
-      <LoadFailed line what={`Role text for ${name}`} error={failure.error} onRetry={detail.refetch} />
+      <LoadFailed line what={`${textName} for ${name}`} error={failure.error} onRetry={detail.refetch} />
     ) : (
-      <p className="studio-version-note">Loading the role text…</p>
+      <p className="studio-version-note">Loading the {textName.toLowerCase()}…</p>
     );
   }
   const { prompt, prompt_before: before } = detail.data;
-  if (prompt == null) return <p className="studio-version-note">{name} was saved without its role text.</p>;
+  if (prompt == null) return <p className="studio-version-note">{name} was saved without its {textName.toLowerCase()}.</p>;
   if (full || version.change === "first") {
     return (
       <pre
         className="studio-version-body scroll-focus-ring"
         role="group"
-        aria-label={`Role text for ${name}`}
+        aria-label={`${textName} for ${name}`}
         tabIndex={0}
       >
         {prompt}
@@ -113,56 +114,57 @@ function PickedText({ slug, version, full }: { slug: string; version: StudioAgen
 }
 
 interface Props {
-  agent: StudioAgent;
+  record: PromptRecord;
   /** The editor holds edits a restore would drop. */
   dirty: boolean;
 }
 
 function RestoreDialog({
-  agent,
+  record,
   dirty,
   version,
   open,
   onClose,
 }: Props & { version: number | null; open: boolean; onClose: () => void }) {
   const client = useQueryClient();
-  const detail = useVersion(agent.slug, open ? version : null);
+  const source = PROMPT_SOURCES[record.kind];
+  const detail = useVersion(record, open ? version : null);
   const file = useQuery({
     meta: { suppressErrorToast: true },
-    queryKey: ["studio-agent-role-file", agent.slug],
-    queryFn: () => api.studioAgentRoleFile(agent.slug),
-    enabled: open && agent.built_in,
+    queryKey: promptKeys.file(record),
+    queryFn: () => source.compare(record.slug),
+    enabled: open && record.built_in,
   });
   const prompt = detail.data?.prompt;
   const known = prompt != null && !file.isPending;
   return (
-    <AgentPromptReplaceDialog
+    <PromptReplaceDialog
       open={open}
-      agent={agent}
+      record={record}
       title={`Restore v${version}?`}
       confirmLabel={`Restore v${version}`}
       dirty={dirty}
       consequences={[
-        `Its prompt, settings and tools go back to v${version}, saved as a new version.`,
-        known ? updatesEffect(agent, prompt, file.data?.file_text) : null,
+        `Its ${source.restores} go back to v${version}, saved as a new version.`,
+        known ? updatesEffect(record, prompt, file.data?.file_text) : null,
       ]}
-      replace={() => api.restoreStudioAgentVersion(agent.slug, version!)}
+      replace={() => source.restore(record.slug, version!)}
       onDone={() => {
         onClose();
-        void refreshAgent(client, agent.slug);
+        void refreshPrompt(client, record);
       }}
       onClose={onClose}
     />
   );
 }
 
-function Versions({ agent, dirty, versions }: Props & { versions: StudioAgentVersion[] }) {
+function Versions({ record, dirty, versions }: Props & { versions: PromptVersion[] }) {
   const [chosen, setChosen] = useState<number | null>(null);
   const [full, setFull] = useState(false);
   // The version stays named while the dialog plays its close.
   const [restoring, setRestoring] = useState<{ version: number | null; open: boolean }>({ version: null, open: false });
 
-  const head = agent.version ?? versions[0].version;
+  const head = record.version ?? versions[0].version;
   const automatic = versions.filter((version) => version.change === "tools");
   const grown = versions.filter((version) => version.change !== "tools").reverse();
   const picked =
@@ -215,7 +217,7 @@ function Versions({ agent, dirty, versions }: Props & { versions: StudioAgentVer
                 {restore(picked.version)}
               </span>
             </div>
-            <PickedText slug={agent.slug} version={picked} full={full} />
+            <PickedText record={record} version={picked} full={full} />
           </div>
         </>
       ) : null}
@@ -237,7 +239,7 @@ function Versions({ agent, dirty, versions }: Props & { versions: StudioAgentVer
         </details>
       ) : null}
       <RestoreDialog
-        agent={agent}
+        record={record}
         dirty={dirty}
         version={restoring.version}
         open={restoring.open}
@@ -247,22 +249,22 @@ function Versions({ agent, dirty, versions }: Props & { versions: StudioAgentVer
   );
 }
 
-export function AgentVersionHistory({ agent, dirty }: Props) {
+export function PromptVersionHistory({ record, dirty }: Props) {
   const versions = useQuery({
     // The failure is drawn where the rows would be, so a toast would say it twice.
     meta: { suppressErrorToast: true },
-    queryKey: ["studio-agent-versions", agent.slug],
-    queryFn: () => api.studioAgentVersions(agent.slug),
+    queryKey: promptKeys.versions(record),
+    queryFn: () => PROMPT_SOURCES[record.kind].versions(record.slug),
   });
-  const failure = useHeldFailure(versions, agent.slug);
+  const failure = useHeldFailure(versions, record.slug);
   return (
-    <section className="studio-record-section" aria-labelledby="agent-version-history">
-      <h3 id="agent-version-history" className="studio-record-section-title">
+    <section className="studio-record-section" aria-labelledby="version-history">
+      <h3 id="version-history" className="studio-record-section-title">
         Version history
       </h3>
       {versions.data ? (
         versions.data.length ? (
-          <Versions key={agent.slug} agent={agent} dirty={dirty} versions={versions.data} />
+          <Versions key={record.slug} record={record} dirty={dirty} versions={versions.data} />
         ) : (
           <NothingYet line title="No versions yet. Saving an edit makes the first." action={null} />
         )

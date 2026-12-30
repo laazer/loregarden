@@ -162,7 +162,7 @@ export const API_WRITE_COVERAGE = {
   uploadBaxterChatAttachment: { kind: "not_agent_driven", reason: CONVERSATION },
   stopBaxterChatTurn: { kind: "not_agent_driven", reason: CONVERSATION },
 
-  // Studio: agents and workflows
+  // Studio: agents, skills and workflows
   previewStudioAgent: { kind: "not_a_write", reason: DRAFT },
   generateStudioAgent: { kind: "not_a_write", reason: DRAFT },
   createStudioAgent: { kind: "human_only", reason: OVERSIGHT },
@@ -170,6 +170,9 @@ export const API_WRITE_COVERAGE = {
   deleteStudioAgent: { kind: "human_only", reason: OVERSIGHT },
   adoptStudioAgentRoleFile: { kind: "human_only", reason: OVERSIGHT },
   restoreStudioAgentVersion: { kind: "human_only", reason: OVERSIGHT },
+  updateStudioSkill: { kind: "human_only", reason: OVERSIGHT },
+  adoptStudioSkillFile: { kind: "human_only", reason: OVERSIGHT },
+  restoreStudioSkillVersion: { kind: "human_only", reason: OVERSIGHT },
   generateStudioWorkflow: { kind: "not_a_write", reason: DRAFT },
   createStudioWorkflow: { kind: "human_only", reason: OVERSIGHT },
   updateStudioWorkflow: { kind: "human_only", reason: OVERSIGHT },

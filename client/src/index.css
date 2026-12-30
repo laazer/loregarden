@@ -832,6 +832,7 @@ textarea::placeholder {
 .studio-subtabs {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 11px 24px;
@@ -861,6 +862,18 @@ textarea::placeholder {
   border-color: var(--bd2);
   background: var(--bg2);
   color: var(--tx);
+}
+
+/* Every section stays in view on a phone, on one line. */
+@media (max-width: 640px) {
+  .studio-subtabs {
+    gap: 2px;
+    padding-inline: 12px;
+  }
+
+  .studio-subtab {
+    padding-inline: 9px;
+  }
 }
 
 .studio-body {

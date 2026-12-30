@@ -7,6 +7,8 @@ import { AgentEditor } from "../components/studio/AgentEditor";
 import { AgentIndex } from "../components/studio/AgentIndex";
 import { NewAgentDialog } from "../components/studio/NewAgentDialog";
 import { NewWorkflowDialog } from "../components/studio/NewWorkflowDialog";
+import { SkillEditor } from "../components/studio/SkillEditor";
+import { SkillIndex } from "../components/studio/SkillIndex";
 import { WorkflowEditor } from "../components/studio/WorkflowEditor";
 import { WorkflowIndex } from "../components/studio/WorkflowIndex";
 import { PageTopbar } from "../components/TopbarPageSlot";
@@ -28,6 +30,7 @@ const SECTIONS = [
   ["agents", "Agents", "Agent Studio"],
   ["workflows", "Workflows", "Workflow Studio"],
   ["gates", "Gates", "Gate Studio"],
+  ["skills", "Skills", "Skill Studio"],
 ] as const;
 
 export function StudioPage() {
@@ -56,6 +59,21 @@ export function StudioPage() {
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
   const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: api.workspaces });
 
+  const onSkills = tab === "skills";
+  const skills = useQuery({
+    queryKey: ["studio-skills"],
+    queryFn: api.studioSkills,
+    enabled: onSkills,
+    meta: { suppressErrorToast: true },
+  });
+  const skillUsage = useQuery({
+    queryKey: ["studio-skill-usage"],
+    queryFn: api.studioSkillUsage,
+    enabled: onSkills,
+    meta: { suppressErrorToast: true },
+  });
+  const skill = onSkills && resourceSlug ? skills.data?.find((item) => item.slug === resourceSlug) : undefined;
+
   // Inherit the app-wide active workspace so Gate Studio opens on the workspace
   // the user is already working in, not the first in the list.
   // "all" has no single active workspace, so fall back to the first one.
@@ -79,6 +97,9 @@ export function StudioPage() {
       navigateToStudio("workflows", true);
     }
   }, [tab, resourceSlug, workflows.data]);
+  useEffect(() => {
+    if (onSkills && studioResourceId && skills.data && !skill) navigateToStudio("skills", true);
+  }, [onSkills, studioResourceId, skills.data, skill]);
 
   const body = () => {
     if (tab === "gates") {
@@ -90,6 +111,14 @@ export function StudioPage() {
           onRetryWorkspaces={() => workspaces.refetch()}
           activeWorkspaceSlug={activeWorkspaceSlug}
         />
+      );
+    }
+    if (onSkills) {
+      // The index also draws an editor's loading and failure: both are the list's.
+      return skill ? (
+        <SkillEditor key={skill.slug} skill={skill} usage={skillUsage} />
+      ) : (
+        <SkillIndex skills={skills} usage={skillUsage} />
       );
     }
     if (showAgentIndex) {

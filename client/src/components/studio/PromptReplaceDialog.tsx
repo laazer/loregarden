@@ -5,11 +5,11 @@
 
 import { useMutation } from "@tanstack/react-query";
 
-import type { StudioAgent } from "../../api/types";
 import { describeError, errorStatus } from "../../state/toastStore";
 import { useDismissedInFlightFailure } from "../../hooks/useDismissedInFlightFailure";
 import { failureReason } from "../../lib/failureReason";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import type { PromptRecord } from "./promptRecord";
 
 /** A refusal is the server explaining itself; anything else is a failure to say plainly. */
 function whyNot(error: unknown): string {
@@ -18,7 +18,7 @@ function whyNot(error: unknown): string {
 
 interface Props {
   open: boolean;
-  agent: StudioAgent;
+  record: PromptRecord;
   title: string;
   confirmLabel: string;
   consequences: (string | null)[];
@@ -29,9 +29,9 @@ interface Props {
   onClose: () => void;
 }
 
-export function AgentPromptReplaceDialog({
+export function PromptReplaceDialog({
   open,
-  agent,
+  record,
   title,
   confirmLabel,
   consequences,
@@ -59,7 +59,7 @@ export function AgentPromptReplaceDialog({
   return (
     <ConfirmDialog
       open={open}
-      eyebrow={agent.name}
+      eyebrow={record.name}
       title={title}
       description={
         <ul className="agent-replace-lines">

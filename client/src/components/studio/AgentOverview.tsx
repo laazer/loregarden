@@ -15,7 +15,8 @@ import { ticketPath } from "../../lib/appNavigation";
 import { formatRelativeAge } from "../../lib/timestamps";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
-import { AgentVersionHistory } from "./AgentVersionHistory";
+import { agentPrompt } from "./promptRecord";
+import { PromptVersionHistory } from "./PromptVersionHistory";
 import { LoadFailed, NothingYet } from "../garden/GardenState";
 import "./AgentOverview.css";
 
@@ -197,7 +198,7 @@ export function AgentOverview({ agent, record, dirty, onEdit }: Props) {
           </section>
         </div>
       </div>
-      <AgentVersionHistory agent={agent} dirty={dirty} />
+      <PromptVersionHistory record={agentPrompt(agent)} dirty={dirty} />
     </>
   );
 }
