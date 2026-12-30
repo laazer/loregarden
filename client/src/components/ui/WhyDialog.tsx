@@ -20,6 +20,7 @@ export function WhyDialog({
   text,
   trigger,
   compact = true,
+  className,
   children,
 }: {
   /** The button's accessible name, which must contain the visible text. Name the thing it is about. */
@@ -31,6 +32,7 @@ export function WhyDialog({
   /** Visible button text. Defaults to "Why"; a fallback-gap names the adapter. Alias of `text`. */
   trigger?: string;
   compact?: boolean;
+  className?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -45,6 +47,8 @@ export function WhyDialog({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
+        className={className}
+        title={shown}
         onClick={() => setOpen(true)}
       >
         {shown}

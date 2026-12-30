@@ -58,7 +58,13 @@ function StoppedBy({ row }: { row: AgentRuleRow }) {
         const adapter = adapterTitle(gap.adapter);
         const label = `Does not hold on ${adapter}`;
         return (
-          <WhyDialog key={gap.adapter} label={label} title={row.stopped_by} trigger={label}>
+          <WhyDialog
+            key={gap.adapter}
+            label={label}
+            title={row.stopped_by}
+            trigger={label}
+            className="agent-rules-gap"
+          >
             {gap.reason}
           </WhyDialog>
         );
@@ -83,6 +89,7 @@ function BrokenCell({
         variant="plain"
         className="agent-rules-count"
         aria-label={breaksButtonName(count)}
+        title={row.broken_label}
         disabled={open}
         onClick={() => onOpen(row)}
       >

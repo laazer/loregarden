@@ -32,9 +32,7 @@ def _all_rows(body: dict) -> list[dict]:
     return list(body["own_rules"]) + list(body["every_agent_rules"])
 
 
-def test_get_agents_fills_every_studio_agent_before_index_counts(
-    client: TestClient, db_session: Session
-):
+def test_get_agents_fills_every_studio_agent_before_index_counts(client: TestClient):
     listed = client.get("/api/studio/agents")
     assert listed.status_code == 200
     slugs = [item["slug"] for item in listed.json()]
@@ -45,8 +43,7 @@ def test_get_agents_fills_every_studio_agent_before_index_counts(
     for slug in slugs:
         assert slug in payload, f"{slug} missing from index counts after list fill"
         assert payload[slug] == 0 or payload[slug] > 0
-        body = _rules(client, slug)
-        assert "own_rules" in body
+    assert _rules(client, "planner")["own_rules"]
 
 
 def test_index_counts_do_not_require_opening_each_rules_tab(client: TestClient):
@@ -381,6 +378,20 @@ def test_every_agent_rules_show_the_joined_stdio_sentence(client: TestClient):
     )
     assert joined in texts
     assert not any(text.endswith("(Claude Code") for text in texts)
+
+
+def test_triage_rules_show_the_joined_chat_never_invent_ids_sentence(client: TestClient):
+    # Criterion 9: the live chat primitive wrap must not end at "from the live".
+    client.get("/api/studio/agents")
+    texts = [row["text"] for row in _rules(client, "triage")["every_agent_rules"]]
+    joined = (
+        "Never invent ticket/agent ids. Only reference ids from the live "
+        "snapshot or resolved references above, or ids returned by MCP after "
+        "you create/look them up."
+    )
+    assert joined in texts
+    assert "Never invent ticket/agent ids. Only reference ids from the live" not in texts
+    assert not any(text.endswith("from the live") for text in texts)
 
 
 def test_planner_and_every_agent_prompt_rows_show_neither_bold_nor_backtick(

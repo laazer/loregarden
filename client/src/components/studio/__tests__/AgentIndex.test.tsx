@@ -17,6 +17,10 @@
  *   4 fails most at · 5 last run
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
@@ -451,5 +455,24 @@ describe("the keyboard and the one action control", () => {
     renderIndex();
 
     expect(within(table()).getAllByRole("row")).toHaveLength(AGENTS.length + 1);
+  });
+
+  it("keeps sort labels on one line so Last run cannot squeeze at 1024px", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../StudioIndex.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*white-space:\s*nowrap/);
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*overflow:\s*hidden/);
+    expect(css).toMatch(/\.studio-index-sort\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
+  it("keeps Mostly and Fails most at wide enough that a rung name does not break mid-word", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../AgentIndex.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.agent-index-category\s*\{[^}]*min-width:\s*6\.5rem/);
+    expect(css).toMatch(/\.agent-index-category\s*\{[^}]*overflow-wrap:\s*break-word/);
   });
 });
