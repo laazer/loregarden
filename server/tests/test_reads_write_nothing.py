@@ -584,6 +584,12 @@ def _mcp_args(ids: dict[str, str]) -> dict[McpTool, dict[str, str]]:
     }
 
 
+@pytest.mark.slow(
+    reason="calls every read-only MCP tool; loregarden_doctor alone took 2.28s of the 3.02s "
+    "loop on 2026-12-29 because landed_files_reach_base spent 1.55s on 60 prod-shape "
+    "landings whose SHAs the throwaway workspace repo cannot read. The same test on "
+    "main took 3.11s with doctor at 2.31s"
+)
 def test_every_read_only_mcp_tool_writes_nothing(world, reader, isolated_db) -> None:
     args = _mcp_args(world.ids)
     assert set(args) == set(READ_ONLY_MCP_TOOLS), "a read-only tool has no call here"
