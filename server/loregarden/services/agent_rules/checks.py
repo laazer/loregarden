@@ -87,13 +87,8 @@ def checks_on(session: Session, slug: str) -> list[GivenCheck]:
 
 
 def give_checks(session: Session, run: AgentRun) -> None:
-    """Record on a new run the checks it runs under. The caller commits both.
-
-    Reading them must not flush the run: a dispatch that lost the race for its key
-    has to collide in `commit_keyed_run`, which hands back the winner's run.
-    """
-    with session.no_autoflush:
-        given = checks_on(session, run.agent_id)
+    """Record on a new run the checks it runs under. The caller commits both."""
+    given = checks_on(session, run.agent_id)
     if given:
         session.add(AgentRunRuleChecks(run_id=run.id, checks_json=_GIVEN.dump_json(given).decode()))
 

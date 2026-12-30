@@ -37,7 +37,6 @@ from loregarden.models.domain.agent_rules_tables import (
 from loregarden.services.agent_rules.check_match import broken_by
 from loregarden.services.agent_rules.check_spec import CheckSpec, forbidden
 from loregarden.services.agent_rules.checks import GivenCheck, given_checks
-from loregarden.services.agent_rules.matcher import forget_run
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.requeue import superseded_by_requeue
@@ -273,12 +272,10 @@ def _break_of(session: Session, run: AgentRun, check: GivenCheck) -> RuleBreak |
 def _breaks(session: Session, runs: list[AgentRun]) -> list[tuple[AgentRun, RuleBreak]]:
     found: list[tuple[AgentRun, RuleBreak]] = []
     for run in runs:
-        forget_run(run)
         for check in given_checks(session, run):
             broken = _break_of(session, run, check)
             if broken is not None:
                 found.append((run, broken))
-        forget_run(run)  # what it read belongs to this session
     return found
 
 

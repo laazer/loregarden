@@ -416,9 +416,10 @@ class RunStartMixin(WorkflowInstanceMixin):
             covered_stage_keys_json=covered_json,
         )
         self.session.add(run)
-        give_checks(self.session, run)
         if (
-            kept := commit_keyed_run(self.session, ticket, run, surface=dispatch_surface)
+            kept := commit_keyed_run(
+                self.session, ticket, run, surface=dispatch_surface, record_with=give_checks
+            )
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)

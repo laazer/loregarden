@@ -16,12 +16,11 @@ from loregarden.services.agent_rules.check_spec import CheckSpec, forbidden
 from loregarden.services.agent_rules.checks import given_checks
 from loregarden.services.agent_rules.matcher import (
     MatchOutcome,
+    MatchRead,
     PathRun,
     attributed_paths,
     called_tool,
     changed_by,
-    first_tool_call_at,
-    parsed_transcript,
     session_of,
     ticket_siblings,
     written_names,
@@ -43,13 +42,13 @@ def _restored(run: AgentRun) -> set[str]:
         return set()
 
 
-def _files(spec: CheckSpec, run: AgentRun, settling: bool) -> list[str] | None:
+def _files(spec: CheckSpec, run: AgentRun, read: MatchRead, settling: bool) -> list[str] | None:
     if run.changed_paths_recorded_at is None:
         return None
     session = session_of(run)
     siblings = ticket_siblings(session, run) if settling and session is not None else None
     restored = _restored(run)
-    paths = attributed_paths(run, siblings)
+    paths = attributed_paths(run, read, siblings)
     if siblings and session is not None:
         paths = [*paths, *_nobodys(spec, run, siblings, session, set(paths))]
     return forbidden(spec, [path for path in paths if path not in restored])
@@ -71,7 +70,7 @@ def _nobodys(
             for sibling in siblings
             if path in changed_by(sibling) and (other := session.get(AgentRun, sibling.id))
         ]
-        if not any(path in written_names(lane) for lane in lanes) and all(
+        if not any(path in written_names(lane, MatchRead()) for lane in lanes) and all(
             _keeps_from(session, lane, path) for lane in lanes
         ):
             found.append(path)
@@ -87,9 +86,9 @@ def _keeps_from(session: Session, run: AgentRun, path: str) -> bool:
     )
 
 
-def _commands(spec: CheckSpec, run: AgentRun) -> list[str] | None:
+def _commands(spec: CheckSpec, run: AgentRun, read: MatchRead) -> list[str] | None:
     """Every command issued counts, a refused one too: the agent broke the rule."""
-    parsed = parsed_transcript(run)
+    parsed = read.parsed(run)
     if parsed.empty:
         return None
     walk = Walk(run.start_repo_path, nothing_on_disk)
@@ -104,32 +103,38 @@ def _commands(spec: CheckSpec, run: AgentRun) -> list[str] | None:
     return broken
 
 
-def _required_tools(spec: CheckSpec, run: AgentRun, settling: bool) -> list[str] | None:
+def _required_tools(
+    spec: CheckSpec, run: AgentRun, read: MatchRead, settling: bool
+) -> list[str] | None:
     session = session_of(run)
     if session is None:
         return None
     # Calls were not always recorded. They are now, so a run that just ended can be asked.
-    recording_since = None if settling else first_tool_call_at(session)
+    recording_since = None if settling else read.calls_began(session)
     if recording_since and run.started_at and comparable_utc(run.started_at) < recording_since:
         return None
-    return [tool for tool in spec.patterns if not called_tool(session, run, tool)]
+    return [tool for tool in spec.patterns if not called_tool(session, run, tool, read)]
 
 
-def broken_by(spec: CheckSpec, run: AgentRun, *, settling: bool = False) -> list[str] | None:
+def broken_by(
+    spec: CheckSpec, run: AgentRun, read: MatchRead | None = None, *, settling: bool = False
+) -> list[str] | None:
     """What of ``run`` breaks ``spec``: files, commands, or tools never called.
 
     Empty when nothing does; None when the run left no record to judge.
     ``settling`` judges a run that has just ended, by its own ticket's runs alone.
+    Pass one ``read`` when judging many.
     """
+    read = read or MatchRead()
     if spec.kind is RuleCheckKind.FILES:
-        return _files(spec, run, settling)
+        return _files(spec, run, read, settling)
     if spec.kind is RuleCheckKind.COMMANDS:
-        return _commands(spec, run)
-    return _required_tools(spec, run, settling)
+        return _commands(spec, run, read)
+    return _required_tools(spec, run, read, settling)
 
 
-def check_outcome(spec: CheckSpec, run: AgentRun) -> MatchOutcome:
-    broken = broken_by(spec, run)
+def check_outcome(spec: CheckSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
+    broken = broken_by(spec, run, read)
     if broken is None:
         return MatchOutcome.UNJUDGEABLE
     return MatchOutcome.BROKE if broken else MatchOutcome.CLEAN
