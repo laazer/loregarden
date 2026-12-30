@@ -1,0 +1,64 @@
+/* The search that adding a rule starts from, in place of the Rules tables. */
+
+.rule-finder {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 680px;
+}
+
+.rule-finder .rule-finder-new,
+.rule-finder-more {
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.rule-finder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rule-finder .rule-finder-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rule-finder .rule-finder-choice:hover,
+.rule-finder .rule-finder-choice:focus-visible {
+  background: var(--bg2);
+}
+
+/* Some rules run to a page: the form shows all of the one picked. */
+.rule-finder-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--tx);
+  font-size: var(--fs-body);
+}
+
+.rule-finder-who,
+.rule-finder-blocks {
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.rule-finder-blocks {
+  font-family: var(--mono);
+}

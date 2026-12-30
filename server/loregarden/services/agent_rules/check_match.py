@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
-from loregarden.agents.rule_command_guard import Walk, broken_pattern, nothing_on_disk
+from loregarden.agents.rule_command_guard import Walk, first_break, nothing_on_disk
 from loregarden.models.domain import AgentRun, comparable_utc
 from loregarden.models.domain.agent_rules_tables import AgentRunRuleChecks, RuleCheckKind
 from loregarden.services.agent_rules.check_spec import CheckSpec, forbidden
@@ -97,8 +97,8 @@ def _commands(spec: CheckSpec, run: AgentRun, read: MatchRead) -> list[str] | No
     for _call, command in parsed.commands:
         # Whether a shell stays where a `cd` left it is the CLI's own affair, and the
         # record does not say. A `cd` into a throwaway repository gets the benefit.
-        if broken_pattern(walk, spec.patterns, command, here):
-            broken.append(command)
+        if found := first_break(walk, spec.patterns, command, here):
+            broken.append(found.command)
         here = walk.left_in or run.start_repo_path
     return broken
 

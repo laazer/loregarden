@@ -100,9 +100,14 @@ def _choices(session: Session, args: AgentSlug, _caller: Caller):
 
 
 def _add(session: Session, args: AddRuleArgs, _caller: Caller):
-    return add_rule(
+    added = add_rule(
         session, args.slug, text=args.text, every_agent=args.every_agent, spec=args.spec()
-    ).model_dump()
+    )
+    rule = rule_for(session, args.slug, added.rule_id)
+    return {
+        "rule": agent_rule_row(session, args.slug, rule).model_dump(),
+        "prompt_version": added.prompt_version,
+    }
 
 
 def _try(session: Session, args: TryCheckArgs, _caller: Caller):

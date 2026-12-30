@@ -99,10 +99,13 @@ import type {
   AgentRunRecord,
   AgentRunStats,
   AgentRuleBreakIndex,
+  AgentRuleAdded,
   AgentRuleBreaksPayload,
   AgentRuleCheckBody,
+  AgentRuleChoices,
   AgentRuleRow,
   AgentRulesPayload,
+  AgentRuleTried,
   WorkflowUsageStats,
   StudioGeneratedAgent,
   StudioGeneratedWorkflow,
@@ -871,6 +874,18 @@ export const api = {
   studioAgentRuleBreakIndex: () => request<AgentRuleBreakIndex>("/api/studio/agent-rule-breaks"),
   studioAgentRules: (slug: string) =>
     request<AgentRulesPayload>(`/api/studio/agents/${encodeURIComponent(slug)}/rules`),
+  studioAgentRuleChoices: (slug: string) =>
+    request<AgentRuleChoices>(`/api/studio/agents/${encodeURIComponent(slug)}/rule-choices`),
+  addStudioAgentRule: (slug: string, body: AgentRuleCheckBody) =>
+    request<AgentRuleAdded>(`/api/studio/agents/${encodeURIComponent(slug)}/rules`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  tryStudioAgentRuleCheck: (slug: string, body: Omit<AgentRuleCheckBody, "text">) =>
+    request<AgentRuleTried>(`/api/studio/agents/${encodeURIComponent(slug)}/rules/try`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   saveStudioAgentRuleCheck: (slug: string, ruleId: string, body: AgentRuleCheckBody) =>
     request<AgentRuleRow>(ruleCheckPath(slug, ruleId), { method: "PUT", body: JSON.stringify(body) }),
   turnOffStudioAgentRuleCheck: (slug: string, ruleId: string) =>

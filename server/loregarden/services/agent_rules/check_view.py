@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from textwrap import shorten
+
 from loregarden.agents.cli_hook_settings import STASH_GUARD_UNSUPPORTED
 from loregarden.models.domain import AgentRun, CliAdapter
 from loregarden.models.domain.agent_rules_tables import (
@@ -90,4 +92,6 @@ def told(spec: CheckSpec, run: AgentRun, broken: list[str]) -> str:
     if spec.kind is RuleCheckKind.REQUIRED_TOOL:
         return f"Did not call {first}{more}"
     refused = "Blocked by a rule set in Agent Studio" in stdout_of(run)
-    return f"{'Was refused' if refused else 'Ran'} {first}{more}"
+    # A command's message can run to a page; the page it is shown on links the run.
+    ran = shorten(first, 160, placeholder="…")
+    return f"{'Was refused' if refused else 'Ran'} {ran}{more}"

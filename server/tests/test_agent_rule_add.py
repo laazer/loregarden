@@ -110,7 +110,7 @@ def test_adding_a_rule_turns_it_on_and_writes_it_into_the_prompt(
     row = next(
         one
         for one in client.get(PLANNER).json()["own_rules"]
-        if one["id"] == added.json()["rule_id"]
+        if one["id"] == added.json()["rule"]["id"]
     )
     assert row["check"]["enabled"] and row["stopped_by"] == "Sent back to the agent"
 
@@ -133,7 +133,7 @@ def test_an_added_rule_is_a_copy(client: TestClient, db_session: Session):
     text = _check(client, db_session, "verifier")
     added = client.post(PLANNER, json={**NEW, "text": text}).json()
     edited = client.put(
-        f"{PLANNER}/{added['rule_id']}/check",
+        f"{PLANNER}/{added['rule']['id']}/check",
         json={**NEW, "text": "Changed here", "patterns": ["other/"]},
     )
     assert edited.status_code == 200, edited.text
@@ -190,6 +190,21 @@ def test_trying_a_check_lists_the_runs_it_would_have_caught_and_saves_nothing(
     every = client.post(f"{PLANNER}/try", json={**push, "every_agent": True}).json()
     assert (len(every["runs"]), every["measured_count"]) == (2, 3)
     assert not [one for one in client.get(PLANNER).json()["own_rules"] if one["check"]]
+
+
+def test_a_caught_run_names_the_one_command_out_of_its_script(
+    client: TestClient, db_session: Session
+):
+    ws = workspace(db_session)
+    for script in (
+        'cd /repo\ngit commit -m "a page of words"\ntimeout 9 git push -u origin x 2>&1 | tail -3',
+        f"npm test && git push {'word ' * 90}",
+    ):
+        ended_run(db_session, ws.id, agent_id="planner", stdout=bash_transcript(script))
+    push = {**TRY, "kind": "commands", "patterns": ["git push"], "on_break": "refuse"}
+    did = sorted(run["did"] for run in client.post(f"{PLANNER}/try", json=push).json()["runs"])
+    assert did[0].startswith("Ran git push -u origin x") and "tail" not in did[0]
+    assert did[1].startswith("Ran git push word") and did[1].endswith("…") and len(did[1]) < 170
 
 
 def test_trying_reads_the_newest_runs_and_says_how_many(

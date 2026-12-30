@@ -3,7 +3,14 @@
  * Display only — matching past runs stays on the server.
  */
 
-import type { AgentRuleRow, AgentRulesPayload } from "../../api/studioTypes";
+import type {
+  AgentRuleCheck,
+  AgentRuleRow,
+  AgentRulesPayload,
+  AgentRuleTried,
+  RuleBreakAction,
+  RuleCheckKind,
+} from "../../api/studioTypes";
 import type { SortDirection } from "../../lib/indexSort";
 
 export const RULES_PAGE = 50;
@@ -28,6 +35,55 @@ export function breaksButtonName(count: number): string {
 export function gapLabel(adapter: string): string {
   if (adapter === "chat") return "Does not hold in chat";
   return `Does not hold on ${adapter.charAt(0).toUpperCase()}${adapter.slice(1)}`;
+}
+
+/** What a check of each kind keeps an agent to, before the names it lists. */
+export const PATTERNS_LABEL: Record<RuleCheckKind, string> = {
+  files: "May not change",
+  commands: "May not run",
+  required_tool: "Must use",
+};
+
+export const ACTION_LABEL: Record<RuleBreakAction, string> = {
+  send_back: "Send it back to the agent",
+  refuse: "Refuse the command",
+  ask: "Ask me",
+  record: "Only record it",
+};
+
+export function blocksLabel(check: Pick<AgentRuleCheck, "kind" | "patterns" | "exceptions">): string {
+  const except = check.exceptions.length ? ` except ${check.exceptions.join(", ")}` : "";
+  return `${PATTERNS_LABEL[check.kind]} ${check.patterns.join(", ")}${except}`;
+}
+
+export function namesLabel(names: readonly string[]): string {
+  if (names.length > 3) return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
+}
+
+/** As the server compares two rules: spacing and case aside, the same words. */
+export function sameRuleText(a: string, b: string): boolean {
+  const plain = (text: string) => text.trim().split(/\s+/).join(" ").toLowerCase();
+  return plain(a) === plain(b);
+}
+
+/** Whether a rule answers a search: by its words, who has it, or what its check names. */
+export function matchesChoice(
+  rule: { text: string; agents?: readonly string[]; check?: Pick<AgentRuleCheck, "patterns"> | null },
+  query: string,
+): boolean {
+  const plain = (text: string) => text.toLowerCase().replaceAll("`", "");
+  const all = plain([rule.text, ...(rule.agents ?? []), ...(rule.check?.patterns ?? [])].join(" "));
+  return plain(query).split(/\s+/).every((word) => all.includes(word));
+}
+
+/** How a check did on past runs. Runs that left no record are not runs it passed. */
+export function triedLabel({ runs, measured_count, ended_count, read_count }: AgentRuleTried): string {
+  if (!ended_count) return "Not measured: no run has ended yet";
+  if (!measured_count) return "Not measured: no past run left a record of this";
+  const newest = read_count < ended_count ? "newest " : "";
+  const caught = runs.length ? `Would have caught ${runs.length}` : "Would have caught none";
+  return `${caught} of the ${newest}${measured_count.toLocaleString()} ${measured_count === 1 ? "run" : "runs"}`;
 }
 
 export function matchesRuleFilter(row: AgentRuleRow, query: string): boolean {

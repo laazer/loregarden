@@ -9,6 +9,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import { ApiError } from "../../api/http";
 import type {
+  AgentRuleCheck,
   AgentRuleCheckBody,
   AgentRuleRow,
   AgentRulesPayload,
@@ -20,15 +21,23 @@ import { pushToast } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Textarea } from "../ui/Textarea";
-import { withSavedRule } from "./agentRules";
+import { ACTION_LABEL, PATTERNS_LABEL, sameRuleText, withSavedRule } from "./agentRules";
+import { refreshPrompt } from "./promptRecord";
 import { RuleGaps } from "./RuleGaps";
+import { RuleTryDialog } from "./RuleTryDialog";
 import "./RuleCheckForm.css";
 
 type FieldName = "text" | "patterns" | "exceptions";
 
+interface Problem {
+  field: FieldName | null;
+  message: string;
+  /** The rule that is in the way, when one is. */
+  ruleId?: string;
+}
+
 interface KindCopy {
   label: string;
-  patterns: string;
   empty: string;
   example: string;
   actions: RuleBreakAction[];
@@ -37,54 +46,73 @@ interface KindCopy {
 const KINDS: Record<RuleCheckKind, KindCopy> = {
   files: {
     label: "Files it changes",
-    patterns: "May not change",
     empty: "Name the files.",
     example: "client/src/test/\n*.lock",
     actions: ["send_back", "ask", "record"],
   },
   commands: {
     label: "Commands it runs",
-    patterns: "May not run",
     empty: "Name a command.",
     example: "git push\nnpm publish",
     actions: ["refuse", "ask", "record"],
   },
   required_tool: {
     label: "Tools it must use",
-    patterns: "Must use",
     empty: "Name a tool.",
     example: "loregarden_find_code",
     actions: ["send_back", "ask", "record"],
   },
 };
 
-const ACTIONS: Record<RuleBreakAction, string> = {
-  send_back: "Send it back to the agent",
-  refuse: "Refuse the command",
-  ask: "Ask me",
-  record: "Only record it",
-};
-
 const linesOf = (text: string) => text.split("\n").filter((line) => line.trim());
 
 /** The field a refused save names, and what is wrong with it. */
-function refusedField(error: unknown): { field: FieldName | null; message: string } | null {
+function refusedField(error: unknown): Problem | null {
   if (!(error instanceof ApiError) || error.status !== 422) return null;
-  const detail = error.detail as { field?: string; message?: string } | null | undefined;
+  const detail = error.detail as { field?: string; message?: string; rule_id?: string } | null | undefined;
   if (!detail || typeof detail.message !== "string") return null;
   const field = (["text", "patterns", "exceptions"] as const).find((name) => name === detail.field);
-  return { field: field ?? null, message: detail.message };
+  return { field: field ?? null, message: detail.message, ruleId: detail.rule_id };
+}
+
+/** A rule to write a check for: one the agent has, or one about to be added. */
+export interface RuleDraft {
+  /** Null until it is added. */
+  id: string | null;
+  text: string;
+  check?: AgentRuleCheck | null;
+  /** The prompt says these words already, so adding them leaves it as it is. */
+  inPrompt?: boolean;
 }
 
 interface Props {
   slug: string;
   agentName: string;
-  rule: AgentRuleRow;
+  rule: RuleDraft;
   gaps: AgentRulesPayload["check_gaps"];
-  onDone: () => void;
+  backLabel?: string;
+  onBack: () => void;
+  onOpenRule: (ruleId: string) => void;
+  /** What writing an added rule into the prompt changes. */
+  promptEffect?: string;
+  /** Why the prompt cannot be written to now, or null. */
+  promptBlocked?: string | null;
+  /** Leaves the form, for the rule that was saved if one was. */
+  onDone: (savedId?: string) => void;
 }
 
-export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
+export function RuleCheckForm({
+  slug,
+  agentName,
+  rule,
+  gaps,
+  backLabel = "← Rules",
+  onBack,
+  onOpenRule,
+  promptEffect,
+  promptBlocked,
+  onDone,
+}: Props) {
   const id = useId();
   const qc = useQueryClient();
   const check = rule.check ?? null;
@@ -97,57 +125,98 @@ export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
   const [exceptions, setExceptions] = useState(check?.exceptions.join("\n") ?? "");
   const [picked, setPicked] = useState<RuleBreakAction>(check?.on_break ?? "send_back");
   const [everyAgent, setEveryAgent] = useState(check?.every_agent ?? false);
-  const [problem, setProblem] = useState<{ field: FieldName | null; message: string } | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [trying, setTrying] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const patternsRef = useRef<HTMLTextAreaElement>(null);
   const exceptionsRef = useRef<HTMLTextAreaElement>(null);
   const fields = { text: textRef, patterns: patternsRef, exceptions: exceptionsRef };
   const copy = KINDS[kind];
+  const goesInPrompt = rule.id === null && !(rule.inPrompt && sameRuleText(text, rule.text));
   const onBreak = copy.actions.includes(picked) ? picked : copy.actions[0];
 
   useEffect(() => textRef.current?.focus(), []);
 
-  const refuse = (field: FieldName | null, message: string) => {
-    setProblem({ field, message });
+  const refuse = (field: FieldName | null, message: string, ruleId?: string) => {
+    setProblem({ field, message, ruleId });
     if (field) fields[field].current?.focus();
   };
 
   const write = useMutation({
     // Said beside the button that failed, with what was typed still in the form.
     meta: { suppressErrorToast: true },
-    mutationFn: (body: AgentRuleCheckBody | null) =>
-      body
-        ? api.saveStudioAgentRuleCheck(slug, rule.id, body)
-        : api.turnOffStudioAgentRuleCheck(slug, rule.id),
-    onSuccess: (saved, body) => {
+    mutationFn: async (body: AgentRuleCheckBody | null): Promise<{ saved: AgentRuleRow; promptVersion?: number | null }> => {
+      if (rule.id === null) {
+        if (!body) throw new Error("A rule that is not added has no check to turn off.");
+        const added = await api.addStudioAgentRule(slug, body);
+        return { saved: added.rule, promptVersion: added.prompt_version };
+      }
+      return {
+        saved: body
+          ? await api.saveStudioAgentRuleCheck(slug, rule.id, body)
+          : await api.turnOffStudioAgentRuleCheck(slug, rule.id),
+      };
+    },
+    onSuccess: ({ saved, promptVersion }, body) => {
       qc.setQueryData<AgentRulesPayload>(["studio-agent-rules", slug], (rules) => rules && withSavedRule(rules, saved));
       // Every agent's, since a check can cover them all.
       void qc.invalidateQueries({ queryKey: ["studio-agent-rules"] });
       void qc.invalidateQueries({ queryKey: ["studio-agent-rule-breaks"] });
-      pushToast({ tone: "success", title: body ? "On from the next run." : "Turned off." });
-      onDone();
+      void qc.invalidateQueries({ queryKey: ["studio-agent-rule-choices"] });
+      if (promptVersion) void refreshPrompt(qc, { kind: "agent", slug });
+      const on = promptVersion ? `On from the next run. Added to the prompt as v${promptVersion}.` : "On from the next run.";
+      pushToast({ tone: "success", title: body ? on : "Turned off." });
+      onDone(saved.id);
     },
     onError: (error) => {
       const refused = refusedField(error);
-      if (refused) refuse(refused.field, refused.message);
+      if (refused) refuse(refused.field, refused.message, refused.ruleId);
       else refuse(null, `Not saved: ${failureReason(error)}`);
     },
   });
 
-  const submit = () => {
-    if (write.isPending) return;
+  const attempt = useMutation({
+    meta: { suppressErrorToast: true },
+    mutationFn: (body: Omit<AgentRuleCheckBody, "text">) => api.tryStudioAgentRuleCheck(slug, body),
+    onError: (error) => {
+      const refused = refusedField(error);
+      if (!refused) return; // the dialog says it, with a retry
+      setTrying(false);
+      refuse(refused.field, refused.message);
+    },
+  });
+
+  /** The check as typed, or null once the field that lacks something is named. */
+  const typedCheck = (): Omit<AgentRuleCheckBody, "text"> | null => {
     const lines = linesOf(patterns[kind] ?? "");
-    if (!text.trim()) return refuse("text", "Write the rule.");
-    if (!lines.length) return refuse("patterns", copy.empty);
+    if (!lines.length) {
+      refuse("patterns", copy.empty);
+      return null;
+    }
     setProblem(null);
-    write.mutate({
-      text,
+    return {
       kind,
       patterns: lines,
       exceptions: kind === "files" ? linesOf(exceptions) : [],
       on_break: onBreak,
       every_agent: everyAgent,
-    });
+    };
+  };
+
+  const submit = () => {
+    if (write.isPending) return;
+    if (!text.trim()) return refuse("text", "Write the rule.");
+    const typed = typedCheck();
+    if (!typed) return;
+    if (goesInPrompt && promptBlocked) return refuse(null, promptBlocked);
+    write.mutate({ text, ...typed });
+  };
+
+  const tryIt = () => {
+    const typed = typedCheck();
+    if (!typed) return;
+    setTrying(true);
+    attempt.mutate(typed);
   };
 
   const fieldProps = (name: FieldName) => ({
@@ -193,8 +262,8 @@ export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
         submit();
       }}
     >
-      <Button variant="plain" className="studio-record-back rule-check-back" onClick={onDone}>
-        ← Rules
+      <Button variant="plain" className="studio-record-back rule-check-back" onClick={onBack}>
+        {backLabel}
       </Button>
       {check?.problem ? (
         <p className="rl-warn" role="alert">
@@ -239,12 +308,12 @@ export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
         </div>
       </div>
       <div className="rule-check-pair">
-        {lines("patterns", copy.patterns, patterns[kind] ?? "", (value) => setPatterns({ ...patterns, [kind]: value }), copy.example)}
+        {lines("patterns", PATTERNS_LABEL[kind], patterns[kind] ?? "", (value) => setPatterns({ ...patterns, [kind]: value }), copy.example)}
         {kind === "files" ? lines("exceptions", "Except", exceptions, setExceptions) : null}
       </div>
       <fieldset className="rule-check-choices">
         <legend className="studio-field-label">When it breaks the rule</legend>
-        {copy.actions.map((action) => radio("action", ACTIONS[action], onBreak === action, () => setPicked(action)))}
+        {copy.actions.map((action) => radio("action", ACTION_LABEL[action], onBreak === action, () => setPicked(action)))}
       </fieldset>
       <fieldset className="rule-check-choices rule-check-choices--row">
         <legend className="studio-field-label">Applies to</legend>
@@ -252,6 +321,7 @@ export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
         {radio("scope", "Every agent", everyAgent, () => setEveryAgent(true))}
         {onBreak === "record" ? null : <RuleGaps gaps={gaps?.[kind] ?? []} title={copy.label} />}
       </fieldset>
+      {goesInPrompt && promptEffect ? <p className="agent-save-effect">{promptEffect}</p> : null}
       <div className="rule-check-actions">
         {/* aria-disabled, not disabled: a disabled button drops the focus that pressed it. */}
         <Button variant="primary" type="submit" aria-disabled={write.isPending || undefined}>
@@ -262,15 +332,30 @@ export function RuleCheckForm({ slug, agentName, rule, gaps, onDone }: Props) {
             Turn off
           </Button>
         ) : null}
-        <Button variant="secondary" disabled={write.isPending} onClick={onDone}>
+        <Button variant="secondary" disabled={write.isPending} onClick={() => onDone()}>
           Cancel
+        </Button>
+        <Button variant="secondary" disabled={write.isPending} onClick={tryIt}>
+          Try on past runs…
         </Button>
         {problem ? (
           <p id={`${id}-problem`} className="rl-warn" role="alert">
-            {problem.message}
+            {problem.message}{" "}
+            {problem.ruleId ? (
+              <Button variant="plain" className="rule-check-open" onClick={() => onOpenRule(problem.ruleId!)}>
+                Open it
+              </Button>
+            ) : null}
           </p>
         ) : null}
       </div>
+      <RuleTryDialog
+        open={trying}
+        tried={attempt.data}
+        error={attempt.error}
+        onRetry={async () => tryIt()}
+        onClose={() => setTrying(false)}
+      />
     </form>
   );
 }
