@@ -9,11 +9,16 @@ import {
   findTicketTreeNode,
   parentTypesForChild,
 } from "../lib/parentTicketTree";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 import { workItemTypeLabel } from "../lib/workItemHierarchy";
 import { collectExpandableIds, findAncestorIds, TicketTree } from "./TicketTree";
+import { LoadFailed, NoMatches, NothingYet } from "./garden/GardenState";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 import { Input } from "./ui/Input";
+
+/** One array while nothing has loaded: a new one per render re-ran the expand effect forever. */
+const NO_NODES: TicketTreeNode[] = [];
 
 export interface ParentTicketSelection {
   id: string;
@@ -70,6 +75,7 @@ export function ParentTicketSelector({
   });
 
   const searchQuery = useQuery({
+    meta: { suppressErrorToast: true },
     queryKey: ["ticket-tree", workspaceSlug, "parent-selector-search", search.trim()],
     queryFn: () =>
       api.ticketTree({
@@ -79,8 +85,13 @@ export function ParentTicketSelector({
     enabled: !!workspaceSlug && open,
   });
 
-  const baseTree = treeQuery.data ?? [];
-  const activeTree = search.trim() ? (searchQuery.data ?? []) : baseTree;
+  const searching = search.trim() !== "";
+  // The read whose rows are on screen; the other one failing changes nothing here.
+  const shownQuery = searching ? searchQuery : treeQuery;
+  const failure = usePolledReadFailure(shownQuery, searching ? search.trim() : "", shownQuery.data !== undefined).blocking;
+
+  const baseTree = treeQuery.data ?? NO_NODES;
+  const activeTree = search.trim() ? (searchQuery.data ?? NO_NODES) : baseTree;
 
   const filteredTree = useMemo(
     () => filterTreeEligibleParents(activeTree, allowedTypes),
@@ -126,6 +137,7 @@ export function ParentTicketSelector({
 
   const childLabel = childWorkItemType ? workItemTypeLabel(childWorkItemType).toLowerCase() : "work item";
   const allowedLabel = [...allowedTypes].map((type) => workItemTypeLabel(type).toLowerCase()).join(", ");
+  const parentNoun = allowedLabel.replaceAll(", ", " or ");
 
   const confirmSelection = () => {
     if (!selectablePending || !pendingNode) return;
@@ -188,14 +200,20 @@ export function ParentTicketSelector({
           />
 
           <div className="parent-ticket-selector-tree">
-            {treeQuery.isLoading || (search.trim() && searchQuery.isLoading) ? (
+            {failure ? (
+              <LoadFailed line what="Tickets" error={failure.error} onRetry={shownQuery.refetch} />
+            ) : shownQuery.isLoading ? (
               <p className="modal-hint">Loading ticket tree…</p>
             ) : filteredTree.length === 0 ? (
-              <p className="modal-hint">
-                {search.trim()
-                  ? "No matching parents found."
-                  : `No valid parent ${allowedLabel} in this workspace.`}
-              </p>
+              searching ? (
+                <NoMatches
+                  line
+                  title={`No ${parentNoun} matches “${search.trim()}”`}
+                  onClear={() => setSearch("")}
+                />
+              ) : (
+                <NothingYet line title={`No ${parentNoun} in this workspace to put it under`} action={null} />
+              )
             ) : (
               <TicketTree
                 nodes={filteredTree}

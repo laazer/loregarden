@@ -17,12 +17,17 @@ export function WhyDialog({
   label,
   title,
   subtitle,
+  text = "Why",
+  compact = true,
   children,
 }: {
-  /** The button's accessible name; it only shows "Why". Name the thing it is about. */
+  /** The button's accessible name, which must contain `text`. Name the thing it is about. */
   label: string;
   title: string;
   subtitle?: string;
+  /** What the button shows. */
+  text?: string;
+  compact?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -32,13 +37,13 @@ export function WhyDialog({
     <>
       <Button
         variant="secondary"
-        compact
+        compact={compact}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
         onClick={() => setOpen(true)}
       >
-        Why
+        {text}
       </Button>
       <ModalShell open={open} onDismiss={close} labelledBy={titleId} panelClassName="modal-panel-wide">
         <div className="modal-header">

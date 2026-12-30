@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import type { TicketSummary } from "../../api/types";
 import { useDebounced } from "../../hooks/useDebounced";
 import { ticketStateLabel } from "../../lib/ticketStates";
+import { GardenMark } from "../garden/GardenArt";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 
@@ -37,6 +38,8 @@ export function PrerequisitePicker({
   const [open, setOpen] = useState(false);
   const query = useDebounced(value.trim(), SEARCH_DEBOUNCE_MS);
   const results = useQuery({
+    // The failure is drawn where the rows would be, so a toast would say it twice.
+    meta: { suppressErrorToast: true },
     queryKey: ["prerequisite-search", query],
     queryFn: () => api.tickets({ search: query, limit: RESULTS }),
     enabled: query.length >= 2,
@@ -100,7 +103,13 @@ export function PrerequisitePicker({
       </div>
       {expanded ? (
         <ul id={listId} role="listbox" aria-label="Matching tickets" className="prereq-picker-list">
-          {results.isFetching && options.length === 0 ? (
+          {results.isError && !results.data ? (
+            // No retry button: leaving the box closes this list, and the next letter searches again.
+            <li className="prereq-picker-note prereq-picker-note--mark" role="alert">
+              <GardenMark plant="wilted" />
+              The search didn’t load. Press Enter to add “{query}” as an id.
+            </li>
+          ) : results.isFetching && options.length === 0 ? (
             <li className="prereq-picker-note">Searching…</li>
           ) : options.length === 0 ? (
             <li className="prereq-picker-note">

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type TicketTreeNode, type WorkItemType } from "../api/client";
 import { DashboardActiveTickets } from "../components/DashboardActiveTickets";
 import { Button } from "../components/ui/Button";
+import { LoadFailed, NoMatches, NothingYet } from "../components/garden/GardenState";
+import { StaleReadNotice } from "../components/ui/StaleReadNotice";
 import { TicketPaneFilters } from "../components/TicketPaneFilters";
 import { findAncestorIds, TicketTree } from "../components/TicketTree";
 import { AddWorkspaceFlow } from "../components/workspaces/AddWorkspaceFlow";
@@ -12,9 +14,11 @@ import { ImportTicketsFlow } from "../components/dashboard/ImportTicketsFlow";
 import { PaneHideButton } from "../components/dashboard/PaneHideButton";
 import { TicketPaneViewControls } from "../components/dashboard/TicketPaneViewControls";
 import { archivedWorkspaceSlugs, withoutArchivedWorkspaces } from "../lib/archivedWorkspaces";
+import { filteredEmptyTitle, hasWorkItemFilters } from "../lib/filteredEmptyTitle";
 import { canHaveChildren } from "../lib/workItemHierarchy";
 import { navigateToTicket } from "../lib/useAppNavigation";
 import { useUiStore, type PaneId } from "../state/uiStore";
+import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
 import { useExpandSearchMatches } from "../hooks/useExpandSearchMatches";
 
 /** Stable while the tree loads, so memos keyed on it do not recompute every render. */
@@ -75,6 +79,8 @@ export function Dashboard() {
   const wsParam = workspace === "all" ? undefined : workspace;
 
   const ticketTree = useQuery({
+    // The failure is drawn where the rows would be, so a toast would say it twice.
+    meta: { suppressErrorToast: true },
     queryKey: ["ticket-tree", workspace, stateFilters, blockedOnFilters, typeFilters, search],
     queryFn: () =>
       api.ticketTree({
@@ -153,6 +159,22 @@ export function Dashboard() {
     return acc;
   }, {});
 
+  const treeFailure = usePolledReadFailure(
+    ticketTree,
+    JSON.stringify([workspace, stateFilters, blockedOnFilters, typeFilters, search]),
+    ticketTree.data !== undefined,
+  );
+  const workspaceName =
+    workspace === "all" ? null : (activeWorkspaces.find((ws) => ws.slug === workspace)?.name ?? workspace);
+  const filters = { search, types: typeFilters, states: stateFilters, blockedOn: blockedOnFilters, workspaceName };
+  const filterCount = [search.trim(), typeFilters.length, stateFilters.length, blockedOnFilters.length].filter(Boolean).length;
+  const clearFilters = () => {
+    setSearch("");
+    clearTypeFilters();
+    clearStateFilters();
+    clearBlockedOnFilters();
+  };
+
   const expandedSet = useMemo(() => new Set(expandedTicketIds), [expandedTicketIds]);
 
   return (
@@ -167,7 +189,7 @@ export function Dashboard() {
               archivedCount={archivedSlugs.size}
               loadState={workspaces.status === "success" ? "ready" : workspaces.status}
               selected={workspace}
-              allTicketCount={flatTickets.length}
+              allTicketCount={ticketTree.data ? flatTickets.length : undefined}
               workflowTemplates={workflowTemplates.data}
               fill
               hideDisabled={!bothPanes}
@@ -190,7 +212,7 @@ export function Dashboard() {
               <div className="tickets-pane-title-row">
                 <div className="tickets-pane-heading">
                   <span className="pane-title">Work items</span>
-                  <span className="count-pill">{flatTickets.length}</span>
+                  {ticketTree.data ? <span className="count-pill">{flatTickets.length}</span> : null}
                 </div>
                 <TicketPaneViewControls />
               </div>
@@ -241,8 +263,17 @@ export function Dashboard() {
                 onClearBlockedOn={clearBlockedOnFilters}
               />
             </div>
+            {treeFailure.stale ? (
+              <StaleReadNotice
+                lead="These work items may be out of date."
+                error={treeFailure.stale.error}
+                fallback="The server did not answer."
+              />
+            ) : null}
             <div className={ticketDensity === "cards" ? "scroll-list lg-primitive-ticket-list--v6" : "scroll-list"}>
-              {ticketTree.isPending ? (
+              {treeFailure.blocking ? (
+                <LoadFailed what="Work items" error={treeFailure.blocking.error} onRetry={ticketTree.refetch} />
+              ) : ticketTree.isPending ? (
                 <div className="empty-tree" aria-busy="true">Loading work items…</div>
               ) : visibleTree.length ? (
                 <TicketTree
@@ -254,15 +285,21 @@ export function Dashboard() {
                   onAddChild={openCreateSubTicket}
                   presentation={ticketDensity === "cards" ? "v6" : "compact"}
                 />
-              ) : search.trim() ? (
-                <div className="empty-tree">
-                  <p>No work item&apos;s title or id contains “{search.trim()}”.</p>
-                  <Button variant="secondary" compact onClick={() => setSearch("")}>
-                    Clear the filter
-                  </Button>
-                </div>
+              ) : hasWorkItemFilters(filters) ? (
+                <NoMatches
+                  title={filteredEmptyTitle(filters)}
+                  clearLabel={filterCount > 1 ? "Clear the filters" : undefined}
+                  onClear={clearFilters}
+                />
               ) : (
-                <div className="empty-tree">No work items match filters</div>
+                <NothingYet
+                  title={workspaceName ? `No work items in ${workspaceName} yet` : "No work items yet"}
+                  action={
+                    <Button variant="primary" onClick={() => setCreateRequest({ workspaceSlug: scopedSlug, parent: null })}>
+                      New work item
+                    </Button>
+                  }
+                />
               )}
             </div>
           </main>
