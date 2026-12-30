@@ -30,11 +30,11 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.agent_rules_tables import AgentRuleCheck, AgentRuleSourceKind
 from loregarden.models.domain.chat_rail_enums import ChatSurface
-from loregarden.services.agent_rules.checks import checked_rule_ids, release_rules
+from loregarden.services.agent_rules.checks import PROMPT_KINDS, checked_rule_ids, release_rules
 from loregarden.services.agent_rules.extract import (
     extract_obligation_lines,
-    is_reviewer_only,
     prompt_rewrite_map,
+    prompt_stopped,
 )
 from loregarden.services.agent_scope import AGENT_PATH_SCOPES
 from loregarden.services.instruction_chain.reach import HARNESS_REACH
@@ -85,11 +85,6 @@ def _adapters(workspace: Workspace | None) -> set[str]:
     names = {workspace.cli_adapter} if workspace.cli_adapter else set()
     names.update(entry.adapter.value for entry in parse_chain(workspace))
     return {name for name in names if name}
-
-
-def _prompt_stopped(text: str) -> tuple[str, bool]:
-    reviewer = is_reviewer_only(text)
-    return ("Needs a reviewer" if reviewer else "Nothing", reviewer)
 
 
 def _add_rule(
@@ -266,7 +261,7 @@ def _fill_checkout_files(session: Session, seen: set[tuple[bool, str, str, str]]
         return
     for path in _checkout_files(root, adapters or {adapter.value for adapter in CliAdapter}):
         for line in extract_obligation_lines(_read_text(path)):
-            stopped, reviewer = _prompt_stopped(line)
+            stopped, reviewer = prompt_stopped(line)
             _add_rule(
                 session,
                 every_agent=True,
@@ -287,13 +282,6 @@ def chat_only_embed_texts() -> frozenset[str]:
     return frozenset(chat - stage)
 
 
-_PROMPT_KINDS = frozenset(
-    {
-        AgentRuleSourceKind.ROLE_BODY,
-        AgentRuleSourceKind.EVERY_AGENT_EMBED,
-        AgentRuleSourceKind.CHECKOUT_FILE,
-    }
-)
 _PROMPT_REPAIR_STAMP: dict[str, frozenset[tuple[str, str]]] = {}
 _EMPTY_OWN_ATTEMPT: dict[tuple[str, str], tuple[str, str, str]] = {}
 
@@ -317,7 +305,7 @@ def _prompt_repair_stamp(session: Session) -> tuple[str, frozenset[tuple[str, st
     stamp = frozenset(
         (row.id, row.text)
         for row in session.exec(select(AgentRule)).all()
-        if row.source_kind in _PROMPT_KINDS
+        if row.source_kind in PROMPT_KINDS
     )
     return url, stamp
 
@@ -325,9 +313,9 @@ def _prompt_repair_stamp(session: Session) -> tuple[str, frozenset[tuple[str, st
 def _repair_reviewer_flags(session: Session) -> None:
     """Recompute Needs a reviewer from stored prompt text after a classifier fix."""
     for row in session.exec(select(AgentRule)).all():
-        if row.source_kind not in _PROMPT_KINDS:
+        if row.source_kind not in PROMPT_KINDS:
             continue
-        stopped, reviewer = _prompt_stopped(row.text)
+        stopped, reviewer = prompt_stopped(row.text)
         if row.reviewer_only == reviewer and row.stopped_by == stopped:
             continue
         row.reviewer_only = reviewer
@@ -379,7 +367,7 @@ def _dedup_prompt_rows(session: Session) -> None:
     kept: dict[tuple[bool, str, str, str], AgentRule] = {}
     checked = checked_rule_ids(session)
     for row in session.exec(select(AgentRule)).all():
-        if row.source_kind not in _PROMPT_KINDS:
+        if row.source_kind not in PROMPT_KINDS:
             continue
         key = (row.every_agent, row.agent_slug, str(row.source_kind), _norm(row.text))
         prior = kept.get(key)
@@ -402,14 +390,14 @@ def _repair_prompt_texts(session: Session) -> None:
     )
     checkout_map = _checkout_rewrite_map(session)
     for row in session.exec(select(AgentRule)).all():
-        if row.source_kind not in _PROMPT_KINDS:
+        if row.source_kind not in PROMPT_KINDS:
             continue
         mapping = _source_rewrite_map(session, row, agents, embed_map, checkout_map)
         repaired = mapping.get(_norm(row.text), mapping.get(row.text, ""))
         if not repaired or repaired == row.text:
             continue
         row.text = repaired
-        stopped, reviewer = _prompt_stopped(repaired)
+        stopped, reviewer = prompt_stopped(repaired)
         row.stopped_by = stopped
         row.reviewer_only = reviewer
         session.add(row)
@@ -447,7 +435,7 @@ def _fill_every_agent(session: Session, seen: set[tuple[bool, str, str, str]]) -
             blobs.append(_chat_embed_text())
         for blob in blobs:
             for line in extract_obligation_lines(blob):
-                stopped, reviewer = _prompt_stopped(line)
+                stopped, reviewer = prompt_stopped(line)
                 _add_rule(
                     session,
                     every_agent=True,
@@ -525,7 +513,7 @@ def _fill_own(session: Session, agent: StudioAgent, seen: set[tuple[bool, str, s
     if _has_own_rows(session, agent.slug):
         return
     for line in extract_obligation_lines(agent.role_body or ""):
-        stopped, reviewer = _prompt_stopped(line)
+        stopped, reviewer = prompt_stopped(line)
         _add_rule(
             session,
             every_agent=False,

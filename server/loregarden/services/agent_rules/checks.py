@@ -21,6 +21,7 @@ from loregarden.models.domain.agent_rules_tables import (
     RuleCheckKind,
 )
 from loregarden.services.agent_rules.check_spec import CheckSpec, RuleCheckInvalid, checked_spec
+from loregarden.services.agent_rules.extract import prompt_stopped
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
@@ -28,6 +29,14 @@ logger = logging.getLogger(__name__)
 
 #: Rules the server's own code holds. A check cannot replace, weaken or name one.
 BUILT_IN_SOURCES = frozenset({AgentRuleSourceKind.GUARD, AgentRuleSourceKind.FOLDER_LIMIT})
+#: Rules read out of a prompt, whose own words say whether a reviewer must judge them.
+PROMPT_KINDS = frozenset(
+    {
+        AgentRuleSourceKind.ROLE_BODY,
+        AgentRuleSourceKind.EVERY_AGENT_EMBED,
+        AgentRuleSourceKind.CHECKOUT_FILE,
+    }
+)
 _LINES = TypeAdapter(list[str])
 
 
@@ -159,6 +168,8 @@ def save_check(
     if text != rule.text:
         _refuse_duplicate(session, rule, slug, text)
         rule.text = text
+        if rule.source_kind in PROMPT_KINDS:
+            rule.stopped_by, rule.reviewer_only = prompt_stopped(text)
         session.add(rule)
     scope = "" if every_agent else slug
     check = checks_for(session, slug).get(rule.id)
