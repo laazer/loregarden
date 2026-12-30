@@ -1,5 +1,5 @@
 import type { StudioAgentVersion } from "../../api/types";
-import { addedTools, versionReason } from "../agentVersions";
+import { addedTools, versionReason } from "../promptVersions";
 
 function version(extra: Partial<StudioAgentVersion>): StudioAgentVersion {
   return {

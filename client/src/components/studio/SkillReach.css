@@ -1,0 +1,91 @@
+.skill-reach {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.skill-reach.is-large {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.skill-reach-bar {
+  flex: none;
+  display: flex;
+  width: 130px;
+  height: 8px;
+}
+
+.is-large > .skill-reach-bar {
+  width: 100%;
+  height: 16px;
+}
+
+.skill-reach-kept {
+  border-radius: 3px;
+  background: var(--grn);
+}
+
+/* What is lost is an outline: it is in the skill and not in the prompt. */
+.skill-reach-cut {
+  box-sizing: border-box;
+  margin-left: 2px;
+  border: 1px dashed var(--red);
+  border-radius: 3px;
+}
+
+.skill-reach-lost {
+  color: var(--rdl);
+}
+
+.skill-reach-whole {
+  color: var(--txm);
+}
+
+.skill-index-stages {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+@media (max-width: 640px) {
+  .skill-reach:not(.is-large) > .skill-reach-bar {
+    width: 90px;
+  }
+}
+
+/* The skill as an agent gets it, and past the break what it does not get. */
+.skill-prompt-text {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-prompt-text.is-cut {
+  color: var(--txl);
+}
+
+.skill-prompt-break {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  color: var(--rdl);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.skill-prompt-break::before,
+.skill-prompt-break::after {
+  content: "";
+  flex: 1 0 16px;
+  border-top: 2px dashed color-mix(in srgb, var(--red) 55%, transparent);
+}
+
+.skill-prompt-jump {
+  align-self: flex-start;
+}
