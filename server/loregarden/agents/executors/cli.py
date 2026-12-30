@@ -39,6 +39,8 @@ from loregarden.agents.executors.run_evidence import (
     run_paths_before,
 )
 from loregarden.agents.executors.stage_turn import spawn_stage_turn
+from loregarden.agents.finish_checks_context import HEADING as FINISH_CHECKS_HEADING
+from loregarden.agents.finish_checks_context import build_finish_checks_context
 from loregarden.agents.group_context import build_group_steps_block
 from loregarden.agents.mcp_context import (
     CONTROL_PLANE_MODULE_CAP,
@@ -1128,6 +1130,14 @@ class CliAgentExecutor:
                 build_verified_locations_context(self.session, ticket, workspace, repo_root, run),
                 cap=settings.verified_locations_block_chars,
                 truncations=truncations,
+            ),
+            # Agents that write code only (`CODE_WRITING_AGENTS`): the hook and
+            # the gate run after they report, when a failure costs a whole run.
+            titled_block(
+                FINISH_CHECKS_HEADING,
+                build_finish_checks_context(
+                    self.session, ticket, workspace, repo_root, run, template_stages
+                ),
             ),
             # What a deterministic gate already asserts, what it does not, and
             # which risk classes this diff carries. Review lanes only
