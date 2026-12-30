@@ -103,6 +103,7 @@ from loregarden.services.github_push_on_edit import start_push_worker
 from loregarden.services.github_sync_scheduler import start_github_sync_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
 from loregarden.services.instance_idle import start_instance_idle_loop
+from loregarden.services.instance_memory import start_instance_memory_loop
 from loregarden.services.integration_branch_moves import enable_ref_logs_in_workspaces
 from loregarden.services.interrupted_releases import finish_interrupted_releases
 from loregarden.services.local_instances import register_main
@@ -252,6 +253,8 @@ def _start_background_loops() -> list[asyncio.Task]:
         # A sandbox shares main's instance registry; two sweeps would race, and
         # the sandbox's snapshot cannot say which runs are live.
         start_instance_idle_loop(),
+        # The same registry and the same reason: main watches every launched instance.
+        start_instance_memory_loop(),
         # The same reason: a sandbox shares main's repositories, so its sweep
         # would remove the real worktrees on a picture of a database copy.
         start_worktree_sweep_loop(),

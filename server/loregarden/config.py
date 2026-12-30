@@ -158,6 +158,13 @@ class Settings(BaseSettings):
     instance_idle_stop_minutes: float = 30.0
     #: How often the idle instance sweep runs. Non-positive is off.
     instance_idle_sweep_seconds: float = 60.0
+    #: A launched branch instance whose whole process tree uses more physical memory than
+    #: this is killed (`services/instance_memory.py`), with the reason on its record. Main
+    #: servers peak near 1.2 GB; one runaway preview reached 56 GB. Non-positive is off.
+    instance_memory_limit_mb: float = 4096.0
+    #: How often that is measured. That runaway gained about 3 GB a minute, so seconds,
+    #: not minutes. Non-positive is off.
+    instance_memory_check_seconds: float = 5.0
     #: Files a map-bounded pass is assigned; one entry over it is still assigned whole.
     reference_survey_pass_file_budget: int = 60
     # Push-on-edit: how often the worker drains edited tickets (0 disables the
