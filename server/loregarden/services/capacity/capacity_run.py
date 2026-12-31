@@ -180,6 +180,8 @@ class CapacityRequest:
     #: counts. Zero waits only for an immediate grant.
     stall_seconds: float = DEFAULT_STALL_SECONDS
     ttl_seconds: int | None = None
+    #: How long the command should take, for the board. It limits nothing.
+    expected_seconds: int | None = None
     workspace_id: str | None = None
     #: Nest under this lease: draw on its grant first, never wait in line.
     parent_lease_id: str | None = None
@@ -249,6 +251,7 @@ def acquire(
             memory_mb=memory_mb,
             pool=request.pool,
             ttl_seconds=request.ttl_seconds,
+            expected_seconds=request.expected_seconds,
             workspace_id=request.workspace_id,
             holder_pid=os.getpid(),
         )
@@ -270,6 +273,7 @@ def acquire(
         cpus=cpus,
         memory_mb=memory_mb,
         ttl_seconds=request.ttl_seconds,
+        expected_seconds=request.expected_seconds,
         holder_kind=DockerHolderKind.AD_HOC,
         workspace_id=request.workspace_id,
         holder_pid=os.getpid(),

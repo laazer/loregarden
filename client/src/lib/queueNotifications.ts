@@ -65,6 +65,15 @@ export function queueEventToToast(event: QueueEvent): ToastInput {
     };
   }
 
+  if (event.type === "time_limit_extended") {
+    const progress = event.data?.progress ? ` (${event.data.progress})` : "";
+    return {
+      tone: "warning",
+      title: "Test time limit extended",
+      message: `${event.data?.label ?? "A test run"} passed its time limit but is still finishing tests${progress}, so it keeps running.`,
+    };
+  }
+
   return {
     tone: "error",
     title: "Queue error",

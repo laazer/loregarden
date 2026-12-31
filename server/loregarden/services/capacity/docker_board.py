@@ -48,6 +48,7 @@ from loregarden.services.capacity.docker_wait_estimate import (
     WaitEstimate,
     estimate_waits,
 )
+from loregarden.services.capacity.expected_time import expected_payload
 from loregarden.services.capacity.host_capacity import read_host_memory
 from sqlmodel import Session, select
 
@@ -165,6 +166,7 @@ def _lease_payload(
         # mostly one long test suite; "holding" alone cannot tell minute two
         # from minute forty.
         "held_seconds": (int((now - granted_at).total_seconds()) if granted_at else None),
+        **expected_payload(lease, now=now),
         "progress": _progress_payload(lease),
         # How long since the command used CPU or reported; None when unmeasured.
         "activity": activity.as_dict() if activity else None,

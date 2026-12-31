@@ -60,7 +60,8 @@ from pathlib import Path
 #: How long a second pusher waits for the first's suite before running its own.
 #: A heavy suite plus its time in the capacity line is the wall limit (1800s)
 #: plus the stall timeout (3600s); past that the holder is hung, not slow, and
-#: waiting longer only hides it.
+#: waiting longer only hides it. A suite extended past its limit can outlast this;
+#: the second push then runs its own.
 WAIT_SECONDS = int(os.environ.get("LOREGARDEN_PUSH_LOCK_WAIT_SECONDS", "5400"))
 
 #: How often a waiter re-asks for the lock. Five seconds is granular enough for

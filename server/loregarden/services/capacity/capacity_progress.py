@@ -61,6 +61,24 @@ class LeaseProgress(BaseModel):
     total: int | None = Field(default=None, ge=0)
 
 
+def extension_marker(path: Path) -> Path:
+    """The file beside a progress file that says the run was let past its time limit.
+
+    `wall_limit.py` writes the same name; it is stdlib-only and cannot import this.
+    """
+    return path.with_name(f"{path.name}.extended")
+
+
+def record_extension(session: Session, lease_id: str) -> None:
+    """Stamp the lease as extended, once."""
+    lease = session.get(DockerLease, lease_id)
+    if lease is None or lease.time_limit_extended_at is not None:
+        return
+    lease.time_limit_extended_at = utcnow()
+    session.add(lease)
+    session.commit()
+
+
 def read_progress(path: Path) -> LeaseProgress | None:
     """The command's last report, or None when it has not written one yet.
 
@@ -139,6 +157,7 @@ class ProgressSync:
         self._report = report
         self._interval = interval
         self._seen: int | None = None
+        self._extension_recorded = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="capacity-progress", daemon=True)
 
@@ -157,6 +176,7 @@ class ProgressSync:
 
     def sync(self) -> None:
         """Copy the file onto the lease if it changed since the last copy."""
+        self._sync_extension()
         try:
             stamp = self._path.stat().st_mtime_ns
         except FileNotFoundError:  # silent-ok: nothing reported yet; the next tick looks again
@@ -180,3 +200,17 @@ class ProgressSync:
             self._report(f"capacity: could not record progress on {self._lease_id}: {exc}")
             return
         self._seen = stamp
+
+    def _sync_extension(self) -> None:
+        if self._extension_recorded or not extension_marker(self._path).exists():
+            return
+        try:
+            with self._session_factory() as session:
+                record_extension(session, self._lease_id)
+        except SQLAlchemyError as exc:
+            # Transient, as above: the next tick records it.
+            self._report(
+                f"capacity: could not record the time extension on {self._lease_id}: {exc}"
+            )
+            return
+        self._extension_recorded = True

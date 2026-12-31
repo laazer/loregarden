@@ -53,7 +53,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.docker_tables import GLOBAL_POOL_ID, POOL_ROW_IDS
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
 from loregarden.services.capacity.capacity_launcher import launcher_gone
-from loregarden.services.capacity.capacity_passing import may_pass_now, next_to_pass
+from loregarden.services.capacity.capacity_passing import STANDING_KINDS, may_pass_now, next_to_pass
 from loregarden.services.capacity.docker_capacity import (
     Ceiling,
     DockerInvoke,
@@ -80,6 +80,7 @@ from loregarden.services.capacity.docker_wait_estimate import (
     estimate_waits,
     poll_interval_for,
 )
+from loregarden.services.capacity.expected_time import expected_time
 from loregarden.services.capacity.host_capacity import (
     ExternalLoad,
     host_external_load,
@@ -709,6 +710,7 @@ def reserve(
     cpus: float = 0.0,
     memory_mb: int = 0,
     ttl_seconds: int | None = None,
+    expected_seconds: int | None = None,
     holder_kind: DockerHolderKind = DockerHolderKind.AD_HOC,
     agent_run_id: str | None = None,
     orchestration_run_id: str | None = None,
@@ -733,6 +735,9 @@ def reserve(
     normal waiter and behind earlier priority ones; it never preempts a holder.
     A retried priority reservation that finds its pending duplicate keeps the
     place that duplicate already has.
+
+    `expected_seconds` is how long the work should take. It is shown when passed
+    and limits nothing; left out, recent runs of the same work supply it.
     """
     priority_reason = priority_reason.strip()
     if not settings.docker_capacity_enabled:
@@ -789,7 +794,16 @@ def reserve(
         )
 
     ttl = _clamp_ttl(ttl_seconds)
+    expected = expected_time(
+        session,
+        pool=pool,
+        label=holder_label,
+        stated=expected_seconds,
+        standing=holder_kind in STANDING_KINDS and not takes_slot,
+    )
     lease = DockerLease(
+        expected_seconds=expected.seconds,
+        expected_from_history=expected.from_history,
         status=DockerLeaseStatus.WAITING,
         holder_kind=holder_kind,
         holder_label=holder_label,

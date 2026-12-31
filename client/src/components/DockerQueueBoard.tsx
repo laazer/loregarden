@@ -51,6 +51,7 @@ import {
   holderStatus,
   holderTiming,
   liveChildren,
+  overtimeNote,
   topLevelHolders,
 } from "../lib/capacityLease";
 import { DockerLeaseReleaseDialog } from "./DockerLeaseReleaseDialog";
@@ -271,6 +272,7 @@ function HolderSlot({
   // A child the board cannot place is a ledger fault, and a fault that renders
   // as nothing is the one kind nobody ever reports.
   const stranded = row.parent_lease_id !== null;
+  const overtime = overtimeNote(row, childLeases);
   return (
     <div className="queue-slot queue-slot--busy" data-testid={`docker-slot-${row.lease_id}`}>
       <div className="queue-slot-head">
@@ -307,6 +309,7 @@ function HolderSlot({
             no CPU or progress for {formatDuration(row.activity.idle_seconds)}
           </div>
         ) : null}
+        {overtime ? <div className="docker-slot-overtime">{overtime}</div> : null}
         <div className="docker-slot-foot">
           <span className="docker-slot-expiry">
             {holderTiming(row, status === "reserved, idle")}

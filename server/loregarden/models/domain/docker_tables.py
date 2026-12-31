@@ -225,6 +225,11 @@ class DockerLease(SQLModel, table=True):
     priority_reason: str = ""
     prioritized_at: datetime | None = None
     ttl_seconds: int = 900
+    #: How long this was expected to hold its capacity (`capacity/expected_time.py`):
+    #: what the caller stated, or the longest of the recent runs like it when it
+    #: stated nothing. Shown, never enforced. Null: neither was there.
+    expected_seconds: int | None = None
+    expected_from_history: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
     requested_at: datetime = Field(default_factory=utcnow)
     granted_at: datetime | None = None
@@ -261,6 +266,9 @@ class DockerLease(SQLModel, table=True):
     progress_done: int | None = None
     progress_total: int | None = None
     progress_at: datetime | None = None
+    #: When the command passed its time limit and was let go on because it was still
+    #: making progress (`services/capacity/time_extension.py`). Null: never extended.
+    time_limit_extended_at: datetime | None = None
 
     #: When the held command's process tree was last sampled, and when a sample
     #: last found it using CPU (`services/capacity/capacity_activity.py`). Null on a lease

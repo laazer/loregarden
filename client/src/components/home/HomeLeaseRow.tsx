@@ -13,6 +13,7 @@ import {
   holderWarning,
   jobActivity,
   jobPlace,
+  overtimeNote,
 } from "../../lib/capacityLease";
 import { Button } from "../ui/Button";
 
@@ -72,6 +73,7 @@ export function HomeHolderRow({
 }: LeaseRowProps & { childLeases: readonly DockerLeaseRow[] }) {
   const status = holderStatus(row, childLeases);
   const warning = holderWarning(row, status);
+  const overtime = overtimeNote(row, childLeases);
   const held = row.held_seconds === null ? "" : ` ${formatDuration(row.held_seconds)}`;
   const pending = pendingId === row.lease_id;
   return (
@@ -84,6 +86,7 @@ export function HomeHolderRow({
           {row.progress ? ` · ${row.progress.summary}` : ""}
         </span>
         {warning ? <Warning>{warning}</Warning> : null}
+        {overtime ? <Warning>{overtime}</Warning> : null}
         {row.priority_reason ? <span className="home-lease-meta">Prioritized: {row.priority_reason}</span> : null}
       </div>
       <EndLease row={row} pending={pending} onEnd={onEnd} />

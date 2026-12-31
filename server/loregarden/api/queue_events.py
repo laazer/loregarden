@@ -48,7 +48,10 @@ REFRESH_INTERVAL_SECONDS = 5.0
 #: toast for every reorder.
 #: ``provider_switched`` is here so a run that moved onto a fallback provider is
 #: announced as one, not mistaken for an ordinary dispatch.
-NOTIFIABLE_EVENTS = frozenset({"queue_promoted", "run_completed", "provider_switched", "error"})
+#: ``time_limit_extended`` is about a capacity lease, not a run, so it carries a ``leaseId``.
+NOTIFIABLE_EVENTS = frozenset(
+    {"queue_promoted", "run_completed", "provider_switched", "time_limit_extended", "error"}
+)
 
 
 def _read_snapshot() -> dict:
@@ -87,7 +90,8 @@ def _notifiable(events: list[dict]) -> list[dict]:
     for event in events:
         if event.get("type") not in NOTIFIABLE_EVENTS:
             continue
-        key = (event.get("type"), (event.get("data") or {}).get("runId"))
+        data = event.get("data") or {}
+        key = (event.get("type"), data.get("runId") or data.get("leaseId"))
         if key in seen:
             continue
         seen.add(key)

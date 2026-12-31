@@ -121,6 +121,12 @@ export interface DockerLeaseRow {
   requested_at: string | null;
   /** How long a holder has run; null for a waiter. */
   held_seconds: number | null;
+  /** How long it was expected to run: what it reserved, or the longest recent run like it. Null: neither. */
+  expected_seconds: number | null;
+  /** True when nobody stated a time and recent runs supplied it. */
+  expected_from_history: boolean;
+  /** How far past that time a holder is; null while it is within it, or has none. */
+  over_expected_seconds: number | null;
   /** How far the held command says it has got; null if it never reported. */
   progress: LeaseProgress | null;
   /** Null when nothing recent measured it: unknown, not idle. */

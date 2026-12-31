@@ -24,6 +24,7 @@ function status(overrides: Partial<TicketLandingStatus> = {}): TicketLandingStat
     target: "integration/lg-milestone-that-491",
     since: null,
     timeout_seconds: null,
+    limit_extended: false,
     progress: "",
     progress_done: null,
     progress_total: null,
@@ -70,6 +71,14 @@ it("says the landing tests are running, how far through, and against what limit"
   const bar = within(panel).getByRole("progressbar", { name: "Landing tests completed" });
   expect(bar).toHaveAttribute("value", "412");
   expect(bar).toHaveAttribute("max", "1830");
+});
+
+it("says the limit was extended instead of counting against one it has passed", async () => {
+  renderPanel(status({ phase: "verifying", since: minutesAgo(52), timeout_seconds: 2700, limit_extended: true }));
+
+  const panel = await screen.findByRole("region", { name: "What this landing is waiting on" });
+  expect(panel).toHaveTextContent(/52m \d+s · time limit extended, tests are still finishing/);
+  expect(panel).not.toHaveTextContent("45m limit");
 });
 
 it("names who a waiting landing is behind, counts the rest, and links to the capacity board", async () => {

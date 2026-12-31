@@ -10,9 +10,11 @@ import sys
 import time
 from pathlib import Path
 
-from tests.repo_paths import REPO_ROOT
+from loregarden.services.capacity.capacity_progress import extension_marker
+from loregarden.services.capacity.time_extension import STALL_SECONDS
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+_SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 _WALL_LIMIT = _SCRIPTS / "wall_limit.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
 
@@ -28,12 +30,12 @@ def _load():
 wall_limit = _load()
 
 
-def _run(*args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+def _run(*args: str, timeout: float = 60, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(_WALL_LIMIT), *args],
         capture_output=True,
         text=True,
-        env=_SCRUBBED_ENV,
+        env=_SCRUBBED_ENV | (env or {}),
         timeout=timeout,
         check=False,
     )
@@ -140,6 +142,7 @@ def test_the_durations_plugin_totals_each_file(tmp_path: Path):
 
     recorded = json.loads(out.read_text(encoding="utf-8"))
     assert recorded["running"] == {}, "every test finished, so none is still running"
+    assert time.time() - recorded["reported_at"] < 600, "the limit extends on this"
     totals = recorded["files"]
     assert set(totals) == {"test_one.py", "test_two.py"}
     assert totals["test_one.py"] >= 0.2 > totals["test_two.py"]
@@ -152,3 +155,53 @@ def test_every_hook_pytest_run_is_under_the_wall_limit():
     assert all('-- "${WALL_LIMIT[@]}" env ' in line for line in runs)
     assert text.count("-p pytest_file_durations") == 2
     assert "LOREGARDEN_TEST_WALL_LIMIT_SECONDS:-1800" in text
+    # The landing's outer limit judges a stall by the same number.
+    assert f"LOREGARDEN_TEST_STALL_SECONDS:-{STALL_SECONDS}" in text
+    assert '--stall "$TEST_STALL_SECONDS"' in text
+
+
+def _just_finished_a_test(tmp_path: Path) -> Path:
+    durations = tmp_path / "durations.json"
+    body = {"files": {"tests/test_a.py": 1.0}, "running": {}, "reported_at": time.time()}
+    durations.write_text(json.dumps(body), encoding="utf-8")
+    return durations
+
+
+def test_a_run_still_finishing_tests_goes_past_the_limit_and_says_so(tmp_path: Path):
+    durations, progress = _just_finished_a_test(tmp_path), tmp_path / "progress.json"
+    until_extended = f'until [ -e "{extension_marker(progress)}" ]; do sleep 0.05; done; exit 3'
+
+    result = _run(
+        "--seconds", "1", "--stall", "60", "--durations", str(durations), "--",
+        "sh", "-c", until_extended,
+        env={"LOREGARDEN_PROGRESS_FILE": str(progress)},
+    )  # fmt: skip
+
+    assert result.returncode == 3, result.stderr
+    assert result.stderr.count("EXTENDED past 1s") == 1
+    assert "STOPPED" not in result.stderr
+    assert extension_marker(progress).exists(), "nothing would tell the operator"
+
+
+def test_an_extended_run_is_stopped_once_nothing_finishes(tmp_path: Path):
+    durations = _just_finished_a_test(tmp_path)
+
+    result = _run(
+        "--seconds", "1", "--stall", "3", "--durations", str(durations), "--", "sleep", "120"
+    )
+
+    assert result.returncode == wall_limit.EXIT_TIMED_OUT, result.stderr
+    assert result.stderr.count("EXTENDED past 1s") == 1
+    assert "no test finished for 3s" in result.stderr
+
+
+def test_a_run_that_finished_nothing_is_stopped_at_the_limit(tmp_path: Path):
+    durations = tmp_path / "durations.json"
+    durations.write_text(json.dumps({"files": {}, "running": {}, "reported_at": None}))
+
+    result = _run(
+        "--seconds", "1", "--stall", "60", "--durations", str(durations), "--", "sleep", "60"
+    )
+
+    assert result.returncode == wall_limit.EXIT_TIMED_OUT
+    assert "EXTENDED" not in result.stderr

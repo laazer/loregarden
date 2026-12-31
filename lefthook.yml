@@ -35,9 +35,11 @@
 #     everything before anything lands — a green push predicts CI, it does not
 #     prove it. LOREGARDEN_FULL_TESTS on a server push is refused. server-tests
 #     prints its time against LOREGARDEN_PUSH_BUDGET_SECONDS and logs every run,
-#     full-suite reason included (push_run_log.py report). A hard ceiling,
-#     LOREGARDEN_TEST_WALL_LIMIT_SECONDS (default 1800), stops and fails any hook
-#     pytest run, push or landing, naming the slowest files (wall_limit.py).
+#     full-suite reason included (push_run_log.py report). Past
+#     LOREGARDEN_TEST_WALL_LIMIT_SECONDS (default 1800) any hook pytest run, push
+#     or landing, goes on only while tests keep finishing, and is stopped and
+#     failed once none has for LOREGARDEN_TEST_STALL_SECONDS (default 600),
+#     naming the slowest files (wall_limit.py).
 #   - They run one after the other, NOT in parallel. server-tests is an xdist
 #     run that takes every core it can get; jest sharing those cores with it
 #     lost roughly 2x on wall-clock, and the stress tests that inherit jest's

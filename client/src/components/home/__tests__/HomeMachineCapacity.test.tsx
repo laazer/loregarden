@@ -191,6 +191,23 @@ it("reads a job out only once it is picked", async () => {
   expect(screen.getByTestId("home-lease-h1")).toBeInTheDocument();
 });
 
+it("stakes a marker in the bed of a job past its time, and says what it reserved when picked", async () => {
+  await renderPanel(
+    capacityStatus({
+      holders: [
+        lease({ lease_id: "late", expected_seconds: 2700, over_expected_seconds: 420 }),
+        lease({ lease_id: "fine", expected_seconds: 2700 }),
+      ],
+    }),
+  );
+
+  expect(screen.getByTestId("bed-late")).toHaveTextContent("7m over");
+  expect(screen.getByTestId("bed-late")).toHaveAccessibleName(/7m over/);
+  expect(screen.getByTestId("bed-fine")).not.toHaveTextContent("over");
+  await userEvent.click(screen.getByTestId("bed-late"));
+  expect(screen.getByTestId("home-lease-late")).toHaveTextContent("7m over the 45m it reserved");
+});
+
 it("draws a nested lease with no parent on its own, and reads out why first", async () => {
   await renderPanel(
     capacityStatus({

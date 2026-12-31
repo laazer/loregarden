@@ -262,7 +262,7 @@ export interface QueueStatusSnapshot {
  * alongside each snapshot — see NOTIFIABLE_EVENTS in `queue_events.py`.
  */
 export interface QueueEvent {
-  type: "queue_promoted" | "run_completed" | "provider_switched" | "error";
+  type: "queue_promoted" | "run_completed" | "provider_switched" | "time_limit_extended" | "error";
   timestamp?: string;
   data?: {
     runId?: string;
@@ -278,6 +278,10 @@ export interface QueueEvent {
     fromAdapter?: string;
     toAdapter?: string;
     cause?: string;
+    /** `time_limit_extended` only: the capacity lease, what holds it, and how far it has got. */
+    leaseId?: string;
+    label?: string;
+    progress?: string;
   };
 }
 

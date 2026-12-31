@@ -188,6 +188,7 @@ it("asks what a blocked landing is waiting on, though no orchestration is landin
     target: "integration/lg-milestone-that-491",
     since: new Date().toISOString(),
     timeout_seconds: 1800,
+    limit_extended: false,
     progress: "",
     progress_done: null,
     progress_total: null,

@@ -26,6 +26,17 @@ describe("queueEventToToast", () => {
     );
   });
 
+  test("says a test run's time limit was extended, which run and how far it has got", () => {
+    const toast = queueEventToToast({
+      type: "time_limit_extended",
+      data: { leaseId: "l1", label: "pre-push server-tests · claude/a", progress: "pytest (5/5) · 94/100 (94%)" },
+    });
+    expect(toast).toMatchObject({ tone: "warning", title: "Test time limit extended" });
+    expect(toast.message).toBe(
+      "pre-push server-tests · claude/a passed its time limit but is still finishing tests (pytest (5/5) · 94/100 (94%)), so it keeps running.",
+    );
+  });
+
   test("names the ticket and stage on a completed run", () => {
     const toast = queueEventToToast({
       type: "run_completed",

@@ -60,6 +60,11 @@ from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAli
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.capacity.host_pressure import sample_host
+from loregarden.services.capacity.time_extension import (
+    last_report,
+    mark_extended,
+    seconds_until_stalled,
+)
 from loregarden.services.command_never_started import never_started
 from loregarden.services.fix_coverage_proof import (
     blocking_issue_line,
@@ -102,6 +107,7 @@ LAND_BLOCK_LEAD = "Could not land {branch} on {target}: "
 #: 300s. A timeout REFUSES: a mitigation that let the land through on expiry
 #: would remove the guard exactly when the suite is slowest. It was 1800 under a
 #: 4-cpu grant; `heavy` is 3 now, and a verification may have a second one beside it.
+#: Past it, a command still reporting progress goes on (`capacity/time_extension.py`).
 LAND_VERIFY_TIMEOUT_SECONDS = 2700
 
 #: How long the capacity lease is held for, with the same reasoning.
@@ -476,7 +482,10 @@ def run_verify_command(
     granted = grant_environment(cpus) if cpus > 0 else {}
     try:
         returncode, raw_output = _run_to_deadline(
-            argv, cwd=cwd, env={**_verify_base_env(), **granted, **(extra_env or {})}
+            argv,
+            cwd=cwd,
+            env={**_verify_base_env(), **granted, **(extra_env or {})},
+            progress=Path(extra_env[PROGRESS_ENV]) if PROGRESS_ENV in (extra_env or {}) else None,
         )
     except OSError as exc:
         # Not on PATH, or there and not executable. A fact about the machine,
@@ -495,7 +504,8 @@ def run_verify_command(
             command=command,
             output=output,
             detail=(
-                f"the command timed out after {LAND_VERIFY_TIMEOUT_SECONDS}s, so "
+                f"the command timed out after {LAND_VERIFY_TIMEOUT_SECONDS}s "
+                "and had stopped reporting progress, so "
                 "nothing it would have found is known"
             ),
         )
@@ -618,7 +628,7 @@ def decode_output(raw: bytes) -> str:
 
 
 def _run_to_deadline(
-    argv: list[str], *, cwd: Path, env: dict[str, str]
+    argv: list[str], *, cwd: Path, env: dict[str, str], progress: Path | None = None
 ) -> tuple[int | None, bytes]:
     """Run `argv` to `LAND_VERIFY_TIMEOUT_SECONDS`: (exit code, output), code None on timeout.
 
@@ -630,7 +640,11 @@ def _run_to_deadline(
     What the command printed before the deadline is kept, because it is the only
     record of how far it got. The retried `communicate` returns everything read
     so far. The output stays bytes until `decode_output`.
+
+    At the deadline a command that reported to ``progress`` recently is slow, not
+    hung, so it goes on until it finishes or stops reporting.
     """
+    before = last_report(progress)
     with subprocess.Popen(
         argv,
         cwd=str(cwd),
@@ -643,13 +657,19 @@ def _run_to_deadline(
         stderr=subprocess.STDOUT,
         start_new_session=True,
     ) as process:
-        try:
-            # Reads the pipe to EOF, so a suite writing a megabyte cannot fill a
-            # buffer and deadlock.
-            output, _ = process.communicate(timeout=LAND_VERIFY_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            _kill_session(process)
-            return None, _drain(process)
+        allowed: float = LAND_VERIFY_TIMEOUT_SECONDS
+        while True:
+            try:
+                # Reads the pipe to EOF, so a suite writing a megabyte cannot fill a
+                # buffer and deadlock.
+                output, _ = process.communicate(timeout=allowed)
+                break
+            except subprocess.TimeoutExpired:
+                allowed = seconds_until_stalled(progress, before=before)
+                if progress is None or allowed <= 0:
+                    _kill_session(process)
+                    return None, _drain(process)
+                mark_extended(progress)
     return process.returncode, output or b""
 
 

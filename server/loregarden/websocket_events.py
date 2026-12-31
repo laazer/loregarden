@@ -100,6 +100,25 @@ def emit_run_completed(
     )
 
 
+def emit_time_limit_extended(
+    lease_id: str, *, label: str, progress: str, ticket_id: str | None
+) -> None:
+    """A test run passed its time limit and was let go on, because it is still progressing."""
+    event_hub.publish(
+        QUEUE_TOPIC,
+        {
+            "type": "time_limit_extended",
+            "timestamp": _now_iso(),
+            "data": {
+                "leaseId": lease_id,
+                "label": label,
+                "progress": progress,
+                "ticketId": ticket_id,
+            },
+        },
+    )
+
+
 def emit_provider_switched(
     run_id: str,
     *,

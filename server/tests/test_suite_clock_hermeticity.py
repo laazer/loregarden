@@ -313,13 +313,13 @@ ALLOWED_WAITS: dict[tuple[str, str, str], str] = {
     (
         "test_capacity_run.py",
         "test_the_cli_runs_the_command_in_the_callers_directory",
-        "argparse.Namespace(held_command=['--', 'true'], footprint='light', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, workspace=None, parent_lease='', priority=None, started_file='started', capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
+        "argparse.Namespace(held_command=['--', 'true'], footprint='light', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, expect=None, workspace=None, parent_lease='', priority=None, started_file='started', capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
     ): "Not a wait: `run_holding` is mocked, so stall_timeout is only a field of the "
     "parsed-args stand-in and nothing ever waits on it.",
     (
         "test_capacity_run.py",
         "test_the_cli_exits_75_when_the_line_stopped_moving",
-        "argparse.Namespace(held_command=['--', 'true'], footprint='heavy', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, workspace=None, parent_lease='', priority=None, started_file=None, capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
+        "argparse.Namespace(held_command=['--', 'true'], footprint='heavy', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, expect=None, workspace=None, parent_lease='', priority=None, started_file=None, capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
     ): "Not a wait: `run_holding` is mocked to raise CapacityQueueStalled; stall_timeout is "
     "only a field of the parsed-args stand-in.",
     (

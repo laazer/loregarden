@@ -9,6 +9,7 @@ import {
   jobActivity,
   jobSubject,
   liveChildren,
+  overtimeTag,
   topLevelHolders,
   type TicketTitles,
 } from "../../lib/capacityLease";
@@ -95,6 +96,7 @@ export function CapacityGarden({
       cpus: bookedBy(row, children).cpus,
       standing,
       warning: holderWarning(row, standing),
+      overtime: overtimeTag(row, children),
     };
   });
   const free = Math.max(0, host.available_after_load.cpus);
@@ -114,7 +116,7 @@ export function CapacityGarden({
           style={{ gridTemplateColumns: `repeat(${garden.columns}, minmax(0, 1fr))` }}
         >
           {/* ux-ok: with no jobs every plot is drawn open, and the panel says so in words. */}
-          {garden.beds.map(({ item: { row, activity, subject, amount, standing, warning }, rects: [main, ...rest] }) => (
+          {garden.beds.map(({ item: { row, activity, subject, amount, standing, warning, overtime }, rects: [main, ...rest] }) => (
             <Fragment key={row.lease_id}>
               <Button
                 variant="plain"
@@ -123,8 +125,8 @@ export function CapacityGarden({
                 data-large={main.rows > 1 || undefined}
                 style={place(main)}
                 aria-pressed={row.lease_id === pickedId}
-                aria-label={[activity, subject, amount, warning ?? standing].filter(Boolean).join(", ")}
-                title={[amount, activity, subject].filter(Boolean).join(" · ")}
+                aria-label={[activity, subject, amount, warning ?? standing, overtime].filter(Boolean).join(", ")}
+                title={[amount, activity, subject, overtime].filter(Boolean).join(" · ")}
                 onClick={() => onPick(row)}
               >
                 {main.rows > 1 ? (
@@ -136,6 +138,7 @@ export function CapacityGarden({
                     {main.rows > 1 ? null : <GardenCrop seed={row.lease_id} wilted={warning !== null} />}
                   </span>
                   <JobWords activity={activity} subject={subject} />
+                  {overtime ? <span className="plot-over">{overtime}</span> : null}
                 </span>
               </Button>
               {rest.map((rect) => (
