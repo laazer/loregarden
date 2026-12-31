@@ -234,8 +234,13 @@ MIN_FILES_SCANNED = 500
 #: `services/merge_queue_reports` on a `MergeQueueEntry` and
 #: `services/waiting_tree_check._repairable` on a `WaitingTree`. Main `8e6a274a76`
 #: measures 51 and the diff adds these three and no other: package growth, not reach.
+#: 55 adds `services/unpublished_work.publish_on_approve`'s
+#: `session.get(Workspace, approval.workspace_id)` on an `Approval` receiver
+#: (`workspace_id: str`, not nullable), approving the card that turns a
+#: workspace's publishing on. Main `2b0afdc3cb` measures 54 and the diff adds
+#: this one lookup and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 54
+NON_NULLABLE_RECEIVER_LOOKUPS = 55
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

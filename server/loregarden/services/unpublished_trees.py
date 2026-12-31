@@ -30,7 +30,8 @@ Each tip is attempted at most once per `RETRY_AFTER_SECONDS`, so a publish that
 "succeeds" without recording itself cannot become a push every reconcile tick.
 
 Only workspaces whose tree chain pushes are read: a chain that stops before
-the push publishes nothing by design, and its branches are expected to stay put.
+the push publishes nothing by design, and its branches are expected to stay put
+(`unpublished_work_sweep` asks a person whether that is what they want).
 A PR closed without merging is not seen here: the root's `landed_sha` still names
 the tip it published (`done_ticket_ship` reads PR states; this reads no GitHub).
 """

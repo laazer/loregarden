@@ -91,6 +91,16 @@ def test_loremaker_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
     assert config.worktree is True
 
 
+def test_tinkercg_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
+    """Asked for on 2026-12-31. The queue runs tinkercg's `.loregarden/merge-checks.yaml`,
+    so its plan having no required checks does not matter."""
+    config = resolve_git_automation(_workspace("tinkercg"))
+
+    assert enabled_steps(config) == ["commit", "push"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
+    assert config.auto_merge is False
+
+
 def test_lore_eden_publishes_its_trees_with_a_pr_that_merges_on_green():
     """Asked for on 2026-12-02, after integration/lor-shared-groundwork-52 held 63
     commits that existed only locally while its milestone read done. A tree's PR

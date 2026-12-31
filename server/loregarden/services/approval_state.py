@@ -34,7 +34,8 @@ from          to            writer (evidence)
                             `merge_queue_cards.close_card`,
                             `integration_conflict_card.clear_integration_conflict`,
                             `waiting_tree_check.clear_card`,
-                            `tree_merge_sweep._settle` (these four through
+                            `tree_merge_sweep._settle`,
+                            `unpublished_work_sweep._settle` (these five through
                             `root_cards.close_cards`),
                             `canary_findings.close_failure_card`.
 ``pending``   ``rejected``  `ApprovalService.resolve` (inbox reject);

@@ -211,6 +211,7 @@ from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
 from loregarden.services.unpublished_push_invariant import (
     EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
 )
+from loregarden.services.unpublished_work_sweep import UNPUBLISHED_WORK_IS_CARDED
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.ux_answers_readability import LATEST_UX_ANSWERS_IS_READABLE
@@ -343,6 +344,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED,
     TREES_WAITING_FOR_A_MERGE_ARE_CARDED,
+    UNPUBLISHED_WORK_IS_CARDED,
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     RUNS_COMPLETE_ONCE,
     RUNS_END_THROUGH_THEIR_COMPLETION,
