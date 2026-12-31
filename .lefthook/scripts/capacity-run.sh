@@ -22,6 +22,12 @@
 # command (services/push_footprint.py), read at push time; it is what
 # install-workspace-hooks.sh wraps another workspace's pre-push commands in.
 #
+#   capacity-run.sh "full suite" --footprint heavy --expect 45m -- pytest
+#
+# --expect is how long the command should take once it starts. The board marks a
+# job that runs longer, and stops nothing. Without it, the longest of the recent
+# runs with the same label stands in.
+#
 # Every repo loregarden tracks pushes from the same machine. Without this, three
 # pre-push suites start together, each sized to half the cores, and fail on time
 # rather than behaviour. With it they queue: the command starts when its

@@ -123,7 +123,11 @@ function Verifying({ status, now }: { status: TicketLandingStatus; now: Date }) 
       {elapsed ? (
         <p className="twf-landing-line twf-landing-num">
           {elapsed}
-          {limitMinutes ? ` of a ${limitMinutes}m limit` : ""}
+          {status.limit_extended
+            ? " · time limit extended, tests are still finishing"
+            : limitMinutes
+              ? ` of a ${limitMinutes}m limit`
+              : ""}
         </p>
       ) : null}
       {status.progress ? <p className="twf-landing-line twf-mono">{status.progress}</p> : null}

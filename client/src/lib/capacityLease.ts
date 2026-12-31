@@ -214,6 +214,33 @@ export function holderTiming(row: DockerLeaseRow, idle: boolean): string {
 }
 
 /**
+ * The job on this lease that is furthest past its time: the holder itself, or
+ * the work a run's standing claim is doing. A run's own claim has no length.
+ */
+function longestOver(row: DockerLeaseRow, children: readonly DockerLeaseRow[]): DockerLeaseRow | null {
+  const over = [row, ...children].filter((lease) => lease.over_expected_seconds !== null);
+  over.sort((a, b) => (b.over_expected_seconds ?? 0) - (a.over_expected_seconds ?? 0));
+  return over[0] ?? null;
+}
+
+/** "12m over", for the drawing, or null for a job within its time. */
+export function overtimeTag(row: DockerLeaseRow, children: readonly DockerLeaseRow[] = []): string | null {
+  const late = longestOver(row, children);
+  return late === null ? null : `${formatDuration(late.over_expected_seconds ?? 0)} over`;
+}
+
+/** "12m over the 45m it reserved", or over what its recent runs took. */
+export function overtimeNote(row: DockerLeaseRow, children: readonly DockerLeaseRow[] = []): string | null {
+  const late = longestOver(row, children);
+  if (late === null || late.expected_seconds === null) return null;
+  const over = formatDuration(late.over_expected_seconds ?? 0);
+  const expected = formatDuration(late.expected_seconds);
+  return late.expected_from_history
+    ? `${over} over its longest recent run, ${expected}`
+    : `${over} over the ${expected} it reserved`;
+}
+
+/**
  * The holders that get an entry of their own. A child draws on its parent's
  * grant, so it is drawn inside the parent's entry rather than beside it. A
  * child whose parent is NOT listed keeps its own: that is a ledger fault, and a

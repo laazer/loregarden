@@ -105,6 +105,11 @@ _RESERVE_DEFINITION: dict[str, Any] = {
                 "How long the lease is good for without renewal. Defaults to "
                 f"{settings.docker_lease_ttl_seconds}s."
             ),
+            "expected_seconds": integer_prop(
+                "How long you expect to need this capacity, once granted. The board marks the "
+                "claim when it runs longer; nothing is stopped. Omit it and recent runs with "
+                "the same label supply it."
+            ),
             "wait_seconds": integer_prop(
                 "Optionally wait inline this long for a queued claim to be "
                 f"granted. Clamped to {int(settings.docker_lease_inline_wait_max_seconds)}s "
@@ -219,6 +224,7 @@ def reserve_docker_capacity_tool(session: Session, arguments: dict[str, Any]) ->
             cpus=float(arguments.get("cpus") or 0.0),
             memory_mb=int(arguments.get("memory_mb") or 0),
             ttl_seconds=arguments.get("ttl_seconds") or None,
+            expected_seconds=arguments.get("expected_seconds") or None,
             ticket_id=arguments.get("ticket_id") or None,
             holder_pid=arguments.get("holder_pid") or None,
         )

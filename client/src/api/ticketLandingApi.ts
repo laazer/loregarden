@@ -30,6 +30,8 @@ export interface TicketLandingStatus {
   target: string;
   since: string | null;
   timeout_seconds: number | null;
+  /** The tests passed a time limit and go on because they are still finishing. */
+  limit_extended: boolean;
   progress: string;
   progress_done: number | null;
   progress_total: number | null;

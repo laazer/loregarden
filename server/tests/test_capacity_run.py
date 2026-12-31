@@ -59,7 +59,7 @@ from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.slow_test_ceiling import load_factor
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
@@ -165,6 +165,7 @@ def test_the_cli_runs_the_command_in_the_callers_directory(tmp_path) -> None:
         pool=CapacityPool.HOST.value,
         stall_timeout=1.0,
         ttl=None,
+        expect=None,
         workspace=None,
         parent_lease="",
         priority=None,
@@ -416,7 +417,7 @@ def test_the_stall_clock_restarts_whenever_something_ahead_finishes(session, bus
 
 def _prepush_footprint(command: str) -> DockerFootprint:
     """The `--footprint` lefthook.yml books for one pre-push command."""
-    words = hook_jobs(REPO_ROOT / "lefthook.yml", "pre-push")[command]["run"].split()
+    words = hook_jobs(OWN_CHECKOUT_ROOT / "lefthook.yml", "pre-push")[command]["run"].split()
     return DockerFootprint(words[words.index("--footprint") + 1])
 
 
@@ -485,6 +486,7 @@ def test_the_cli_exits_75_when_the_line_stopped_moving(tmp_path) -> None:
         pool=CapacityPool.HOST.value,
         stall_timeout=1.0,
         ttl=None,
+        expect=None,
         workspace=None,
         parent_lease="",
         priority=None,
@@ -807,7 +809,7 @@ def test_the_real_cli_script_runs_the_command_where_it_was_called(tmp_path) -> N
     checkout gained `capacity run`."""
     caller = tmp_path / "caller"
     caller.mkdir()
-    script = REPO_ROOT / "scripts" / "loregarden-cli.sh"
+    script = OWN_CHECKOUT_ROOT / "scripts" / "loregarden-cli.sh"
 
     result = subprocess.run(
         [
@@ -904,7 +906,7 @@ def test_the_cli_script_records_the_callers_repo_root_before_defaulting_it(
     if caller_root is not None:
         env[REPO_ROOT_ENV] = caller_root
     subprocess.run(
-        ["bash", str(REPO_ROOT / "scripts" / "loregarden-cli.sh"), "capacity"],
+        ["bash", str(OWN_CHECKOUT_ROOT / "scripts" / "loregarden-cli.sh"), "capacity"],
         env=env,
         check=True,
         timeout=60,

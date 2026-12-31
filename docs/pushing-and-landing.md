@@ -23,9 +23,11 @@ How pushes are tested, how a PR lands, and what the dev server does after. CLAUD
   everything before anything lands, so a green push *predicts* CI rather than proving it. Each
   push prints its time against `LOREGARDEN_PUSH_BUDGET_SECONDS` (default 300) and logs it, with
   any full-suite reason; `.lefthook/scripts/push_run_log.py report --repo .` gives the 7-day
-  median and fallback count. Any hook pytest run, push or landing, is stopped at
-  `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` (default 1800) and fails, naming the slowest files and
-  the tests still running (`wall_limit.py`). Test files that passed on the same committed tree in the last day,
+  median and fallback count. A hook pytest run, push or landing, that passes
+  `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` (default 1800) goes on while its tests keep finishing, and
+  the app says the limit was extended; once none has finished for `LOREGARDEN_TEST_STALL_SECONDS`
+  (default 600) it is stopped and fails, naming the slowest files and the tests still running
+  (`wall_limit.py`). Test files that passed on the same committed tree in the last day,
   by hand or in an earlier push, are not run again (`pass_receipt.py`), so commit before the run
   you want to count. `LOREGARDEN_FULL_TESTS=1` on a push of server code is refused, because the full suite does
   not fit that limit; to test more, run the area's files under `capacity-run.sh`, then push.

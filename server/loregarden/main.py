@@ -93,6 +93,7 @@ from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_
 from loregarden.services.boot_timing import BootTimer
 from loregarden.services.branch_triage_run_service import fail_interrupted_branch_triage_turns
 from loregarden.services.btw_run_service import fail_interrupted_asides
+from loregarden.services.capacity.time_extension import start_time_extension_loop
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches
 from loregarden.services.chat_thinking import clear_orphaned_chat_turn_thinking
 from loregarden.services.chat_wait_watch import resume_chat_waits
@@ -248,6 +249,7 @@ def _start_background_loops() -> list[asyncio.Task]:
         start_autopilot_loop(),
         start_ci_poll_loop(),
         start_merge_queue_fast_loop(),
+        start_time_extension_loop(),
         start_survey_loop(),
         start_research_schedule_loop(),
         # A sandbox shares main's instance registry; two sweeps would race, and

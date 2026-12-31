@@ -11,7 +11,7 @@ import pytest
 from loregarden.api import parallel, queue_events, queue_management
 from loregarden.api.queue_events import REFRESH_INTERVAL_SECONDS, _send_snapshot, _snapshot
 from loregarden.services.event_hub import event_hub
-from loregarden.websocket_events import QUEUE_TOPIC
+from loregarden.websocket_events import QUEUE_TOPIC, emit_time_limit_extended
 from starlette.websockets import WebSocketDisconnect
 
 
@@ -361,3 +361,18 @@ async def test_a_send_that_loses_the_race_with_a_closing_tab_is_not_logged_as_a_
 
     failures = [r for r in caplog.records if r.getMessage() == "Queue socket failed"]
     assert len(failures) == (0 if left else 1)
+
+
+def test_two_extended_runs_in_one_burst_are_both_forwarded(ws_client):
+    """They carry a lease, not a run, so a key on the run alone would merge them."""
+    with ws_client.websocket_connect("/ws/queue") as socket:
+        socket.receive_json()  # the connect snapshot
+        for lease in ("lease-1", "lease-2"):
+            emit_time_limit_extended(lease, label=lease, progress="", ticket_id=None)
+        forwarded = []
+        while len(forwarded) < 2:
+            message = socket.receive_json()
+            if message["type"] == "queue_event":
+                forwarded.append(message["data"]["data"]["leaseId"])
+
+    assert forwarded == ["lease-1", "lease-2"]

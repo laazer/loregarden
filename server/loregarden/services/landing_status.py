@@ -87,6 +87,8 @@ class TicketLandingStatus(BaseModel):
     since: datetime | None = None
     #: The limit the running tests are held to (VERIFYING only).
     timeout_seconds: int | None = None
+    #: The tests passed that limit and go on because they are still finishing (VERIFYING only).
+    limit_extended: bool = False
     #: Which check, and how far through it (VERIFYING only).
     progress: str = ""
     progress_done: int | None = None
@@ -132,6 +134,7 @@ def ticket_landing_status(
                 "phase": LandingPhase.VERIFYING,
                 "since": as_utc(lease.granted_at),
                 "timeout_seconds": LAND_VERIFY_TIMEOUT_SECONDS,
+                "limit_extended": lease.time_limit_extended_at is not None,
                 "progress": describe_progress(
                     lease.progress_step, lease.progress_done, lease.progress_total
                 ),

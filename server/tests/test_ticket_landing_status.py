@@ -246,3 +246,20 @@ def test_the_endpoint_answers_by_external_id(client, session):
     assert response.status_code == 200, response.text
     assert response.json()["phase"] == LandingPhase.NOT_LANDING.value
     assert client.get("/api/tickets/lg-no-such-ticket/landing").status_code == 404
+
+
+def test_a_land_lease_past_its_limit_says_the_limit_was_extended(session, workspace, ticket):
+    lease = _lease(
+        session,
+        ticket_id=ticket.id,
+        label=_land_label(ticket),
+        status=DockerLeaseStatus.HELD,
+        granted_at=utcnow() - timedelta(minutes=50),
+    )
+    assert ticket_landing_status(session, ticket, workspace).limit_extended is False
+
+    lease.time_limit_extended_at = utcnow()
+    session.add(lease)
+    session.commit()
+
+    assert ticket_landing_status(session, ticket, workspace).limit_extended is True

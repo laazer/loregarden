@@ -19,8 +19,11 @@ import time
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from loregarden.models.domain import DockerFootprint, GateOutcome
 from loregarden.services import land_verification
+from loregarden.services.capacity import time_extension
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, extension_marker
 from loregarden.services.capacity.docker_capacity import resolve_weights
 from loregarden.services.land_verification import run_verify_command
 
@@ -87,3 +90,31 @@ def test_a_timeout_kills_the_whole_tree_and_keeps_what_it_printed(tmp_path: Path
     assert _wait_until(lambda: not _alive(grandchild)), (
         f"pid {grandchild} outlived the timeout that refused its land"
     )
+
+
+@pytest.mark.parametrize("hangs", [False, True])
+def test_a_landing_still_progressing_goes_past_the_limit_until_it_stalls(
+    tmp_path: Path, hangs: bool
+) -> None:
+    progress = tmp_path / "progress.json"
+    # Reports once, as a suite does when a test finishes, then runs until it is let
+    # past the limit, or for good.
+    extended = shlex.quote(str(extension_marker(progress)))
+    then = "sleep 120" if hangs else f"until [ -e {extended} ]; do sleep 0.05; done"
+    command = shlex.join(["sh", "-c", f"echo '{{}}' > {shlex.quote(str(progress))}; {then}"])
+
+    with (
+        mock.patch.object(land_verification, "LAND_VERIFY_TIMEOUT_SECONDS", 1),
+        mock.patch.object(time_extension, "STALL_SECONDS", 3 if hangs else 60),
+    ):
+        outcome = run_verify_command(
+            command,
+            tmp_path,
+            footprint=DockerFootprint.NONE,
+            extra_env={PROGRESS_ENV: str(progress)},
+        )
+
+    assert outcome.ok is not hangs, outcome
+    assert extension_marker(progress).exists()
+    if hangs:
+        assert "had stopped reporting progress" in outcome.detail

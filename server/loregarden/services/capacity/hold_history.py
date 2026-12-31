@@ -160,6 +160,20 @@ class HoldStats:
             high=ranked[int(_HIGH_TAIL * len(ranked))] - held_for,
         )
 
+    def longest_recent(self, pool: CapacityPool, label: str) -> float | None:
+        """The longest of the last `RECENT_HOLDS` runs of the same work, or None.
+
+        Matched by label only, on two shared words or the whole of it: a job of
+        the same size, or one that starts with the same word, is other work, and
+        to call this one late by it would be a guess.
+        """
+        words = label_words(label)
+        for length in range(len(words), min(2, len(words)) - 1, -1):
+            like = self.by_label.get((pool, words[:length]), ()) if length else ()
+            if len(like) >= ENOUGH_HOLDS:
+                return max(like[-RECENT_HOLDS:])
+        return None
+
     def _like(
         self, pool: CapacityPool, footprint: DockerFootprint, label: str, *, held_for: float
     ) -> list[float]:
@@ -192,8 +206,14 @@ def _recent_longer(holds: Sequence[float], held_for: float) -> list[float]:
     return [held for held in holds if held > held_for][-RECENT_HOLDS:]
 
 
-def observed_hold_times(session: Session, *, now: datetime | None = None) -> HoldStats:
-    """Every hold its holder actually released within the lookback, latest last."""
+def observed_hold_times(
+    session: Session, *, now: datetime | None = None, mentioning: str = ""
+) -> HoldStats:
+    """Every hold its holder actually released within the lookback, latest last.
+
+    `mentioning` keeps only labels containing that word, for a caller asking about
+    one job: reading all of them took seconds on a busy machine.
+    """
     stamp = now or datetime.now(timezone.utc)
     cutoff = stamp - timedelta(days=settings.docker_wait_lookback_days)
 
@@ -205,6 +225,7 @@ def observed_hold_times(session: Session, *, now: datetime | None = None) -> Hol
             col(DockerLease.end_reason).in_(CLEAN_RELEASES),
             col(DockerLease.granted_at).is_not(None),
             col(DockerLease.released_at) >= cutoff,
+            col(DockerLease.holder_label).icontains(mentioning, autoescape=True),
         )
         .order_by(col(DockerLease.released_at))
         .options(

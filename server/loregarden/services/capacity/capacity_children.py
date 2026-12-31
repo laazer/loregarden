@@ -41,6 +41,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.docker_tables import POOL_ROW_IDS
+from loregarden.services.capacity.capacity_passing import STANDING_KINDS
 from loregarden.services.capacity.docker_capacity import DockerInvoke, resolve_weights
 from loregarden.services.capacity.docker_leases import (
     CLAIM_CONTENTION_BUDGET_SECONDS,
@@ -55,6 +56,7 @@ from loregarden.services.capacity.docker_leases import (
 )
 from loregarden.services.capacity.docker_ledger import CHARGED_POOLS, OCCUPYING, as_utc, load_pool
 from loregarden.services.capacity.docker_subprocess import run_docker
+from loregarden.services.capacity.expected_time import expected_time
 from sqlmodel import Session, col, select, update
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,7 @@ def reserve_child(
     memory_mb: int = 0,
     pool: CapacityPool | None = None,
     ttl_seconds: int | None = None,
+    expected_seconds: int | None = None,
     holder_kind: DockerHolderKind = DockerHolderKind.AD_HOC,
     agent_run_id: str | None = None,
     orchestration_run_id: str | None = None,
@@ -130,7 +133,16 @@ def reserve_child(
         if refusal is not None:
             return refusal
 
+    expected = expected_time(
+        session,
+        pool=child_pool,
+        label=holder_label,
+        stated=expected_seconds,
+        standing=holder_kind in STANDING_KINDS,
+    )
     child = DockerLease(
+        expected_seconds=expected.seconds,
+        expected_from_history=expected.from_history,
         status=DockerLeaseStatus.HELD,
         holder_kind=holder_kind,
         holder_label=holder_label,

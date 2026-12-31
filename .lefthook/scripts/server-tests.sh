@@ -97,12 +97,20 @@ if ! [[ "$PUSH_BUDGET_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
   echo "server-tests: LOREGARDEN_PUSH_BUDGET_SECONDS must be a positive integer, got '$PUSH_BUDGET_SECONDS'" >&2
   exit 2
 fi
-# The hard ceiling, push or landing: no hook test run passes it. wall_limit.py
-# stops pytest at this many seconds from the start of this script and names
-# the slowest files so far. The push budget above only reports; this one fails.
+# The time limit, push or landing. At this many seconds from the start of this
+# script wall_limit.py stops pytest and names the slowest files so far, unless a
+# test finished in the last TEST_STALL_SECONDS: then the run is slow, not hung,
+# and goes on, saying so, until nothing finishes for that long.
+# The push budget above only reports; this one fails.
 TEST_WALL_LIMIT_SECONDS="${LOREGARDEN_TEST_WALL_LIMIT_SECONDS:-1800}"
 if ! [[ "$TEST_WALL_LIMIT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
   echo "server-tests: LOREGARDEN_TEST_WALL_LIMIT_SECONDS must be a positive integer, got '$TEST_WALL_LIMIT_SECONDS'" >&2
+  exit 2
+fi
+# Above pytest's own 300s per-test timeout, so one slow test is never a stall.
+TEST_STALL_SECONDS="${LOREGARDEN_TEST_STALL_SECONDS:-600}"
+if ! [[ "$TEST_STALL_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "server-tests: LOREGARDEN_TEST_STALL_SECONDS must be a positive integer, got '$TEST_STALL_SECONDS'" >&2
   exit 2
 fi
 RUN_STARTED=$SECONDS
@@ -253,7 +261,7 @@ export LOREGARDEN_TEST_COUNT_FILE="$RUN_TEMP/test-count.json"
 # Per-file times so far (pytest_file_durations.py), which wall_limit.py names
 # when it stops a run; and that limit, counted from the start of this script.
 export LOREGARDEN_FILE_DURATIONS_FILE="$RUN_TEMP/file-durations.json"
-WALL_LIMIT=(python3 "$LEFTHOOK_SCRIPTS/wall_limit.py" --seconds "$TEST_WALL_LIMIT_SECONDS"
+WALL_LIMIT=(python3 "$LEFTHOOK_SCRIPTS/wall_limit.py" --seconds "$TEST_WALL_LIMIT_SECONDS" --stall "$TEST_STALL_SECONDS"
   --elapsed "$((SECONDS - RUN_STARTED))" --durations "$LOREGARDEN_FILE_DURATIONS_FILE" --)
 
 # Before pytest writes a byte: a volume with less room than a suite has been

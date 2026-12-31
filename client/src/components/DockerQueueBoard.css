@@ -29,6 +29,13 @@
   margin-top: 6px;
 }
 
+/* Past its time and still working: worth a look, not a fault. */
+.docker-slot-overtime {
+  margin-top: 4px;
+  font-size: var(--fs-micro);
+  color: var(--aml);
+}
+
 .docker-slot-expiry {
   font-family: var(--mono);
   font-size: var(--fs-micro);

@@ -38,6 +38,7 @@ from loregarden.services.capacity.capacity_run import (
     run_holding,
 )
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS
+from loregarden.services.capacity.expected_time import parse_duration
 from loregarden.services.push_footprint import PushFootprintError, resolve_push_footprint
 from sqlmodel import Session, select
 
@@ -126,6 +127,13 @@ def _parent(named: str) -> tuple[str | None, bool]:
     return lease_id, True
 
 
+def _expected_seconds(text: str) -> int:
+    try:
+        return parse_duration(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def _run(args: argparse.Namespace) -> str:
     command = args.held_command[1:] if args.held_command[:1] == ["--"] else args.held_command
     if not command:
@@ -162,6 +170,7 @@ def _run(args: argparse.Namespace) -> str:
         memory_mb=memory_mb,
         stall_seconds=args.stall_timeout,
         ttl_seconds=args.ttl,
+        expected_seconds=args.expect,
         workspace_id=_workspace_id(args.workspace),
         parent_lease_id=parent_lease_id,
         parent_derived=parent_derived,
@@ -255,6 +264,16 @@ def register(sub: argparse._SubParsersAction) -> None:
         help=(
             "Join the line ahead of every normal waiter (behind earlier priority ones), "
             "for this reason. Never preempts a holder. The reason is shown on the board."
+        ),
+    )
+    run.add_argument(
+        "--expect",
+        type=_expected_seconds,
+        metavar="TIME",
+        help=(
+            "How long the command should take once it starts: 45m, 1h30m or seconds. The board "
+            "marks it when it runs longer; nothing is stopped. Defaults to the longest of the "
+            "recent runs of the same --label."
         ),
     )
     run.add_argument("--ttl", type=int, help="Lease TTL in seconds; renewed every third of it.")

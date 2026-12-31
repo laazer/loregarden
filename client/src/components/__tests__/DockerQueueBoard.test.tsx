@@ -67,6 +67,12 @@ describe("DockerQueueBoard", () => {
     expect(screen.getByTestId("docker-free-slots")).toHaveTextContent("4 of 4");
   });
 
+  it("says how far past its reserved time a holder is", () => {
+    const late = lease({ expected_seconds: 2700, over_expected_seconds: 420 });
+    render(<DockerQueueBoard status={status({ holders: [late] })} {...idle} />);
+    expect(screen.getByTestId("docker-slot-lease-1")).toHaveTextContent("7m over the 45m it reserved");
+  });
+
   it("draws no grid at all when the ceiling was never measured", () => {
     // Zero slots would read as "the machine is full"; the truth is that nobody
     // has looked, and the meters say so instead.

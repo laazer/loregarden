@@ -4,7 +4,8 @@ Loaded by server-tests.sh as `-p pytest_file_durations`. When
 $LOREGARDEN_FILE_DURATIONS_FILE names a path, the controller (under xdist it
 sees every worker's reports) adds each report's duration to its file's total
 and rewrites the path at most once a second as `{"files": {file: seconds},
-"running": {test id: epoch seconds it started}}`. wall_limit.py reads it when it
+"running": {test id: epoch seconds it started}, "reported_at": epoch seconds of
+the last report}`. wall_limit.py reads it when it
 stops a run at the hard limit, to name the slowest files so far and the tests
 still running, which is where a hang is.
 
@@ -35,6 +36,7 @@ class FileDurations:
         self._path = path
         self._totals: dict[str, float] = {}
         self._running: dict[str, float] = {}
+        self._reported_at: float | None = None
         self._lock = threading.Lock()
         self._dirty = False
         self._done = threading.Event()
@@ -50,6 +52,7 @@ class FileDurations:
         name = report.nodeid.split("::")[0]
         with self._lock:
             self._totals[name] = self._totals.get(name, 0.0) + report.duration
+            self._reported_at = time.time()
             if report.when == "teardown":
                 self._running.pop(report.nodeid, None)
             self._dirty = True
@@ -67,13 +70,19 @@ class FileDurations:
         with self._lock:
             if not self._dirty:
                 return
-            body = json.dumps({"files": self._totals, "running": self._running})
+            body = json.dumps(
+                {
+                    "files": self._totals,
+                    "running": self._running,
+                    "reported_at": self._reported_at,
+                }
+            )
             self._dirty = False
         partial = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
         try:
             partial.write_text(body, encoding="utf-8")
             os.replace(partial, self._path)
-        except OSError:  # silent-ok: totals only name the slowest files if the run is stopped; wall_limit.py says when they are missing
+        except OSError:  # silent-ok: without them wall_limit.py stops the run at its limit instead of extending it, and says they are missing
             partial.unlink(missing_ok=True)
 
 

@@ -168,6 +168,24 @@ span.plot-bed {
   color: var(--txm);
 }
 
+/* A plant marker staked in the bed of a job past its time. */
+.plot-over {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 5px 1px 5px 1px;
+  background: var(--aml);
+  color: var(--bg0);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* On its side the squares are wide and shallow: one line each. */
 .plots[data-down] {
   grid-auto-rows: 62px;
@@ -176,6 +194,16 @@ span.plot-bed {
 .plots[data-down] .plot-bed:not([data-large]) .plot-activity {
   -webkit-line-clamp: 1;
   line-clamp: 1;
+}
+
+/* Too shallow for a fourth line: the marker stands beside the crop instead. */
+.plots[data-down] .plot-bed:not([data-large]) .plot-over {
+  position: absolute;
+  top: 5px;
+  right: 26px;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  padding: 0 4px;
 }
 
 .plot-paved,

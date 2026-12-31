@@ -293,6 +293,9 @@ def normalize_reserve_docker_capacity(args: dict[str, Any]) -> dict[str, Any]:
         "cpus": _coerce_float(args.get("cpus"), field="cpus"),
         "memory_mb": coerce_optional_int(args.get("memory_mb"), field="memory_mb") or 0,
         "ttl_seconds": coerce_optional_int(args.get("ttl_seconds"), field="ttl_seconds") or 0,
+        "expected_seconds": (
+            coerce_optional_int(args.get("expected_seconds"), field="expected_seconds") or 0
+        ),
         "wait_seconds": coerce_optional_int(args.get("wait_seconds"), field="wait_seconds") or 0,
         "ticket_id": coerce_optional_string(args.get("ticket_id")),
         "holder_pid": coerce_optional_int(args.get("holder_pid"), field="holder_pid") or 0,

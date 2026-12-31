@@ -22,6 +22,7 @@ from unittest import mock
 import pytest
 from loregarden.config import settings
 from loregarden.db.versions.capacity_lease_progress import m_capacity_lease_progress
+from loregarden.db.versions.lease_time_limit_extended import m_lease_time_limit_extended
 from loregarden.models.domain import (
     CapacityPool,
     DockerCeilingSource,
@@ -29,7 +30,7 @@ from loregarden.models.domain import (
     DockerLease,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.capacity import capacity_progress, docker_leases
+from loregarden.services.capacity import capacity_progress, docker_leases, time_extension
 from loregarden.services.capacity.capacity_progress import (
     PROGRESS_ENV,
     LeaseProgress,
@@ -41,12 +42,13 @@ from loregarden.services.capacity.capacity_progress import (
 from loregarden.services.capacity.capacity_run import CapacityRequest, acquire, run_holding
 from loregarden.services.capacity.docker_board import capacity_status
 from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.time_extension import ExtensionAnnouncer
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 
 #: This module spawns pytest with the pre-push plugin loaded. Under
 #: server-tests.sh this names the OUTER run's count file, so every nested run
@@ -439,3 +441,49 @@ def test_the_pytest_plugin_is_inert_without_a_progress_file(tiny_suite, tmp_path
         )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_an_extended_run_is_announced_once_with_what_it_is_and_how_far_it_got(
+    isolated_db, session, host, tmp_path
+) -> None:
+    """The marker the hook leaves, onto the lease, to every client: once."""
+    claim = docker_leases.reserve(
+        session,
+        holder_label="pre-push server-tests · claude/a",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=1.0,
+        memory_mb=512,
+        pool=CapacityPool.HOST,
+    )
+    progress = tmp_path / "progress.json"
+    progress.write_text(json.dumps({"step": "pytest (5/5)", "done": 94, "total": 100}))
+    sync = ProgressSync(lambda: Session(isolated_db), claim.lease_id, progress, print)
+    announcer = ExtensionAnnouncer()
+
+    with mock.patch.object(time_extension, "emit_time_limit_extended") as emitted:
+        sync.sync()
+        announcer.announce(session)
+        emitted.assert_not_called()
+
+        time_extension.mark_extended(progress)
+        sync.sync()  # the progress file itself has not changed
+        session.expire_all()
+        announcer.announce(session)
+        announcer.announce(session)
+
+    emitted.assert_called_once_with(
+        claim.lease_id,
+        label="pre-push server-tests · claude/a",
+        progress="pytest (5/5) · 94/100 (94%)",
+        ticket_id=None,
+    )
+
+
+def test_the_extension_column_is_added_to_an_existing_ledger_and_again_is_a_no_op() -> None:
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE docker_leases (id TEXT PRIMARY KEY)"))
+        m_lease_time_limit_extended(conn)
+        m_lease_time_limit_extended(conn)
+        columns = {row[1] for row in conn.execute(text("PRAGMA table_info(docker_leases)"))}
+    assert "time_limit_extended_at" in columns
