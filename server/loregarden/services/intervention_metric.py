@@ -72,6 +72,7 @@ from loregarden.services.reference_survey.inbox import (
     LICENCE_REFUSED_TITLE_PREFIX,
 )
 from loregarden.services.reference_survey.queue import ADMISSION_TITLE_PREFIX
+from loregarden.services.tree_merge_cards import MERGE_CARD_PREFIX
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, col, select
@@ -121,6 +122,7 @@ _HUMAN_ACTION_PREFIXES: tuple[tuple[str, InterventionCause], ...] = (
     (QUEUE_CARD_PREFIX, InterventionCause.LANDING),
     (CONFLICT_CARD_PREFIX, InterventionCause.LANDING),
     (PUBLISH_CARD_PREFIX, InterventionCause.LANDING),
+    (MERGE_CARD_PREFIX, InterventionCause.LANDING),
     (MISSING_UX_CARD_PREFIX, InterventionCause.GATE),
     (ADMISSION_TITLE_PREFIX, InterventionCause.PERMISSION),
     (CLONE_FAILED_TITLE_PREFIX, InterventionCause.HARNESS),

@@ -1,8 +1,8 @@
 """Human-action cards a tree files on its root ticket, one per title.
 
 The conflict card (`integration_conflict_card`), the waiting-tree card
-(`waiting_tree_check`), the missing-UX-answers card (`tree_ux_section`) and the
-publish card (`publish_cards`) are each keyed by their title on the root: a
+(`waiting_tree_check`), the missing-UX-answers card (`tree_ux_section`), the
+publish card (`publish_cards`) and the merge card (`tree_merge_sweep`) are each keyed by their title on the root: a
 finder files the card or refreshes the pending one, and a sweep closes it once
 its cause is gone. What each says is its own; how one is found, filed and
 closed is the same row written the same way, so it lives here.

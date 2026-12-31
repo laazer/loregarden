@@ -33,11 +33,16 @@ git:
   # on this machine, the gap lore-eden closed on 2026-12-02. A tree now publishes
   # after every landing on its integration branch.
   #
-  # Its PR does not merge itself: loremaker's `master` cannot require checks on
-  # its plan (as with blobert), so GitHub auto-merge would merge it before CI
-  # ran. `tree_auto_merge` and `auto_merge` stay off.
+  # Its PR goes to loregarden's merge queue by itself (turned on 2026-12-31, after
+  # six tickets read done with their work in two open PRs nobody had queued). It
+  # was off because `master` cannot require checks on its plan, so GitHub's
+  # auto-merge would not wait for CI. The queue does not use that: it runs
+  # `.loregarden/merge-checks.yaml` here, on the exact merge, and lands on its
+  # result. Keep that file on `master`; without it the queue has only GitHub's
+  # checks to read. Chat turns still never auto-merge (`auto_merge` stays off).
   push: true
   tree_open_pr: true
+  tree_auto_merge: true
   # The suites the landing's diff reaches, on the candidate merge, before its ref
   # moves. A candidate cut before these scripts existed is refused, not passed:
   # merge master into it.

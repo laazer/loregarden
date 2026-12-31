@@ -24,7 +24,8 @@ publish card standing for that tip, and the merge-queue entry admitted for it.
                 failed too often is carded as well, and reads ``carded``
 ``carded``      a publish card stands for this tip: a person's
 ``published``   the tip is pushed and no queue entry is live for it (a PR
-                waiting on a person, or its entry withdrawn), or every
+                waiting on a person, whom `tree_merge_sweep` tells, or its
+                entry withdrawn), or every
                 commit since the pushed tip only brought the base in
 ``queued``      the queue holds an entry for this tip
 ``stopped``     the queue stopped this tip's entry; a repair turn is owed, or
