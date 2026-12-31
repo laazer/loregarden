@@ -2,50 +2,85 @@
 
 Loregarden is an Agent SDLC IDE: a local control plane for orchestrating multi-agent software development. It tracks work as tickets in SQLite, runs agents through configurable pipelines, isolates concurrent work in Git worktrees, surfaces approval prompts in an inbox, and exposes the same workflow tools over MCP.
 
-![Home: what needs you, what is running, what is landing on main, and recent agent activity](docs/screenshots/home.png)
+![Home: what is running, the merge queue drawn as a tree with fruit ripening toward main, what needs you, and recent agent activity](docs/screenshots/home.png)
 
 ## Architecture
 
 | Layer | Stack | Role |
 |-------|-------|------|
 | **Control plane** | FastAPI + SQLModel + SQLite | Tickets, workflows, runs, approvals, memory, and MCP |
-| **IDE shell** | React 19 + TypeScript 6 + Vite 8 + Zustand | Home board, ticket console, initiatives, queue, Baxter chat, Studio, memory, instances, and composed views |
+| **IDE shell** | React 19 + TypeScript 6 + Vite 8 + Zustand | Home, Baxter chat, console, work items, initiatives, schedule, editor, Studios, review, branch triage, machine, workspaces, memory, and composed views |
 | **Desktop shell** | Tauri 2 | Native packaging for the React frontend and FastAPI sidecar |
-| **Agent runtime** | Local, Claude Code, Cursor, Codex, LM Studio, and OpenCode adapters | Executes agent turns and bridges permission requests to the approval inbox |
+| **Agent runtime** | Claude Code, Cursor, Codex, LM Studio, and OpenCode adapters | Executes agent turns and bridges permission requests to the approval inbox |
 | **Workflow system** | Versioned SQLite records plus YAML orchestration profiles | Stores live agent/workflow definitions and controls gates, Git automation, and run policy |
 
 The database is the source of truth for tickets, workflow templates, agent definitions, runs, approvals, and artifacts. The workflow YAML under `agent_context/workflows/` only seeds missing built-in templates; editing it does not update an existing database template. Orchestration profiles under `agent_context/orchestration/` remain live file-based configuration.
 
 ## Current capabilities
 
-- Ticket planning and execution through configurable, versioned multi-agent workflows
+The screenshots in this section show generated demo data, not a real project.
+
+### Plan and track work
+
+- Tickets, milestones and features with acceptance criteria, in a console tree or a filterable table across every workspace
 
   ![Console listing every workspace beside its work items, with status, blocker and type filters](docs/screenshots/console.png)
 
-- Concurrent runs isolated in Git worktrees, with optional commit, push, pull-request, merge, and conflict-resolution automation
+- A page per ticket: its workflow, criteria, diff, pull request and outputs, with Baxter beside it. A parent's Timeline shows which stage each child has reached
 
-  ![Parallel execution queue with three worktree lanes and the queue's status](docs/screenshots/queue.png)
+  ![A milestone's page: its autopilot and child tickets, a timeline of where each child is, and Baxter on the right](docs/screenshots/ticket.png)
 
-- Initiatives, which group milestones across workspaces, with a dependency-graph planning page, suggested sprints, and an autopilot that paces tickets into the queue
+- Initiatives, which group milestones across workspaces, with progress, autopilot and the active ticket in one table
 
-  ![An initiative's milestones across three workspaces, above the milestones not yet in one](docs/screenshots/initiatives.png)
+  ![Initiatives table with state, progress, what needs you, autopilot and active ticket per initiative](docs/screenshots/initiatives.png)
 
-- Human approval gates and permission bridging for supervised CLI agents
-- Transition gates (lint, organization, silent-failure, UX-state, theme) that run on every stage handoff, with Gate Studio to see and edit them
-- Baxter workspace, ticket, and branch chat backed by the live control plane
-- Agent and workflow editing in Studio with version history and restore
+- A plan for each initiative as a schedule, Gantt chart or board, with a forecast from its recent pace. Autopilot starts ready tickets as lanes free up, and never starts work marked for a person
 
-  ![Agent Studio ranking agents by failure rate, with the stage each fails at most](docs/screenshots/agent-studio.png)
+  ![An initiative's Gantt chart, with milestones expanded to their tickets and the critical path marked](docs/screenshots/initiative-plan.png)
 
+- A Schedule page for tickets waiting on you, another ticket, a pull request or a date. A ticket waiting on a pull request resumes when it merges
+- Two-way sync between tickets and GitHub issues
+
+### Run agents
+
+- Configurable, versioned multi-agent workflows. Agents can ask you a question mid-run, or ask an earlier stage on the same ticket
+- Concurrent runs isolated in Git worktrees, in lanes you can watch and add tickets to
+
+  ![Parallel execution queue with six lanes, two of them running, and the queue's status](docs/screenshots/queue.png)
+
+- A provider fallback chain that moves a stage to the next provider when one is out of quota, signed out or broken
+- Agent processes that survive a control-plane restart
+- A host and Docker capacity ledger that queues agent runs, test suites and builds, so concurrent work does not overload the machine
+- A run monitor that turns thrashing, stalled and drifted runs into tickets
+- Token accounting and trends, plus Claude, Cursor and Codex usage limits
+
+### Check and land it
+
+- Transition gates (lint, types, organization, silent failures, UX states, theme and more) on stage handoffs, with Gate Studio to see and edit which run where
+
+  ![Gate Studio's matrix: each gate command against the workflow stages it runs on](docs/screenshots/gate-studio.png)
+
+- Acceptance criteria checked by rerunning the tests that prove them, so a person is asked only for a judgment
+- A Review page for everything waiting on a person, with the steps to try, screenshots and a button to launch the build
+- A merge queue that tests each pull request merged onto the latest base branch before landing it. A repository can declare its own checks and run them on your machine instead of GitHub Actions
+- Automatic fix attempts when a ticket's pull request fails CI
+- Branch Triage, which lists every branch with its next move
+
+### Talk to it and tune it
+
+- Baxter, an assistant for a workspace, ticket, initiative or branch, backed by the live control plane. It can propose a ticket tree for you to approve, or drive a ticket or initiative until it is done
+- Studios for agents, workflows, gates and skills, with version history and restore for agents and workflows. Agent Studio shows each agent's run record and can turn a written rule into an enforced check
+
+  ![Agent Studio listing agents with their runs, rule breaks and the stage each fails at most](docs/screenshots/agent-studio.png)
+
+- A memory graph of learnings and knowledge with an optional Obsidian export, and a reference library that surveys outside projects for ideas worth adopting
+
+  ![Memory map linking learnings and memories that share a ticket, milestone or tag](docs/screenshots/memory.png)
+
+- Instances for launching, inspecting and stopping a workspace's branch servers and clients, from the UI or over MCP
 - Flex-grid and canvas views composed from reusable IDE panels
 - MCP access over HTTP, stdio, or the in-process `loregarden` CLI
 - A Claude Code plugin that brings the MCP tools, skills, guardrail hooks and a `/garden` panel into every Claude Code session (see [Claude Code plugin](#claude-code-plugin))
-- Local run accounting plus Claude, Cursor, and Codex usage visibility
-- A host and Docker capacity ledger that queues agent runs and gates so concurrent work does not overload the machine
-- A run monitor that turns thrashing, stalled, and drifted runs into tickets
-- Two-way sync between tickets and GitHub issues
-- Instances for launching, inspecting, and stopping a workspace's branch servers and clients, from the UI or over MCP
-- A memory graph of learnings and knowledge, with a Memory page to browse it and an optional Obsidian export
 
 ## Prerequisites
 
@@ -60,7 +95,7 @@ The database is the source of truth for tickets, workflow templates, agent defin
 Start the API and browser IDE together:
 
 ```bash
-npm --prefix client install   # first run, or after dependency changes
+task setup   # first run, or after a pull that changed dependencies
 task dev
 ```
 
@@ -72,6 +107,8 @@ task client   # Vite at http://localhost:5173
 ```
 
 `task dev` checks your Claude Code login before it starts Vite, because Vite's output would otherwise bury the prompt.
+
+To open the IDE from a phone or another computer, run `LOREGARDEN_DEV_LAN_ACK=1 task dev:lan`. It has no authentication, so use it only on a network you trust.
 
 To try a change against a copy of your real data without touching the live database, run `task sandbox` (server on :8123, client on :5174). Without a live database it seeds a production-shaped one instead (`task sandbox -- --seeded`).
 
@@ -100,8 +137,10 @@ cd client && npm run lint
 The backend deliberately does not reload on ordinary Python edits. While a development server is running, trigger a reload with:
 
 ```bash
-touch server/.self-improve-restart
+./scripts/reload-backend.sh
 ```
+
+It reports whether the new build is serving. A build that does not import is refused, and the previous one keeps running.
 
 ### MCP and CLI
 
@@ -130,7 +169,7 @@ task workspace:hooks -- <workspace-root>   # pre-commit gates
 task workspace:docs  -- <workspace-root>   # control-plane section in AGENTS.md
 ```
 
-`task workspace:hooks:pr` lands a refreshed hook block as one PR per repo instead of editing checkouts in place. See [CLAUDE.md](CLAUDE.md) for details.
+`task workspace:hooks:pr` lands a refreshed hook block as one PR per repo instead of editing checkouts in place. See [docs/workspaces.md](docs/workspaces.md) for registering a workspace, its gates, and landing without GitHub Actions.
 
 ## Claude Code plugin
 
@@ -236,7 +275,7 @@ Settings use the `LOREGARDEN_` environment-variable prefix and can be placed in 
 |----------|---------|-------------|
 | `LOREGARDEN_REPO_ROOT` | auto-detected | Loregarden repository root |
 | `LOREGARDEN_DATABASE_URL` | `sqlite:///data/loregarden.db` | Control-plane database |
-| `LOREGARDEN_CLI_ADAPTER` | `local` | Default runner: `local`, `claude`, `cursor`, `codex`, `lmstudio`, or `opencode` |
+| `LOREGARDEN_CLI_ADAPTER` | `claude` | Default runner: `claude`, `cursor`, `codex`, `lmstudio`, or `opencode` (`local` is a test stub that runs no model) |
 | `LOREGARDEN_MCP_URL` | `http://127.0.0.1:8000/mcp` | MCP endpoint injected into agent runs |
 | `LOREGARDEN_API_TOKEN` | empty | Optional bearer token protecting `/api` and `/mcp` |
 | `LOREGARDEN_ALLOW_PERMISSION_BYPASS` | `false` | Development-only bypass for Claude permission prompts |
@@ -260,7 +299,10 @@ For contributors and coding agents, [AGENTS.md](AGENTS.md) is the repository map
 - [AGENTS.md](AGENTS.md): repository map and code layout
 - [CLAUDE.md](CLAUDE.md): operating manual for coding agents working in this repo
 - [docs/tauri.md](docs/tauri.md): desktop backend lifecycle and packaging
-- [docs/ci-setup.md](docs/ci-setup.md): CI configuration
+- [docs/ci-setup.md](docs/ci-setup.md): CI status and automatic fixes
+- [docs/workspaces.md](docs/workspaces.md): setting up another repository
+- [docs/pushing-and-landing.md](docs/pushing-and-landing.md): how pushes are tested and how the merge queue lands them
+- [docs/thresholds.md](docs/thresholds.md): every limit the gates enforce, and why
 - [docs/AUDIT.md](docs/AUDIT.md): architecture/security audit notes
 
 ## License
