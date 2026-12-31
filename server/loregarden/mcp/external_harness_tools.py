@@ -120,7 +120,8 @@ EXTERNAL_HARNESS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "changed_paths": string_list_prop(
                     "Repo-relative paths this stage left modified. Loregarden diffs the tree "
                     "itself for runs it supervises; for yours it has no before-and-after, so "
-                    "this is the only way the run's work can be attributed to it."
+                    "this is the only way the run's work can be attributed to it. Send an empty "
+                    "list when it changed nothing."
                 ),
             },
             required=["agent_run_id", "transcript"],
@@ -153,10 +154,10 @@ def normalize_external_harness_args(
             # folding the six into one object would drop them from the
             # normalized payload the schema promises.
             **{key: args.get(key) for key in _USAGE_KEYS},
-            "changed_paths": [
-                coerce_string(path, field="changed_paths")
-                for path in (args.get("changed_paths") or [])
-            ],
+            # Absent stays absent here too: "changed nothing" is a record, silence is not.
+            "changed_paths": None
+            if args.get("changed_paths") is None
+            else [coerce_string(path, field="changed_paths") for path in args["changed_paths"]],
         }
     return None
 

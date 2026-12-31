@@ -290,6 +290,9 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/runs/provider_dispatch_hold.py": "assigns, through record_blocking_issue",
     "services/runs/run_provider_recovery.py": "assigns",
     "services/runs/run_report_settlement.py": "assigns",
+    "services/runs/run_rule_check_settlement.py": (
+        "passes on: pause_for_person and apply_stage_route, which assign"
+    ),
     "services/runs/run_scope_settlement.py": (
         "passes on: block_run_stage and apply_stage_route, which assign"
     ),

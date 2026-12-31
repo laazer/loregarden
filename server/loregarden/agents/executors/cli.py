@@ -91,6 +91,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.agent_group_runs import group_run_env
+from loregarden.services.agent_rules.checks import command_check_env, given_checks
 from loregarden.services.branch_takes_target import MergeTurnSeat
 from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.code_map import code_map_reference
@@ -389,7 +390,11 @@ class CliAgentExecutor:
                 )
 
             # The stop hook reads it: a group turn ends only once its last step is reported.
-            invocation.env.update(group_run_env(run))
+            # `rule_command_guard` reads the other: the commands this run's own checks refuse.
+            invocation.env.update(
+                group_run_env(run)
+                | command_check_env(given_checks(self.session, run), str(repo_root))
+            )
             plan, first = prepare_round(
                 self.session,
                 run,

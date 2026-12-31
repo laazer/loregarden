@@ -80,6 +80,11 @@ from loregarden.services.runs.run_report_settlement import (
     settled_pessimistic_report,
     stop_if_already_settled,
 )
+from loregarden.services.runs.run_rule_check_settlement import (
+    rule_checks_held,
+    tell_owner_of_breaks,
+    tool_pass_held,
+)
 from loregarden.services.runs.run_scope_settlement import scope_crossing_held
 from loregarden.services.runs.run_stage_block import (
     block_run_stage,
@@ -516,12 +521,16 @@ def _clean_exit_held(
     """The report to persist when a clean exit does not finish the stage, else None.
 
     The verdict on the work comes first; only a pass that stands is then judged by
-    which files the run changed.
+    which files the run changed, and last by the checks the operator turned on.
     """
     held = pass_held(orch, ticket, run, report, instance, stages, stderr)
     if held is not None:
         return held
-    return scope_crossing_held(orch, ticket, run, report, instance, stages)
+    held = scope_crossing_held(orch, ticket, run, report, instance, stages)
+    if held is not None:
+        tell_owner_of_breaks(orch.session, ticket, run)
+        return held
+    return rule_checks_held(orch, ticket, run, report, instance, stages)
 
 
 def advance_stage_after_run(
@@ -539,6 +548,7 @@ def advance_stage_after_run(
         return report
     stop, report = stop_if_already_settled(orch, ticket, run, report, instance, stages, status)
     if stop:
+        tool_pass_held(orch, ticket, run, instance, stages, status)
         return report
 
     gate_approval: Approval | None = None

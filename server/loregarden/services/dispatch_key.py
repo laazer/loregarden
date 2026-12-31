@@ -128,14 +128,24 @@ def replay_of(
 
 
 def commit_keyed_run(
-    session: Session, ticket: Ticket, run: AgentRun, *, surface: DispatchSurface
+    session: Session,
+    ticket: Ticket,
+    run: AgentRun,
+    *,
+    surface: DispatchSurface,
+    record_with: Callable[[Session, AgentRun], None],
 ) -> AgentRun:
     """Commit the new `run`; if another dispatch of its key committed first, theirs.
+
+    `record_with` adds the rows that point at the run. It is called once the run is
+    written, so losing the race is met here and not by whatever it reads.
 
     The unique index on `dispatch_key`, not the earlier read, is what makes one
     run of a key: a dispatch that raced past the read collides here.
     """
     try:
+        session.flush()
+        record_with(session, run)
         session.commit()
     except IntegrityError:
         session.rollback()

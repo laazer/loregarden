@@ -27,6 +27,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.agent_group_runs import group_run_stamp
+from loregarden.services.agent_rules.checks import give_checks
 from loregarden.services.classify_shadow import shadow_after_resolve
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_parent
@@ -416,7 +417,9 @@ class RunStartMixin(WorkflowInstanceMixin):
         )
         self.session.add(run)
         if (
-            kept := commit_keyed_run(self.session, ticket, run, surface=dispatch_surface)
+            kept := commit_keyed_run(
+                self.session, ticket, run, surface=dispatch_surface, record_with=give_checks
+            )
         ) is not run:
             return kept  # another dispatch of this lane committed first
         self.session.refresh(run)

@@ -27,6 +27,7 @@ from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.control_plane_http_hook import GUARDED_API_ENV
 from loregarden.agents.guard_coverage import SHELL_GUARDS, LaunchPath, RuntimeGuard, guard_gap
 from loregarden.agents.mcp_context import unverified_api_base_url
+from loregarden.agents.rule_command_guard import RULE_CHECKS_ENV
 from loregarden.models.domain import CliAdapter, Workspace
 from loregarden.services import cli_agent_runner
 from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -59,6 +60,7 @@ REFUSED_COMMANDS = {
     RuntimeGuard.UNLEASED_SUITE: SUITE_INCIDENT,
     RuntimeGuard.HOOK_BYPASS: HOOK_BYPASS_INCIDENT,
     RuntimeGuard.BROAD_KILL: CAPACITY_INCIDENT,
+    RuntimeGuard.OPERATOR_COMMANDS: "npm publish",
     RuntimeGuard.CONTROL_PLANE_HTTP: f"curl {unverified_api_base_url()}/api/tickets",
 }
 
@@ -70,8 +72,22 @@ GUARD_PROGRAMS = {
     RuntimeGuard.HOOK_BYPASS: ("hook_bypass_guard",),
     RuntimeGuard.BROAD_KILL: ("broad_kill_guard",),
     RuntimeGuard.CONTROL_PLANE_HTTP: ("control_plane_http_hook",),
+    RuntimeGuard.OPERATOR_COMMANDS: ("rule_command_guard",),
     RuntimeGuard.BACKGROUND_WORK: ("background_work_stop_hook", "stage_report_stop_hook"),
     RuntimeGuard.STAGE_REPORT: ("stage_report_stop_hook",),
+}
+
+#: What every launch this control plane runs itself is given when an operator has
+#: such a check on (`command_check_env`); a pasted handoff command is not.
+OPERATOR_CHECKS = {
+    RULE_CHECKS_ENV: json.dumps(
+        {
+            "repo": "/nowhere",
+            "checks": [
+                {"rule": "Never publish", "patterns": ["npm publish"], "on_break": "refuse"}
+            ],
+        }
+    )
 }
 
 RUNNING_TASK = {"id": "b1", "type": "shell", "status": "running", "command": "pytest tests/x.py"}
@@ -252,6 +268,8 @@ CELLS = [
 def test_a_guard_holds_on_a_path_or_says_why_not(guard, path, adapter, isolated_db, tmp_path):
     gap = guard_gap(guard, path, adapter)
     for invocation in _launches(path, adapter, tmp_path):
+        if path is not LaunchPath.HANDOFF:
+            invocation.env.update(OPERATOR_CHECKS)
         enforced = _enforces(guard, invocation, tmp_path)
         assert enforced is not bool(gap), (
             f"{guard.value} on a {adapter.value} {path.value} launch: "

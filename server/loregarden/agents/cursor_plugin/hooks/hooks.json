@@ -19,6 +19,10 @@
         "timeout": 10
       },
       {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/../rule_command_guard.py\" --cursor",
+        "timeout": 10
+      },
+      {
         "command": "python3 \"${CURSOR_PLUGIN_ROOT}/../control_plane_http_hook.py\" --cursor",
         "timeout": 10
       }

@@ -6,6 +6,8 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
+from loregarden.services.agent_rules.check_spec import RuleCheckInvalid
+from loregarden.services.agent_rules.checks import BuiltInRule
 from loregarden.services.agent_rules.view import AgentRulesNotFound
 from loregarden.services.capacity.capacity_priority import LeaseNotWaiting
 from loregarden.services.capacity.docker_leases import UnknownLease
@@ -75,6 +77,7 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     OperationUnavailable: _Status(404),
     TicketNotFound: _Status(404, when_empty="Ticket not found"),
     AgentRulesNotFound: _Status(404),
+    BuiltInRule: _Status(403),
     RunNotFound: _Status(404),
     PlanNotFound: _Status(404),
     # 409, as on the ticket routes: the same request with
@@ -145,6 +148,8 @@ def refusal(status: int) -> Refusal:
 _WORDED: Mapping[type[Exception], Callable[[Any], HTTPException]] = {
     SizeCapError: lambda exc: HTTPException(400, detail=exc.payload),
     TicketRevisionConflict: lambda exc: HTTPException(409, detail=exc.payload),
+    # Which field of the check is wrong, so the form can focus it.
+    RuleCheckInvalid: lambda exc: HTTPException(422, detail=exc.payload),
 }
 _REFUSALS = (*_WORDED, *_STATUSES)
 

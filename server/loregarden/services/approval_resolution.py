@@ -32,6 +32,7 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rejected_gate_park import park_for_rework
 from loregarden.services.rework_feedback import GIVEN_BY_PERSON, record_rework_feedback
 from loregarden.services.rework_pause import pause_retry_stage
+from loregarden.services.runs.run_rule_check_settlement import accept_held_work
 from loregarden.services.sibling_overlap_resolution import (
     CHECK_UNAVAILABLE_HOLD,
     WAIT_REFUSED_PREFIX,
@@ -312,6 +313,7 @@ def apply_gate_resolution(
                 session.add(instance)
                 session.commit()
                 return True
+            accept_held_work(session, ticket, approval.stage_key)
         set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.DONE)
     else:
         _send_back(

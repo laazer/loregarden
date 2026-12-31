@@ -456,6 +456,32 @@ export interface StudioUngatedEdge {
 }
 
 /** One stored rule as the Rules tab prints it. Break counts are computed on read. */
+export type RuleCheckKind = "files" | "commands" | "required_tool";
+export type RuleBreakAction = "send_back" | "refuse" | "ask" | "record";
+
+/** Somewhere a rule or check does not hold: a CLI, or `chat`. */
+export interface AgentRuleGap {
+  adapter: string;
+  reason: string;
+}
+
+/** What the rule-check form sends. */
+export interface AgentRuleCheckBody {
+  text: string;
+  kind: RuleCheckKind;
+  patterns: string[];
+  exceptions: string[];
+  on_break: RuleBreakAction;
+  every_agent: boolean;
+}
+
+/** The operator's check on a rule, off ones included. */
+export interface AgentRuleCheck extends Omit<AgentRuleCheckBody, "text"> {
+  enabled: boolean;
+  /** Why it cannot be read; empty when it can. */
+  problem: string;
+}
+
 export interface AgentRuleRow {
   id: string;
   text: string;
@@ -466,12 +492,17 @@ export interface AgentRuleRow {
   source_kind?: string;
   guard_key?: string;
   reviewer_only?: boolean;
-  fallback_gaps?: { adapter: string; reason: string }[];
+  fallback_gaps?: AgentRuleGap[];
+  /** Whether a check can go on it: false for a guard or folder limit the server holds. */
+  editable?: boolean;
+  check?: AgentRuleCheck | null;
 }
 
 export interface AgentRulesPayload {
   own_rules: AgentRuleRow[];
   every_agent_rules: AgentRuleRow[];
+  /** Where a check of each kind would not hold for this agent. */
+  check_gaps?: Record<RuleCheckKind, AgentRuleGap[]>;
 }
 
 /** One ended run the matcher marked as a break of a rule. */

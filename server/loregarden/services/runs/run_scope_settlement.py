@@ -135,7 +135,7 @@ def scope_crossing_held(
     )
     refusal = _refusal(orch, ticket, run, stage, owner, context)
     if refusal:
-        _pause_for_person(orch, ticket, run, instance, stages, f"{refusal}\n\n{context}")
+        pause_for_person(orch, ticket, run, instance, stages, f"{refusal}\n\n{context}")
         return held
     record_rework_feedback(
         orch.session,
@@ -189,7 +189,7 @@ def _refusal(
     )
 
 
-def _pause_for_person(
+def pause_for_person(
     orch: OrchestrationService,
     ticket: Ticket,
     run: AgentRun,

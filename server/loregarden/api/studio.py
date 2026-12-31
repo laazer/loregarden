@@ -21,6 +21,7 @@ from loregarden.services.agent_run_record import AgentRunRecord, agent_run_recor
 from loregarden.services.agent_run_stats import AgentRunStats, agent_run_stats
 from loregarden.services.exit_actions import requirement_catalog
 from loregarden.services.operations import OperationId
+from loregarden.services.operations.agent_rules_operations import RuleCheckBody
 from loregarden.services.studio_agent_references import AgentDeleteRefused
 from loregarden.services.studio_drift import (
     StageRemovalNeedsConfirmation,
@@ -122,6 +123,28 @@ def get_studio_agent_rule_breaks(
 ) -> dict:
     return run_rest_operation(
         session, OperationId.AGENT_RULE_BREAKS, {"slug": slug, "rule_id": rule_id}
+    )
+
+
+@router.put("/agents/{slug}/rules/{rule_id}/check")
+def save_studio_agent_rule_check(
+    slug: str, rule_id: str, body: RuleCheckBody, session: Session = Depends(get_session)
+) -> dict:
+    """Put a check on a rule and turn it on, from the next run."""
+    return run_rest_operation(
+        session,
+        OperationId.AGENT_RULE_CHECK_SAVE,
+        {**body.model_dump(), "slug": slug, "rule_id": rule_id},
+    )
+
+
+@router.delete("/agents/{slug}/rules/{rule_id}/check")
+def turn_off_studio_agent_rule_check(
+    slug: str, rule_id: str, session: Session = Depends(get_session)
+) -> dict:
+    """Turn a rule's check off, keeping what it says."""
+    return run_rest_operation(
+        session, OperationId.AGENT_RULE_CHECK_OFF, {"slug": slug, "rule_id": rule_id}
     )
 
 

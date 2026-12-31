@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from loregarden.agents.guard_coverage import RuntimeGuard
+from loregarden.agents.guard_coverage import GUARD_RULE_TEXT
 from loregarden.models.domain import AgentRule, StudioAgent, StudioAgentUpdate, Workspace, utcnow
 from loregarden.services.seed import seed_database
 from loregarden.services.studio_service import StudioService
@@ -90,7 +90,7 @@ def test_zero_prompt_agent_still_receives_every_agent_guard_rows(session):
     own = own_rows(session, "architecture_reviewer")
     assert [row for row in own if row.source_kind == "folder_limit"] == []
     guards = [row for row in every_agent_rows(session) if row.source_kind == "guard"]
-    assert len(guards) == len(list(RuntimeGuard))
+    assert len(guards) == len(GUARD_RULE_TEXT)
 
 
 def test_fill_does_not_open_each_rules_tab(session):
@@ -123,7 +123,7 @@ def test_every_runtime_guard_is_an_every_agent_row(session):
     fill_missing(session)
     guards = [row for row in every_agent_rows(session) if row.source_kind == "guard"]
     keys = {row.guard_key for row in guards}
-    assert keys == {guard.value for guard in RuntimeGuard}
+    assert keys == {guard.value for guard in GUARD_RULE_TEXT}
     for row in guards:
         assert row.stopped_by == STOPPED_BY[row.guard_key]
         assert row.matcher_json, "guards are matchable at first fill"

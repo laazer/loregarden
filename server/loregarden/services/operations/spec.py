@@ -283,6 +283,8 @@ class OperationId(StrEnum):
     AGENT_RULES_VIEW = "agent_rules_view"
     AGENT_RULE_BREAKS = "agent_rule_breaks"
     AGENT_RULE_BREAK_INDEX = "agent_rule_break_index"
+    AGENT_RULE_CHECK_SAVE = "agent_rule_check_save"
+    AGENT_RULE_CHECK_OFF = "agent_rule_check_off"
 
 
 @dataclass(frozen=True)

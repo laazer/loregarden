@@ -28,6 +28,8 @@ class RuntimeGuard(str, Enum):
     HOOK_BYPASS = "hook_bypass"
     BROAD_KILL = "broad_kill"
     CONTROL_PLANE_HTTP = "control_plane_http"
+    OPERATOR_COMMANDS = "operator_commands"
+    """The commands the operator's own checks refuse (`rule_command_guard`)."""
     BACKGROUND_WORK = "background_work"
     """The turn may not end while a command it started still runs."""
     STAGE_REPORT = "stage_report"
@@ -35,7 +37,8 @@ class RuntimeGuard(str, Enum):
 
 
 #: Operator-facing rule sentences. Two already lived as member docstrings; the
-#: other five are the prohibition each hook actually refuses.
+#: other five are the prohibition each hook actually refuses. A guard with no
+#: sentence is no rule of its own: `OPERATOR_COMMANDS` carries rules people wrote.
 GUARD_RULE_TEXT: dict[RuntimeGuard, str] = {
     RuntimeGuard.SHARED_STASH: "Do not take or move entries on the shared git stash.",
     RuntimeGuard.UNLEASED_SUITE: "Do not start a parallel test suite without a capacity lease.",
@@ -71,7 +74,12 @@ _EVERY_SHELL = frozenset(
 )
 
 #: Guards on a shell command, as opposed to guards on ending the turn.
-SHELL_GUARDS = _EVERY_SHELL | {RuntimeGuard.CONTROL_PLANE_HTTP}
+#: `OPERATOR_COMMANDS` needs the run's own checks in its environment, which a
+#: command somebody pastes into a terminal is not given.
+SHELL_GUARDS = _EVERY_SHELL | {
+    RuntimeGuard.CONTROL_PLANE_HTTP,
+    RuntimeGuard.OPERATOR_COMMANDS,
+}
 
 _NO_SHELL: dict[CliAdapter, str] = {
     CliAdapter.LMSTUDIO: "its tools are this server's MCP tools; it has no shell and no hooks",

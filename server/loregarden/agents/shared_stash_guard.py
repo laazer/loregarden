@@ -35,6 +35,7 @@ Standard library only, Python 3.9: hooks run under the system `python3`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -87,10 +88,23 @@ class _Reader:
     that closes it: only a reader that knows quotes and heredocs can find it.
     """
 
-    def __init__(self, text: str, start: int = 0, *, in_parens: bool = False) -> None:
+    def __init__(
+        self,
+        text: str,
+        start: int = 0,
+        *,
+        in_parens: bool = False,
+        scope: tuple[int, ...] = (),
+        ids: Iterator[int] | None = None,
+    ) -> None:
         self.text = text
         self.position = start
         self.commands: list[list[str]] = []
+        #: The subshells each command runs in, outermost first, beside `commands`:
+        #: a `cd` in one does not move the commands outside it.
+        self.scopes: list[tuple[int, ...]] = []
+        self._scope = scope
+        self._ids = itertools.count() if ids is None else ids
         self.nested: list[str] = []
         self._in_parens = in_parens
         self._depth = 0
@@ -126,6 +140,7 @@ class _Reader:
         self._redirect_target = False
         if self._words:
             self.commands.append(self._words)
+            self.scopes.append(self._scope)
         self._last_command = self._words
         self._words = []
 
@@ -145,17 +160,25 @@ class _Reader:
             end = self.text.find("\n", self.position)
             self.position = len(self.text) if end < 0 else end
         elif char in ";&|()\n":
-            self._depth += {"(": 1, ")": -1}.get(char, 0)
-            self._end_command()
-            self.position += 1
-            if char == "\n":
-                self._heredoc_bodies()
+            self._command_boundary(char)
         else:
             if char.isspace():
                 self._end_word()
             else:
                 self._add(char)
             self.position += 1
+
+    def _command_boundary(self, char: str) -> None:
+        self._end_command()
+        if char == "(":
+            self._depth += 1
+            self._scope = (*self._scope, next(self._ids))
+        elif char == ")":
+            self._depth -= 1
+            self._scope = self._scope[:-1]
+        self.position += 1
+        if char == "\n":
+            self._heredoc_bodies()
 
     def _single_quoted(self) -> None:
         end = self.text.find("'", self.position + 1)
@@ -187,10 +210,14 @@ class _Reader:
     def _substitution(self) -> bool:
         """Read the `$(…)` or backticks here, if any. Its output is a word part nobody knows."""
         if self.text.startswith("$(", self.position):
-            inner = _Reader(self.text, self.position + 2, in_parens=True)
+            scope = (*self._scope, next(self._ids))
+            inner = _Reader(
+                self.text, self.position + 2, in_parens=True, scope=scope, ids=self._ids
+            )
             inner.read()
             self.position = inner.position
             self.commands.extend(inner.commands)
+            self.scopes.extend(inner.scopes)
             self.nested.extend(inner.nested)
         elif self.text[self.position] == "`":
             end = self.position + 1
@@ -248,9 +275,11 @@ class _Reader:
             if to_shell:
                 self.nested.append(text)
             elif not literal:
-                inner = _Reader(text)
+                scope = (*self._scope, next(self._ids))
+                inner = _Reader(text, scope=scope, ids=self._ids)
                 inner.read_expanded()
                 self.commands.extend(inner.commands)
+                self.scopes.extend(inner.scopes)
                 self.nested.extend(inner.nested)
 
 
@@ -306,6 +335,23 @@ def shell_commands(
             yield words
             if enters(words):
                 pending.extend(_run_as_code(words))
+
+
+def scoped_commands(command: str) -> tuple[list[tuple[tuple[int, ...], list[str]]], list[str]]:
+    """Each simple command with the subshells it runs in, in the order they run.
+
+    Second, the code quoted inside the text (backticks, a heredoc fed to a shell)
+    that is still to be read. For a reader that follows `cd`.
+    """
+    reader = _Reader(command)
+    reader.read()
+    scoped = [(reader.scopes[i], words) for i, words in enumerate(reader.commands)]
+    return scoped, reader.nested
+
+
+def code_in(words: list[str]) -> list[str]:
+    """The code one command runs for itself: a shell's `-c` string, `eval`."""
+    return list(_run_as_code(words))
 
 
 def stash_commands(command: str) -> Iterator[list[str]]:
