@@ -61,15 +61,14 @@ def test_loregarden_publishes_a_tree_with_a_pr_that_merges_on_green():
     assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
 
 
-def test_blobert_publishes_its_trees_and_opens_but_never_auto_merges_their_prs():
-    """Asked for on 2026-10-13, after two blobert trees held 31 and 22 commits that
-    existed only locally. Auto-merge stays off: blobert's `main` cannot require
-    checks on its GitHub plan, so `gh pr merge --auto` would merge at once."""
+def test_blobert_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
+    """Asked for on 2026-12-31, after ten done tickets sat in four PRs nobody queued. The
+    queue runs its `.loregarden/merge-checks.yaml`, so `main` need not require checks."""
     config = resolve_git_automation(_workspace("blobert"))
 
     assert enabled_steps(config) == ["commit", "push"]
-    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
-    assert config.tree_auto_merge is False and config.auto_merge is False
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
+    assert config.auto_merge is False
 
 
 def test_loremaker_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
