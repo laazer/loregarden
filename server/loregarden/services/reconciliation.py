@@ -240,6 +240,7 @@ from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.tree_merge_sweep import TREES_WAITING_FOR_A_MERGE_ARE_CARDED
+from loregarden.services.unpublished_work_sweep import UNPUBLISHED_WORK_IS_CARDED
 from loregarden.services.wait_wake import wake_due_waits
 from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
@@ -516,6 +517,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Its base fetch is the step above's, rate-limited in `base_delivery`.
     _invariant(HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED),
     _invariant(TREES_WAITING_FOR_A_MERGE_ARE_CARDED),
+    _invariant(UNPUBLISHED_WORK_IS_CARDED),
     # Records when the base holds a landing, for the ticket's "not on main" row.
     # Not at startup: its first pass asks git about every landing once.
     SweepStep("record_base_holdings", record_base_holdings),

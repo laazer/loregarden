@@ -546,6 +546,25 @@ def _profile_path_for_write(workspace: Workspace) -> Path:
     return preferred or fallback
 
 
+def _profile_to_edit(workspace: Workspace, path: Path) -> dict:
+    """What a save edits: the workspace's own file, or `default.yaml` when it has none.
+
+    A workspace's own file replaces the default whole (`resolve_orchestration_profile`),
+    so a first save that wrote only its own block turned off everything the
+    workspace had been running on the default, its gates included.
+    """
+    slug = workspace.orchestration_profile_slug or workspace.slug
+    if path.is_file():
+        raw = _load_yaml(path)
+        raw.setdefault("slug", slug)
+        return raw
+    default = orchestration_dir() / "default.yaml"
+    raw = _load_yaml(default) if default.is_file() else {}
+    raw["slug"] = slug
+    raw["name"] = workspace.name
+    return raw
+
+
 def _write_yaml_atomic(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -594,16 +613,15 @@ def update_gates_config(
     preserve: frozenset[str] = PRESERVED_GATE_KEYS,
 ) -> OrchestrationProfile:
     """Persist `gates` into the workspace's orchestration profile YAML, leaving
-    every other field in that file untouched (or creating a minimal file with
-    just slug + gates if none existed yet).
+    every other field in that file untouched (or starting one from
+    `default.yaml` if none existed yet).
 
     Keys in `preserve` keep whatever the file already holds — by default the
     autofix_* settings, so a caller that edits only enabled/commands/
     transition_script doesn't silently wipe a hand-configured self-fix policy.
     """
     path = _profile_path_for_write(workspace)
-    raw = _load_yaml(path) if path.is_file() else {}
-    raw.setdefault("slug", workspace.orchestration_profile_slug or workspace.slug)
+    raw = _profile_to_edit(workspace, path)
     existing_gates = raw.get("gates") or {}
     new_gates = gates.model_dump(mode="json")
     for key in preserve:
@@ -659,8 +677,7 @@ def update_git_config(
     `preserve=frozenset()`.
     """
     path = _profile_path_for_write(workspace)
-    raw = _load_yaml(path) if path.is_file() else {}
-    raw.setdefault("slug", workspace.orchestration_profile_slug or workspace.slug)
+    raw = _profile_to_edit(workspace, path)
     existing_git = raw.get("git") or {}
     new_git = git.model_dump(mode="json")
     for key in preserve:

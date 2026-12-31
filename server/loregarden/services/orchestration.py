@@ -66,6 +66,7 @@ from loregarden.services.studio_routing import (
 from loregarden.services.tickets import ticket_manual_edit
 from loregarden.services.tree_merge_cards import queue_on_approve
 from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
+from loregarden.services.unpublished_work import publish_on_approve
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -240,6 +241,7 @@ class ApprovalService(ExitActionApprovalMixin):
 
         if approved:
             queue_on_approve(self.session, approval)
+            publish_on_approve(self.session, approval)
             record_approval_answer(
                 self.session,
                 approval,
