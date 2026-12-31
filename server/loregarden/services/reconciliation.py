@@ -96,6 +96,7 @@ from loregarden.services.invariant_registry import (
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_CARRY_NO_BLOCK,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
+    ENDED_RUNS_HAVE_A_DIGEST,
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
@@ -790,6 +791,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Not at startup: the first passes after this landed compact a backlog of
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
     _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED),
+    # After it, so a digest is made from the transcript as it stays. Not at startup:
+    # it reads 500 transcripts a pass until every ended run has one.
+    _invariant(ENDED_RUNS_HAVE_A_DIGEST),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands, so it is resumed here
     # (lg-intervention-guards-3027). Not at startup: it may fetch the base.

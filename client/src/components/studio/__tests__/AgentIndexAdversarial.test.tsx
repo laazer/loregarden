@@ -32,7 +32,7 @@ import type { AgentRunStats, StudioAgent } from "../../../api/types";
 import { AgentIndex } from "../AgentIndex";
 
 type RuleBreaksQuery = {
-  data: Record<string, number> | undefined;
+  data: { breaks: Record<string, number | null>; unmeasured_runs: number } | undefined;
   isPending: boolean;
   isError: boolean;
   error: Error | null;
@@ -132,7 +132,7 @@ function renderIndex(overrides: Partial<AgentIndexProps> = {}) {
   const props: AgentIndexProps = {
     agents: ok(AGENTS),
     stats: ok(STATS),
-    ruleBreaks: ok({}),
+    ruleBreaks: ok({ breaks: {}, unmeasured_runs: 0 }),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,

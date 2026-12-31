@@ -28,6 +28,7 @@ import { UPDATES_STOP } from "./promptRecord";
 import { RuleCheckForm, type RuleDraft } from "./RuleCheckForm";
 import { RuleFinder } from "./RuleFinder";
 import { RuleGaps } from "./RuleGaps";
+import { UnmeasuredRuns } from "./UnmeasuredRuns";
 import { RuleBreaksDialog, type BreaksQuery } from "./RuleBreaksDialog";
 import "./AgentRulesTab.css";
 import "./StudioIndex.css";
@@ -350,6 +351,7 @@ export function AgentRulesTab({
       ) : null}
       {/* Hidden, not unmounted: the filter and sort are there on the way back. */}
       <div className="agent-rules" ref={tables} hidden={Boolean(editing) || adding}>
+        <UnmeasuredRuns count={rules.data.unmeasured_runs} />
         <RulesTable
           heading="This agent's rules"
           headingId="agent-own-rules"

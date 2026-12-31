@@ -30,7 +30,7 @@ import type { AgentRunStats, StudioAgent } from "../../../api/types";
 import { AgentIndex } from "../AgentIndex";
 
 type RuleBreaksQuery = {
-  data: Record<string, number> | undefined;
+  data: { breaks: Record<string, number | null>; unmeasured_runs: number } | undefined;
   isPending: boolean;
   isError: boolean;
   error: Error | null;
@@ -131,7 +131,7 @@ function renderIndex(overrides: Partial<AgentIndexProps> = {}) {
   const props: AgentIndexProps = {
     agents: ok(AGENTS),
     stats: ok(STATS),
-    ruleBreaks: ok(RULE_BREAKS),
+    ruleBreaks: ok({ breaks: RULE_BREAKS, unmeasured_runs: 0 }),
     onNewAgent: jest.fn(),
     newAgentOpen: false,
     ...overrides,
@@ -362,6 +362,22 @@ describe("the five states", () => {
     expect(cells("repair")[1]).toHaveTextContent("—");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(ruleBreaks.refetch).toHaveBeenCalled();
+  });
+
+  it("says how many past runs no count covers, and an agent with none measured has no zero", () => {
+    renderIndex({ ruleBreaks: ok({ breaks: { repair: null, blog_post: 0 }, unmeasured_runs: 1204 }) });
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1,204 past runs are not measured yet, so rule-break counts may be low.",
+    );
+    expect(cells("repair")[1]).toHaveTextContent("Not measured");
+    expect(cells("blog_post")[1]).toHaveTextContent("0");
+  });
+
+  it("says nothing about unmeasured runs when every one is counted", () => {
+    renderIndex();
+
+    expect(screen.queryByText(/not measured yet/)).toBeNull();
   });
 
   it("says Rule-break counts are loading, apart from the failed em dash", () => {

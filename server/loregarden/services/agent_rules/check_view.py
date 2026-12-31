@@ -5,7 +5,7 @@ from __future__ import annotations
 from textwrap import shorten
 
 from loregarden.agents.cli_hook_settings import STASH_GUARD_UNSUPPORTED
-from loregarden.models.domain import AgentRun, CliAdapter
+from loregarden.models.domain import CliAdapter
 from loregarden.models.domain.agent_rules_tables import (
     AgentRuleCheck,
     RuleBreakAction,
@@ -14,7 +14,8 @@ from loregarden.models.domain.agent_rules_tables import (
 from loregarden.services.agent_rules.check_match import broken_by
 from loregarden.services.agent_rules.check_spec import CheckSpec
 from loregarden.services.agent_rules.checks import spec_of
-from loregarden.services.agent_rules.matcher import stdout_of
+from loregarden.services.agent_rules.matcher import MatchRead
+from loregarden.services.agent_rules.past_runs import JudgedRun
 from pydantic import BaseModel, Field, ValidationError
 
 STOPPED_BY_CHECK = {
@@ -78,12 +79,12 @@ def check_gaps(kind: RuleCheckKind, *, chats: bool, in_chain: list[CliAdapter]) 
     return [CheckGap(adapter=CHAT, reason=_NO_STAGE)] if chats else []
 
 
-def what_broke(spec: CheckSpec, run: AgentRun) -> str:
+def what_broke(spec: CheckSpec, run: JudgedRun, read: MatchRead) -> str:
     """One line on how ``run`` broke the check."""
-    return told(spec, run, broken_by(spec, run) or [""])
+    return told(spec, run, broken_by(spec, run, read) or [""], read)
 
 
-def told(spec: CheckSpec, run: AgentRun, broken: list[str]) -> str:
+def told(spec: CheckSpec, run: JudgedRun, broken: list[str], read: MatchRead) -> str:
     """The same line, for a caller that has what broke it in hand."""
     first = broken[0]
     more = f" and {len(broken) - 1} more" if len(broken) > 1 else ""
@@ -91,7 +92,8 @@ def told(spec: CheckSpec, run: AgentRun, broken: list[str]) -> str:
         return f"Changed {first}{more}"
     if spec.kind is RuleCheckKind.REQUIRED_TOOL:
         return f"Did not call {first}{more}"
-    refused = "Blocked by a rule set in Agent Studio" in stdout_of(run)
+    facts = read.facts(run)
+    refused = facts is not None and facts.stopped_by_check
     # A command's message can run to a page; the page it is shown on links the run.
     ran = shorten(first, 160, placeholder="…")
     return f"{'Was refused' if refused else 'Ran'} {ran}{more}"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -15,7 +15,6 @@ from loregarden.agents.executors.approval_scope import (
 from loregarden.agents.guard_coverage import LaunchPath, RuntimeGuard, guard_gap
 from loregarden.models.domain import (
     AgentRule,
-    AgentRun,
     CliAdapter,
     StudioAgent,
     Ticket,
@@ -28,7 +27,6 @@ from loregarden.models.domain.agent_rules_tables import (
     AgentRuleSourceKind,
     RuleBreakAction,
 )
-from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.agent_rules.check_match import check_outcome
 from loregarden.services.agent_rules.check_spec import CheckSpec
 from loregarden.services.agent_rules.check_view import (
@@ -42,18 +40,18 @@ from loregarden.services.agent_rules.check_view import (
 )
 from loregarden.services.agent_rules.checks import BUILT_IN_SOURCES, checks_for
 from loregarden.services.agent_rules.fill import chat_only_embed_texts, fill_missing
+from loregarden.services.agent_rules.guard_judging import guard_denial
 from loregarden.services.agent_rules.matcher import (
     MatcherKind,
     MatcherSpec,
     MatchOutcome,
     MatchRead,
-    commands_of,
-    guard_denial,
     match_rule,
-    stdout_of,
+    matcher_of,
 )
+from loregarden.services.agent_rules.past_runs import JudgedRun, PastRuns
 from loregarden.services.provider_fallback import parse_chain
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -83,6 +81,15 @@ class AgentRulesPayload(BaseModel):
     check_gaps: dict[str, list[CheckGap]] = Field(default_factory=dict)
     own_rules: list[AgentRuleRow]
     every_agent_rules: list[AgentRuleRow]
+    #: Ended runs no count here covers, because what they did is not recorded yet.
+    unmeasured_runs: int = 0
+
+
+class AgentRuleBreakIndex(BaseModel):
+    #: By agent slug; None for an agent with ended runs, none of them measured.
+    breaks: dict[str, int | None]
+    #: Ended runs no count here covers, because what they did is not recorded yet.
+    unmeasured_runs: int = 0
 
 
 class AgentRuleBreakRun(BaseModel):
@@ -163,31 +170,6 @@ def _gaps(rule: AgentRule, slug: str, adapters: list[CliAdapter]) -> list[CheckG
     return gaps
 
 
-def ended_runs(
-    session: Session, slugs: Sequence[str], newest: int | None = None
-) -> Iterator[AgentRun]:
-    """These agents' ended runs, one at a time, each let go before the next is loaded.
-
-    Judge a run while it is the current one; keep what was decided, never the run.
-    The live transcripts are 8.6 GB together and no single one passes 4 MB, so a
-    list of runs here is the difference between a page and a machine out of memory.
-    """
-    run_ids = session.exec(
-        select(AgentRun.id)
-        .where(col(AgentRun.agent_id).in_(slugs))
-        .where(col(AgentRun.status).in_(tuple(TERMINAL_RUN_STATUSES)))
-        .order_by(col(AgentRun.started_at).desc())
-        .limit(newest)
-    ).all()
-    for run_id in run_ids:
-        run = session.get(AgentRun, run_id)
-        if run is None:
-            continue
-        yield run
-        # The session may still hold the row; it must not hold the transcript.
-        session.expire(run, ["stdout"])
-
-
 @dataclass
 class _Tally:
     """How one rule fared over the runs seen so far."""
@@ -215,7 +197,7 @@ class _Held:
     check: AgentRuleCheck | None = None
     spec: CheckSpec | None = None
 
-    def outcome(self, run: AgentRun, read: MatchRead) -> str:
+    def outcome(self, run: JudgedRun, read: MatchRead) -> str:
         """By the operator's check while one is on, else by the matcher the rule came with."""
         if self.spec is None:
             return match_rule(self.rule, run, read)
@@ -228,10 +210,10 @@ def _held(rule: AgentRule, checks: dict[str, AgentRuleCheck]) -> _Held:
     return _Held(rule, check, read_check(check)[1] if check is not None and on else None)
 
 
-def _measure(session: Session, slug: str, held: list[_Held]) -> dict[str, _Tally]:
+def _measure(past: PastRuns, held: list[_Held]) -> dict[str, _Tally]:
     tallies = {one.rule.id: _Tally() for one in held}
-    read = MatchRead()
-    for run in ended_runs(session, [slug]):
+    read = MatchRead(past)
+    for run in past:
         for one in held:
             tallies[one.rule.id].add(one.outcome(run, read))
     return tallies
@@ -312,7 +294,8 @@ def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
     checks = checks_for(session, slug)
     own = [_held(rule, checks) for rule in own_rules]
     every = [_held(rule, checks) for rule in every_rules]
-    tallies = _measure(session, slug, own + every)
+    past = PastRuns(session, [slug])
+    tallies = _measure(past, own + every)
     adapters = _adapters(_workspace(session))
     return AgentRulesPayload(
         own_rules=[_row(one, tallies[one.rule.id], slug, adapters) for one in own],
@@ -321,13 +304,14 @@ def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
             kind.value: check_gaps(kind, chats=slug in _CHAT_SLUGS, in_chain=adapters)
             for kind in MatcherKind
         },
+        unmeasured_runs=len(past.unmeasured),
     )
 
 
 def agent_rule_row(session: Session, slug: str, rule: AgentRule) -> AgentRuleRow:
     """One rule as the tab lists it, with its past runs not counted.
 
-    What a save answers with: counting reads every transcript the agent has.
+    What a save answers with: the tab counts again when it next reads.
     """
     held = _held(rule, checks_for(session, slug))
     return _row(held, _Tally(), slug, _adapters(_workspace(session)))
@@ -346,17 +330,7 @@ def rule_for(session: Session, slug: str, rule_id: str) -> AgentRule:
     return rule
 
 
-def _matcher_of(rule: AgentRule) -> MatcherSpec | None:
-    if rule.matcher_json in (None, "", "null"):
-        return None
-    try:
-        return MatcherSpec.model_validate_json(rule.matcher_json)
-    except ValidationError:
-        logger.warning("unreadable matcher on rule %s", rule.id, exc_info=True)
-        return None
-
-
-def _files_did(run: AgentRun) -> str:
+def _files_did(run: JudgedRun) -> str:
     paths: list[str] = []
     try:
         loaded = json.loads(run.changed_paths_json or "[]")
@@ -367,31 +341,30 @@ def _files_did(run: AgentRun) -> str:
     return f"Changed {path}" if path else "Changed a file"
 
 
-def _command_did(spec: MatcherSpec, run: AgentRun) -> str:
+def _command_did(spec: MatcherSpec, run: JudgedRun, read: MatchRead) -> str:
     if spec.guard == RuntimeGuard.STAGE_REPORT:
         return "Ended with no stage report"
     if spec.guard == RuntimeGuard.BACKGROUND_WORK:
         return "Ended while a started command still ran"
-    for _tool_id, command in commands_of(stdout_of(run)):
-        if spec.guard and guard_denial(spec.guard, command):
-            return f"Ran {command}"
-        if not spec.guard:
-            return f"Ran {command}"
+    facts = read.facts(run)
+    for call in facts.calls if facts is not None else []:
+        if not spec.guard or guard_denial(spec.guard, call.command):
+            return f"Ran {call.command}"
     return "Ran a forbidden command"
 
 
-def _did(rule: AgentRule, run: AgentRun) -> str:
-    spec = _matcher_of(rule)
+def _did(rule: AgentRule, run: JudgedRun, read: MatchRead) -> str:
+    spec = matcher_of(rule)
     if spec is None:
         return run.run_code
     if spec.kind is MatcherKind.FILES:
         return _files_did(run)
     if spec.kind is MatcherKind.REQUIRED_TOOL:
         return f"Did not call {spec.tool}"
-    return _command_did(spec, run)
+    return _command_did(spec, run, read)
 
 
-def _link(session: Session, run: AgentRun) -> tuple[str | None, str | None]:
+def _link(session: Session, run: JudgedRun) -> tuple[str | None, str | None]:
     if run.ticket_id:
         ticket = session.get(Ticket, run.ticket_id)
         label = ticket.title if ticket is not None else run.ticket_id
@@ -403,7 +376,7 @@ def _link(session: Session, run: AgentRun) -> tuple[str | None, str | None]:
     return None, None
 
 
-def break_row(session: Session, run: AgentRun, did: str) -> AgentRuleBreakRun:
+def break_row(session: Session, run: JudgedRun, did: str) -> AgentRuleBreakRun:
     href, label = _link(session, run)
     return AgentRuleBreakRun(
         run_id=run.id,
@@ -415,7 +388,7 @@ def break_row(session: Session, run: AgentRun, did: str) -> AgentRuleBreakRun:
     )
 
 
-def _break_stamp(run: AgentRun) -> datetime:
+def _break_stamp(run: JudgedRun) -> datetime:
     stamp = run.finished_at or run.started_at
     return comparable_utc(stamp if stamp is not None else utcnow())
 
@@ -426,11 +399,12 @@ def agent_rule_breaks(session: Session, slug: str, rule_id: str) -> AgentRuleBre
     rule = rule_for(session, slug, rule_id)
     held = _held(rule, checks_for(session, slug))
     broke: list[tuple[datetime, AgentRuleBreakRun]] = []
-    read = MatchRead()
-    for run in ended_runs(session, [slug]):
+    past = PastRuns(session, [slug])
+    read = MatchRead(past)
+    for run in past:
         if held.outcome(run, read) != MatchOutcome.BROKE:
             continue
-        did = what_broke(held.spec, run) if held.spec else _did(rule, run)
+        did = what_broke(held.spec, run, read) if held.spec else _did(rule, run, read)
         broke.append((_break_stamp(run), break_row(session, run, did)))
     broke.sort(key=lambda stamped: stamped[0], reverse=True)
     return AgentRuleBreaksPayload(runs=[row for _stamp, row in broke])
@@ -453,7 +427,7 @@ def _counts(held: _Held) -> bool:
     return _unstopped(held.rule) and _matchable(held.rule)
 
 
-def agent_rule_break_index(session: Session) -> dict[str, int]:
+def agent_rule_break_index(session: Session) -> AgentRuleBreakIndex:
     fill_missing(session)
     own_by_slug: dict[str, list[AgentRule]] = {}
     for row in session.exec(
@@ -468,10 +442,15 @@ def agent_rule_break_index(session: Session) -> dict[str, int]:
         rules = own_by_slug.get(slug, []) + shared + _every_agent_rules_for(session, slug)
         checks = checks_for(session, slug)
         counted[slug] = [one for rule in rules if _counts(one := _held(rule, checks))]
-    counts = dict.fromkeys(counted, 0)
-    read = MatchRead()
-    for run in ended_runs(session, [slug for slug, held in counted.items() if held]):
+    counts: dict[str, int | None] = dict.fromkeys(counted, 0)
+    broken: Counter[str] = Counter()
+    measured: Counter[str] = Counter()
+    past = PastRuns(session, [slug for slug, held in counted.items() if held])
+    read = MatchRead(past)
+    for run in past:
         for one in counted[run.agent_id]:
             if one.outcome(run, read) == MatchOutcome.BROKE:
-                counts[run.agent_id] += 1
-    return counts
+                broken[run.agent_id] += 1
+        measured[run.agent_id] += run.id not in past.unmeasured
+    counts.update({slug: broken[slug] if ran else None for slug, ran in measured.items()})
+    return AgentRuleBreakIndex(breaks=counts, unmeasured_runs=len(past.unmeasured))

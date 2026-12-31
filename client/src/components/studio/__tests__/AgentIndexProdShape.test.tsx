@@ -36,7 +36,10 @@ function renderIndex() {
   const props = {
     agents: ok(AGENTS),
     stats: ok(STATS),
-    ruleBreaks: ok(Object.fromEntries(AGENTS.map((agent) => [agent.slug, 0]))),
+    ruleBreaks: ok({
+      breaks: Object.fromEntries(AGENTS.map((agent) => [agent.slug, 0])),
+      unmeasured_runs: 0,
+    }),
     onNewAgent: jest.fn(),
     newAgentOpen: false as const,
   };

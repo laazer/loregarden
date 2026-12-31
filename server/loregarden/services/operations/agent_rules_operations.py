@@ -92,7 +92,7 @@ def _breaks(session: Session, args: RuleBreaksArgs, _caller: Caller):
 
 
 def _index(session: Session, _args: IndexCountsArgs, _caller: Caller):
-    return agent_rule_break_index(session)
+    return agent_rule_break_index(session).model_dump()
 
 
 def _choices(session: Session, args: AgentSlug, _caller: Caller):
