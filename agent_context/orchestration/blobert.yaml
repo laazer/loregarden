@@ -66,7 +66,10 @@ git:
   # moves: the only test run a landing gets. One command per group, so each has its
   # own time limit (the Python suite alone takes about 12 minutes). A candidate cut
   # before the script existed is refused, not passed: merge main into it.
+  # The Godot suite's own hang guard is 300s, which this machine overruns with
+  # nothing wrong when it is busy (PR 107's publish, 2026-12-31: cut off mid-suite,
+  # still passing). 1200s is what blobert's merge checks give the same suite.
   land_verify_commands:
     - bash ci/scripts/land_verify.sh editor
-    - bash ci/scripts/land_verify.sh godot
+    - env GODOT_TEST_TIMEOUT_SECONDS=1200 bash ci/scripts/land_verify.sh godot
     - bash ci/scripts/land_verify.sh python

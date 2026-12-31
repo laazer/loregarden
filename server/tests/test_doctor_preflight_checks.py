@@ -682,6 +682,24 @@ def test_gate_commands_resolve_loremaker_profile_shape(session, workspace, repo,
     assert present.status is DoctorStatus.PASS
 
 
+def test_gate_commands_resolve_looks_past_an_env_wrapper(session, workspace, repo, tmp_path):
+    profile = _profile_with(
+        land_verify_commands=["env LIMIT=1200 MODE=a bash ci/scripts/land_verify.sh godot"]
+    )
+
+    missing = _run_gate_check(
+        session, workspace, repo, profile, tmp_path=tmp_path, path_bins=("env", "bash")
+    )
+    assert missing.status is DoctorStatus.FAIL
+    assert "-> ci/scripts/land_verify.sh" in missing.finding
+
+    _write_script(repo, "ci/scripts/land_verify.sh")
+    present = _run_gate_check(
+        session, workspace, repo, profile, tmp_path=tmp_path, path_bins=("env", "bash")
+    )
+    assert present.status is DoctorStatus.PASS
+
+
 # -- AC10: count and empty -----------------------------------------------------
 
 

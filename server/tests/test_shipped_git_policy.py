@@ -71,6 +71,15 @@ def test_blobert_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
     assert config.auto_merge is False
 
 
+def test_blobert_verifies_a_landing_with_room_for_a_slow_godot_run():
+    """The suite's own 300s guard cut off a passing run on a busy machine (2026-12-31), and
+    a timeout reads as a failed landing, so a repair agent was sent after no defect."""
+    commands = resolve_git_automation(_workspace("blobert")).land_verify_commands
+
+    [godot] = [c for c in commands if c.endswith("land_verify.sh godot")]
+    assert "GODOT_TEST_TIMEOUT_SECONDS=1200" in godot.split()
+
+
 def test_loremaker_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
     """Asked for on 2026-12-31, after six done tickets sat in two PRs nobody queued. The
     queue runs its `.loregarden/merge-checks.yaml`, so `master` need not require checks."""
