@@ -72,13 +72,13 @@ def test_blobert_publishes_its_trees_and_opens_but_never_auto_merges_their_prs()
     assert config.tree_auto_merge is False and config.auto_merge is False
 
 
-def test_loremaker_publishes_its_trees_with_a_pr_that_waits_for_a_person():
-    """Asked for on 2026-12-03, after two loremaker trees held 17 and 37 commits that
-    existed only locally. Its `master` cannot require checks, so nothing auto-merges."""
+def test_loremaker_publishes_its_trees_with_a_pr_that_goes_to_the_merge_queue():
+    """Asked for on 2026-12-31, after six done tickets sat in two PRs nobody queued. The
+    queue runs its `.loregarden/merge-checks.yaml`, so `master` need not require checks."""
     config = resolve_git_automation(_workspace("loremaker"))
 
     assert enabled_steps(config) == ["commit", "push"]
-    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr"]
+    assert enabled_steps(tree_chain(config)) == ["commit", "push", "open_pr", "auto_merge"]
     assert config.auto_merge is False
     assert config.worktree is True
 

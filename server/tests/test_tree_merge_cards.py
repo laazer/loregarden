@@ -1,0 +1,292 @@
+"""A published tree whose PR only a person will merge says so in the inbox.
+
+On 2026-12-31 six done loremaker tickets sat in two open PRs: the workspace left
+the merge step off, so nothing queued them, and nothing told anyone to.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest import mock
+
+import pytest
+from loregarden.models.domain import (
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    MergeQueueEntry,
+    MergeQueueState,
+    TicketState,
+)
+from loregarden.services import merge_queue_requests, tree_merge_sweep
+from loregarden.services.git import git_automation
+from loregarden.services.invariants import run_invariant
+from loregarden.services.land_ticket import land_ticket
+from loregarden.services.merge_queue_github import GitHubReadError
+from loregarden.services.orchestration import ApprovalService
+from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.tree_merge_cards import card_title
+from loregarden.services.tree_merge_sweep import TREES_WAITING_FOR_A_MERGE_ARE_CARDED
+from loregarden.services.tree_publish_scheduler import publish_and_settle
+from sqlmodel import Session, select
+from tests.tree_publish_helpers import (
+    FULL_CHAIN,
+    PR,
+    clear_process_state,
+    fake_gh,
+    landed_tree,
+    make_workspace,
+    refuse_publish_pushes,
+    repo_with_remote,
+    squash_onto_remote_main,
+)
+from tests.worktree_helpers import commit_on, git, make_tree_ticket
+
+BY_HAND = {"commit": True, "push": True, "tree_open_pr": True, "tree_auto_merge": False}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process_state():
+    clear_process_state()
+    yield
+    clear_process_state()
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    with Session(isolated_db) as session:
+        yield session
+
+
+@pytest.fixture(name="repo")
+def repo_fixture(tmp_path):
+    return repo_with_remote(tmp_path)
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(session, repo):
+    return make_workspace(session, repo, "merge-cards")
+
+
+@pytest.fixture(name="tree")
+def tree_fixture(session, workspace, repo):
+    """A milestone whose one child is done, its work published in an open PR."""
+    root, child, target = landed_tree(session, workspace, repo, chain=BY_HAND)
+    child.state = TicketState.DONE
+    session.add(child)
+    session.commit()
+    _publish(session, root, workspace)
+    return root, child, target
+
+
+def _publish(session, root, workspace):
+    with mock.patch.object(git_automation, "_gh", fake_gh()):
+        return publish_and_settle(session, root, workspace)
+
+
+def _sweep(session) -> None:
+    run_invariant(session, TREES_WAITING_FOR_A_MERGE_ARE_CARDED)
+    session.expire_all()
+
+
+def _cards(session, root, status=ApprovalStatus.PENDING) -> list[Approval]:
+    session.expire_all()
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.ticket_id == root.id,
+                Approval.kind == ApprovalKind.HUMAN_ACTION,
+                Approval.title == card_title(root),
+                Approval.status == status,
+            )
+        ).all()
+    )
+
+
+def _land_more(session, workspace, repo, root, target) -> None:
+    second = make_tree_ticket(session, workspace, "ms-c2", parent=root)
+    git(repo, "branch", second.branch, target)
+    commit_on(repo, second.branch, "c2.txt", "more work\n")
+    assert land_ticket(session, second, workspace).ok
+    second.state = TicketState.DONE
+    session.add(second)
+    session.commit()
+    assert _publish(session, root, workspace).ok
+    session.refresh(root)
+
+
+class _GitHub:
+    """What `enqueue_ticket` asks GitHub: the tree's open PR, and its head."""
+
+    def __init__(self, root, *, found=True, fails=False):
+        self._root, self._found, self._fails = root, found, fails
+
+    def __call__(self, repo_root):
+        return self
+
+    def open_pull_request(self, head_branch):
+        if self._fails:
+            raise GitHubReadError("GitHub did not answer")
+        return (7, PR) if self._found else None
+
+    def read_pull_request(self, number):
+        return mock.Mock(head_sha="f" * 40)
+
+
+def _approve(session, card, github, *, approved=True):
+    with mock.patch.object(merge_queue_requests, "GhQueueGitHub", github):
+        return ApprovalService(session).resolve(card.id, approved=approved)
+
+
+def test_a_pr_only_a_person_will_merge_files_one_card_naming_the_finished_tickets(session, tree):
+    root, child, _ = tree
+
+    _sweep(session)
+    _sweep(session)
+
+    [card] = _cards(session, root)
+    assert child.external_id in card.impact
+    assert "`main`" in card.impact
+    assert root.landed_sha in card.tool_input_json
+
+
+def test_the_reconcile_pass_runs_it():
+    scheduled = [step.name for step in PERIODIC_STEPS]
+    assert TREES_WAITING_FOR_A_MERGE_ARE_CARDED.name in scheduled
+
+
+def test_a_workspace_that_queues_its_own_prs_files_none(session, workspace, tree):
+    root, _, _ = tree
+    root.git_automation_json = json.dumps(FULL_CHAIN)
+    session.add(root)
+    session.commit()
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+
+
+def test_approving_queues_the_pr_and_the_card_stays_closed(session, tree):
+    root, _, _ = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+
+    _approve(session, card, _GitHub(root))
+    _sweep(session)
+
+    [entry] = session.exec(select(MergeQueueEntry)).all()
+    assert (entry.ticket_id, entry.pr_number, entry.head_sha) == (root.id, 7, root.landed_sha)
+    assert _cards(session, root) == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "says"),
+    [({"found": False}, "no open pull request"), ({"fails": True}, "did not answer")],
+)
+def test_a_pr_the_queue_cannot_take_leaves_the_card_open_and_says_why(session, tree, answers, says):
+    root, _, _ = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+
+    with pytest.raises(ValueError, match=says):
+        _approve(session, card, _GitHub(root, **answers))
+
+    assert [c.id for c in _cards(session, root)] == [card.id]
+    assert session.exec(select(MergeQueueEntry)).all() == []
+
+
+def test_rejecting_queues_nothing_and_asks_again_only_when_more_work_lands(
+    session, workspace, repo, tree
+):
+    root, _, target = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+
+    _approve(session, card, _GitHub(root), approved=False)
+    _sweep(session)
+    assert _cards(session, root) == []
+    assert session.exec(select(MergeQueueEntry)).all() == []
+
+    _land_more(session, workspace, repo, root, target)
+    _sweep(session)
+
+    [again] = _cards(session, root)
+    assert again.id != card.id
+    assert "2 finished tickets" in again.impact
+
+
+def test_more_work_refreshes_the_open_card_rather_than_filing_another(
+    session, workspace, repo, tree
+):
+    root, _, target = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+
+    _land_more(session, workspace, repo, root, target)
+    _sweep(session)
+
+    [same] = _cards(session, root)
+    assert same.id == card.id
+    assert "ms-c2" in same.impact
+    assert root.landed_sha in same.tool_input_json
+
+
+def test_a_pr_merged_on_github_closes_the_card(session, repo, tree):
+    root, _, _ = tree
+    _sweep(session)
+    squash_onto_remote_main(repo)
+    clear_process_state()
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+    [closed] = _cards(session, root, ApprovalStatus.APPROVED)
+    assert closed.resolved_by == tree_merge_sweep.RESOLVED_BY_SWEEP
+
+
+def test_a_tree_git_cannot_read_keeps_its_card(session, tree):
+    root, _, _ = tree
+    _sweep(session)
+
+    with mock.patch.object(tree_merge_sweep, "holder", side_effect=RuntimeError("git failed")):
+        _sweep(session)
+
+    assert len(_cards(session, root)) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "waits"),
+    [
+        (MergeQueueState.TESTING, 0),
+        (MergeQueueState.FAILED, 0),
+        (MergeQueueState.WITHDRAWN, 1),
+    ],
+)
+def test_a_card_stands_only_while_the_queue_does_not_hold_the_tip(session, tree, state, waits):
+    """A stopped entry files its own card; a withdrawn one hands the merge back."""
+    root, _, _ = tree
+    session.add(
+        MergeQueueEntry(
+            workspace_id=root.workspace_id,
+            ticket_id=root.id,
+            pr_number=7,
+            head_sha=root.landed_sha,
+            position=1,
+            state=state,
+        )
+    )
+    session.commit()
+
+    _sweep(session)
+
+    assert len(_cards(session, root)) == waits
+
+
+def test_a_failed_publish_has_its_own_card_not_this_one(session, workspace, repo):
+    root, _, _ = landed_tree(session, workspace, repo, chain=BY_HAND)
+    refuse_publish_pushes(repo)
+    _publish(session, root, workspace)
+
+    _sweep(session)
+
+    assert _cards(session, root) == []

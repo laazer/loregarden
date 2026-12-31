@@ -64,6 +64,7 @@ from loregarden.services.studio_routing import (
     ticket_stage_definition,
 )
 from loregarden.services.tickets import ticket_manual_edit
+from loregarden.services.tree_merge_cards import queue_on_approve
 from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from sqlmodel import Session, select
 
@@ -238,6 +239,7 @@ class ApprovalService(ExitActionApprovalMixin):
             self._validate_rework_route(approval, rework_route_key)
 
         if approved:
+            queue_on_approve(self.session, approval)
             record_approval_answer(
                 self.session,
                 approval,

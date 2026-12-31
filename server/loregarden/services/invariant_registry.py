@@ -205,6 +205,7 @@ from loregarden.services.symbol_map.partitions import (
 )
 from loregarden.services.ticket_wait_invariant import PARKED_TICKETS_HAVE_AN_OPEN_WAIT
 from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
+from loregarden.services.tree_merge_sweep import TREES_WAITING_FOR_A_MERGE_ARE_CARDED
 from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
 from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
 from loregarden.services.unpublished_push_invariant import (
@@ -341,6 +342,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED,
+    TREES_WAITING_FOR_A_MERGE_ARE_CARDED,
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     RUNS_COMPLETE_ONCE,
     RUNS_END_THROUGH_THEIR_COMPLETION,
