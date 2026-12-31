@@ -33,7 +33,7 @@ type RuleRow = {
   fallback_gaps?: { adapter: string; reason: string }[];
 };
 
-type RulesPayload = { own_rules: RuleRow[]; every_agent_rules: RuleRow[] };
+type RulesPayload = { own_rules: RuleRow[]; every_agent_rules: RuleRow[]; unmeasured_runs?: number };
 
 function query<T>(over: Partial<UseQueryResult<T>>): UseQueryResult<T> {
   return { data: undefined, isPending: false, isError: false, error: null, refetch: jest.fn(), ...over } as UseQueryResult<T>;
@@ -262,6 +262,11 @@ describe("five states (R12, D10)", () => {
     cleanup();
     renderTab(query({ data: { own_rules: [FOLDER], every_agent_rules: [] } }));
     expect(screen.getByText("No rules that every agent has.")).toBeInTheDocument();
+  });
+
+  it("says how many past runs its counts leave out", () => {
+    renderTab(query({ data: { own_rules: [FOLDER], every_agent_rules: [], unmeasured_runs: 1 } }));
+    expect(screen.getByRole("status")).toHaveTextContent("1 past run is not measured yet, so rule-break counts may be low.");
   });
 
   it("offers Try again when both tables are empty after a fill", async () => {

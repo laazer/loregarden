@@ -161,6 +161,7 @@ from loregarden.services.repair_pass_blocks import (
 from loregarden.services.replaced_plan import NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN
 from loregarden.services.requeued_block_decisions import REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
+from loregarden.services.run_digest_store import ENDED_RUNS_HAVE_A_DIGEST
 from loregarden.services.runs.run_ending_invariants import (
     FINAL_RUNS_RECORD_THEIR_COMPLETION,
     RUN_PARENTS_END_WITH_THEIR_RUN,
@@ -388,6 +389,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
+    ENDED_RUNS_HAVE_A_DIGEST,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     NEWEST_DESIGN_OUTPUT_IS_READ,
     LATEST_UX_ANSWERS_IS_READABLE,

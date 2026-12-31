@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import shlex
+from fnmatch import fnmatchcase
+from functools import lru_cache
 
 from loregarden.agents.rule_command_guard import Walk, first_break, nothing_on_disk
 from loregarden.models.domain import AgentRun, comparable_utc
@@ -21,17 +26,17 @@ from loregarden.services.agent_rules.matcher import (
     attributed_paths,
     called_tool,
     changed_by,
-    session_of,
     ticket_siblings,
     written_names,
 )
+from loregarden.services.agent_rules.past_runs import JudgedRun, UnreadableDigest
+from loregarden.services.agent_rules.run_digest import ShellCall
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
 
-def _restored(run: AgentRun) -> set[str]:
-    session = session_of(run)
+def _restored(session: Session | None, run: JudgedRun) -> set[str]:
     row = session.get(AgentRunRuleChecks, run.id) if session is not None else None
     if row is None:
         return set()
@@ -42,12 +47,12 @@ def _restored(run: AgentRun) -> set[str]:
         return set()
 
 
-def _files(spec: CheckSpec, run: AgentRun, read: MatchRead, settling: bool) -> list[str] | None:
+def _files(spec: CheckSpec, run: JudgedRun, read: MatchRead, settling: bool) -> list[str] | None:
     if run.changed_paths_recorded_at is None:
         return None
-    session = session_of(run)
+    session = read.session_of(run)
     siblings = ticket_siblings(session, run) if settling and session is not None else None
-    restored = _restored(run)
+    restored = _restored(session, run)
     paths = attributed_paths(run, read, siblings)
     if siblings and session is not None:
         paths = [*paths, *_nobodys(spec, run, siblings, session, set(paths))]
@@ -55,7 +60,7 @@ def _files(spec: CheckSpec, run: AgentRun, read: MatchRead, settling: bool) -> l
 
 
 def _nobodys(
-    spec: CheckSpec, run: AgentRun, siblings: list[PathRun], session: Session, known: set[str]
+    spec: CheckSpec, run: JudgedRun, siblings: list[PathRun], session: Session, known: set[str]
 ) -> list[str]:
     """Forbidden files that lanes sharing a checkout each leave to the other.
 
@@ -86,27 +91,73 @@ def _keeps_from(session: Session, run: AgentRun, path: str) -> bool:
     )
 
 
-def _commands(spec: CheckSpec, run: AgentRun, read: MatchRead) -> list[str] | None:
+#: A `]` that opens a class is in it: `[]a]`.
+_WILDCARDS = re.compile(r"\[!?\]?[^\]]*\]|[*?\[\]]")
+
+
+def _unquoted(text: str) -> str:
+    """``text`` without what a shell takes away while it joins a word."""
+    for quoting in ("\\\n", "\\", "'", '"'):
+        text = text.replace(quoting, "")
+    return text
+
+
+@lru_cache(maxsize=256)
+def _needed(pattern: str) -> tuple[str, ...]:
+    """The text a command must hold to match ``pattern``: its words, flags left out."""
+    words = shlex.split(pattern)
+    words[:1] = [os.path.basename(words[0]) or words[0]]
+    return tuple(
+        _unquoted(max(_WILDCARDS.split(word), key=len)) for word in words if word[:1] != "-"
+    )
+
+
+def _names_one(patterns: list[str], text: str) -> bool:
+    """False when nothing in ``text`` can match a line of a check."""
+    said = _unquoted(text)
+    return any(all(word in said for word in _needed(pattern)) for pattern in patterns)
+
+
+def _acts_somewhere(patterns: list[str]) -> bool:
+    """Whether a line may be a `git` command, the only kind judged by where it acts."""
+    return any(fnmatchcase("git", os.path.basename(shlex.split(line)[0])) for line in patterns)
+
+
+def _to_judge(patterns: list[str], calls: list[ShellCall]) -> list[ShellCall]:
+    """The commands that decide a run, in order, leaving out what cannot change it.
+
+    Reading shell text is most of what a count costs, and most runs never name what
+    a check is about. Where a `git` command acts depends on every command before it.
+    """
+    if not _names_one(patterns, "\n".join(call.command for call in calls)):
+        return []
+    naming = [index for index, call in enumerate(calls) if _names_one(patterns, call.command)]
+    if naming and _acts_somewhere(patterns):
+        return calls[: naming[-1] + 1]
+    return [calls[index] for index in naming]
+
+
+def _commands(spec: CheckSpec, run: JudgedRun, read: MatchRead) -> list[str] | None:
     """Every command issued counts, a refused one too: the agent broke the rule."""
-    parsed = read.parsed(run)
-    if parsed.empty:
+    facts = read.facts(run)
+    if facts is None or facts.empty:
         return None
     walk = Walk(run.start_repo_path, nothing_on_disk)
     broken: list[str] = []
     here = run.start_repo_path
-    for _call, command in parsed.commands:
+    for call in _to_judge(spec.patterns, facts.calls):
         # Whether a shell stays where a `cd` left it is the CLI's own affair, and the
         # record does not say. A `cd` into a throwaway repository gets the benefit.
-        if found := first_break(walk, spec.patterns, command, here):
+        if found := first_break(walk, spec.patterns, call.command, here):
             broken.append(found.command)
         here = walk.left_in or run.start_repo_path
     return broken
 
 
 def _required_tools(
-    spec: CheckSpec, run: AgentRun, read: MatchRead, settling: bool
+    spec: CheckSpec, run: JudgedRun, read: MatchRead, settling: bool
 ) -> list[str] | None:
-    session = session_of(run)
+    session = read.session_of(run)
     if session is None:
         return None
     # Calls were not always recorded. They are now, so a run that just ended can be asked.
@@ -117,23 +168,28 @@ def _required_tools(
 
 
 def broken_by(
-    spec: CheckSpec, run: AgentRun, read: MatchRead | None = None, *, settling: bool = False
+    spec: CheckSpec, run: JudgedRun, read: MatchRead | None = None, *, settling: bool = False
 ) -> list[str] | None:
     """What of ``run`` breaks ``spec``: files, commands, or tools never called.
 
-    Empty when nothing does; None when the run left no record to judge.
+    Empty when nothing does; None when the run left no readable record to judge.
     ``settling`` judges a run that has just ended, by its own ticket's runs alone.
     Pass one ``read`` when judging many.
     """
     read = read or MatchRead()
+    if read.facts(run) is None:
+        return None
     if spec.kind is RuleCheckKind.FILES:
         return _files(spec, run, read, settling)
     if spec.kind is RuleCheckKind.COMMANDS:
-        return _commands(spec, run, read)
+        try:
+            return _commands(spec, run, read)
+        except UnreadableDigest:  # silent-ok: PastRuns logged it and counts the run as unmeasured
+            return None
     return _required_tools(spec, run, read, settling)
 
 
-def check_outcome(spec: CheckSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
+def check_outcome(spec: CheckSpec, run: JudgedRun, read: MatchRead) -> MatchOutcome:
     broken = broken_by(spec, run, read)
     if broken is None:
         return MatchOutcome.UNJUDGEABLE

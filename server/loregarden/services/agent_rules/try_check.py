@@ -8,17 +8,17 @@ from loregarden.services.agent_rules.check_match import broken_by
 from loregarden.services.agent_rules.check_spec import CheckSpec
 from loregarden.services.agent_rules.check_view import told
 from loregarden.services.agent_rules.matcher import MatchRead
+from loregarden.services.agent_rules.past_runs import PastRuns
 from loregarden.services.agent_rules.view import (
     AgentRuleBreakRun,
     break_row,
-    ended_runs,
     known_agent,
 )
 from pydantic import BaseModel
 from sqlmodel import Session, col, func, select
 
 #: Runs one try reads, newest first. The person waits on it with the form open,
-#: and judging a run can mean reading its whole transcript.
+#: and judging a run can mean following every command it gave.
 TRY_RUNS = 1000
 
 
@@ -30,6 +30,8 @@ class CheckTried(BaseModel):
     #: Ended runs there are, and how many of the newest were read.
     ended_count: int
     read_count: int
+    #: Of those read, how many no answer covers: what they did is not recorded yet.
+    unmeasured_runs: int = 0
 
 
 def try_check(session: Session, slug: str, spec: CheckSpec, *, every_agent: bool) -> CheckTried:
@@ -43,14 +45,19 @@ def try_check(session: Session, slug: str, spec: CheckSpec, *, every_agent: bool
     ).one()
     caught: list[AgentRuleBreakRun] = []
     measured = 0
-    read = MatchRead()
-    for run in ended_runs(session, slugs, newest=TRY_RUNS):
+    past = PastRuns(session, slugs, newest=TRY_RUNS)
+    read = MatchRead(past)
+    for run in past:
         broken = broken_by(spec, run, read)
         if broken is None:
             continue
         measured += 1
         if broken:
-            caught.append(break_row(session, run, told(spec, run, broken)))
+            caught.append(break_row(session, run, told(spec, run, broken, read)))
     return CheckTried(
-        runs=caught, measured_count=measured, ended_count=ended, read_count=min(ended, TRY_RUNS)
+        runs=caught,
+        measured_count=measured,
+        ended_count=ended,
+        read_count=min(ended, TRY_RUNS),
+        unmeasured_runs=len(past.unmeasured),
     )

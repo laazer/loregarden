@@ -4,33 +4,35 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
-from urllib.parse import urlsplit
 
-from loregarden.agents.broad_kill_guard import denial as broad_kill_denial
-from loregarden.agents.control_plane_http_hook import denial as http_denial
 from loregarden.agents.executors.approval_scope import CHAT_SURFACE_STAGE_KEYS
-from loregarden.agents.executors.read_paths import CLAUDE_SHELL_TOOL
 from loregarden.agents.guard_coverage import RuntimeGuard
-from loregarden.agents.hook_bypass_guard import denial as hook_bypass_denial
-from loregarden.agents.mcp_context import resolve_api_base_url
-from loregarden.agents.shared_stash_guard import denial as stash_denial
-from loregarden.agents.unleased_suite_guard import denial as suite_denial
 from loregarden.models.domain import AgentRun, McpToolCall, comparable_utc, utcnow
 from loregarden.models.domain.agent_rules_tables import AgentRule, RuleCheckKind
-from loregarden.services.agent_rules.transcript import scan_transcript
+from loregarden.models.domain.run_digest_tables import BackgroundWork
+from loregarden.services.agent_rules.guard_judging import SHELL_GUARDS
+from loregarden.services.agent_rules.past_runs import (
+    SHELL_TOOLS,
+    JudgedRun,
+    PastRuns,
+    ToolUse,
+    UnreadableDigest,
+)
+from loregarden.services.agent_rules.run_digest import RunFacts, TranscriptFacts
 from loregarden.services.agent_scope import crossed_paths
-from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.tool_telemetry import (
     DECISION_FAILED,
     DECISION_RATE_LIMITED,
     DECISION_REJECTED,
     DECISION_SHAPED,
 )
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import object_session
@@ -41,7 +43,6 @@ logger = logging.getLogger(__name__)
 _DENIED_DECISIONS = frozenset(
     {DECISION_REJECTED, DECISION_FAILED, DECISION_SHAPED, DECISION_RATE_LIMITED, "denied"}
 )
-_SHELL_TOOLS = frozenset({CLAUDE_SHELL_TOOL, "Shell", "shell"})
 
 
 class MatchOutcome(StrEnum):
@@ -92,18 +93,22 @@ def stdout_of(run: AgentRun) -> str:
     return run.stdout or ""
 
 
-def _matcher(rule: AgentRule) -> MatcherSpec | None:
-    raw = rule.matcher_json
-    if raw in (None, "", "null"):
-        return None
+@lru_cache(maxsize=256)
+def _read_matcher(raw: str) -> MatcherSpec | None:
     try:
         return MatcherSpec.model_validate_json(raw)
     except ValidationError:
-        logger.warning("unreadable matcher_json on rule %s: %r", rule.id, raw)
+        logger.warning("unreadable matcher_json on a rule: %r", raw)
         return None
 
 
-def changed_by(run: AgentRun | PathRun) -> list[str]:
+def matcher_of(rule: AgentRule) -> MatcherSpec | None:
+    if rule.matcher_json in (None, "", "null"):
+        return None
+    return _read_matcher(rule.matcher_json)
+
+
+def changed_by(run: JudgedRun | PathRun) -> list[str]:
     try:
         loaded = json.loads(run.changed_paths_json or "[]")
     except json.JSONDecodeError:
@@ -114,70 +119,45 @@ def changed_by(run: AgentRun | PathRun) -> list[str]:
     return [item for item in loaded if isinstance(item, str)]  # py-org: allow-isinstance
 
 
-class _ParsedStdout:
-    """Transcript facts reused across every rule judged on the same run."""
-
-    def __init__(self, stdout: str) -> None:
-        self._stdout = stdout
-        self.empty = not stdout
-        self._scanned: tuple[list[tuple[str, str]], set[str], set[str]] | None = None
-        self._has_report: bool | None = None
-        self.shell_breaks: set[str] | None = None
-
-    def _scan(self) -> tuple[list[tuple[str, str]], set[str], set[str]]:
-        if self._scanned is None:
-            self._scanned = scan_transcript(self._stdout)
-        return self._scanned
-
-    @property
-    def commands(self) -> list[tuple[str, str]]:
-        return self._scan()[0]
-
-    @property
-    def denied(self) -> set[str]:
-        return self._scan()[1]
-
-    @property
-    def written(self) -> set[str]:
-        return self._scan()[2]
-
-    @property
-    def has_report(self) -> bool:
-        if self._has_report is None:
-            self._has_report = parse_stage_report(self._stdout) is not None
-        return self._has_report
-
-
 class MatchRead:
     """What the rules of one Rules read share, owned by that read and gone with it.
 
-    Transcript facts are kept for one run at a time, the last one asked about: every
-    rule is judged on a run before the next run is loaded, so a read holds one
-    transcript however many runs it covers. A module-level cache of the same facts
-    held every transcript of a read until the next one, 8.6 GB on live data, and
-    shared them between requests.
+    Over ``past`` runs it answers from what was kept when each ended. Without it, as
+    when a run that is ending is settled, it reads the run's own transcript, one run
+    at a time: a cache of every transcript of a read was 8.6 GB on live data.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, past: PastRuns | None = None) -> None:
+        self._past = past
         self._run_id = ""
-        self._parsed: _ParsedStdout | None = None
+        self._facts: TranscriptFacts | None = None
         self._tools: list[McpToolCall] | None = None
         self._path_runs: dict[str, list[PathRun]] | None = None
         self._calls_began: list[datetime | None] = []
 
-    def _turn_to(self, run: AgentRun) -> None:
+    def _turn_to(self, run: JudgedRun) -> None:
         if run.id != self._run_id:
             self._run_id = run.id
-            self._parsed = None
+            self._facts = None
             self._tools = None
 
-    def parsed(self, run: AgentRun) -> _ParsedStdout:
-        self._turn_to(run)
-        if self._parsed is None:
-            self._parsed = _ParsedStdout(stdout_of(run))
-        return self._parsed
+    def session_of(self, run: JudgedRun) -> Session | None:
+        return self._past.session if self._past is not None else session_of(cast(AgentRun, run))
 
-    def tool_rows(self, session: Session | None, run: AgentRun) -> list[McpToolCall]:
+    def facts(self, run: JudgedRun) -> RunFacts | None:
+        """What ``run`` did; None for a past run whose record is missing or unreadable."""
+        if self._past is not None:
+            return self._past.facts(run)
+        self._turn_to(run)
+        if self._facts is None:
+            self._facts = TranscriptFacts(lambda: stdout_of(cast(AgentRun, run)))
+        return self._facts
+
+    def tool_rows(
+        self, session: Session | None, run: JudgedRun
+    ) -> Sequence[McpToolCall] | Sequence[ToolUse]:
+        if self._past is not None:
+            return self._past.tools(run)
         if session is None:
             return []
         self._turn_to(run)
@@ -187,6 +167,14 @@ class MatchRead:
             )
         return self._tools
 
+    def ran_a_shell(self, run: JudgedRun) -> bool:
+        if self._past is not None:
+            return self._past.ran_a_shell(run)
+        return any(
+            row.tool_name in SHELL_TOOLS or row.tool_name.endswith("Bash")
+            for row in self.tool_rows(self.session_of(run), run)
+        )
+
     def calls_began(self, session: Session) -> datetime | None:
         """When tool calls began to be recorded: a run before it cannot be asked which it made."""
         if not self._calls_began:
@@ -194,18 +182,13 @@ class MatchRead:
             self._calls_began.append(comparable_utc(first) if first else None)
         return self._calls_began[0]
 
-    def siblings(self, session: Session, run: AgentRun) -> list[PathRun]:
+    def siblings(self, session: Session, run: JudgedRun) -> list[PathRun]:
         """Runs that shared this one's worktree while it ran."""
         if not run.start_repo_path:
             return []
         if self._path_runs is None:
             self._path_runs = _load_path_runs(session)
         return [row for row in self._path_runs.get(run.start_repo_path, []) if _overlaps(run, row)]
-
-
-def commands_of(stdout: str) -> list[tuple[str, str]]:
-    """(call_id, command) in transcript order, across Claude, Cursor, and Codex."""
-    return scan_transcript(stdout)[0]
 
 
 def _overlaps(a: _TimedRun, b: _TimedRun) -> bool:
@@ -245,7 +228,7 @@ def _load_path_runs(session: Session) -> dict[str, list[PathRun]]:
     return grouped
 
 
-def ticket_siblings(session: Session, run: AgentRun) -> list[PathRun]:
+def ticket_siblings(session: Session, run: JudgedRun) -> list[PathRun]:
     """The runs of this ticket that shared ``run``'s checkout while it ran.
 
     For settling one run: a ticket's worktree is its own, so its runs are all that
@@ -265,9 +248,10 @@ def ticket_siblings(session: Session, run: AgentRun) -> list[PathRun]:
     ]
 
 
-def written_names(run: AgentRun, read: MatchRead) -> set[str]:
+def written_names(run: JudgedRun, read: MatchRead) -> set[str]:
     """Transcript writes, plus the repo-relative name of an absolute write."""
-    written = set(read.parsed(run).written)
+    facts = read.facts(run)
+    written = set(facts.written) if facts is not None else set()
     root = run.start_repo_path
     if not root:
         return written
@@ -286,10 +270,10 @@ def written_names(run: AgentRun, read: MatchRead) -> set[str]:
 
 
 def attributed_paths(
-    run: AgentRun, read: MatchRead, siblings: list[PathRun] | None = None
+    run: JudgedRun, read: MatchRead, siblings: list[PathRun] | None = None
 ) -> list[str]:
     recorded = changed_by(run)
-    session = session_of(run)
+    session = read.session_of(run)
     if session is None:
         return recorded
     siblings = read.siblings(session, run) if siblings is None else siblings
@@ -305,7 +289,7 @@ def attributed_paths(
     return kept
 
 
-def _files(run: AgentRun, read: MatchRead) -> MatchOutcome:
+def _files(run: JudgedRun, read: MatchRead) -> MatchOutcome:
     if run.changed_paths_recorded_at is None:
         return MatchOutcome.UNJUDGEABLE
     attributed = attributed_paths(run, read)
@@ -314,145 +298,28 @@ def _files(run: AgentRun, read: MatchRead) -> MatchOutcome:
     return MatchOutcome.CLEAN
 
 
-def _ran_a_shell(session: Session | None, run: AgentRun, read: MatchRead) -> bool:
-    return any(
-        row.tool_name in _SHELL_TOOLS or row.tool_name.endswith("Bash")
-        for row in read.tool_rows(session, run)
-    )
-
-
-def _might_bypass_hooks(command: str) -> bool:
-    """True when a hook-bypass denial could fire; an ordinary git commit cannot."""
-    lowered = command.lower()
-    if "lefthook" in lowered or "hookspath" in lowered or "--no-veri" in lowered:
-        return True
-    if "git" not in lowered or "commit" not in lowered:
-        return False
-    return any(
-        word.startswith("-") and not word.startswith("--") and word != "-" and "n" in word[1:]
-        for word in command.split()
-    )
-
-
-_API_BASE = ""
-_HTTP_HOSTS: tuple[str, ...] = ()
-
-
-def _http_hosts() -> tuple[str, ...]:
-    global _API_BASE, _HTTP_HOSTS
-    api = resolve_api_base_url()
-    if api != _API_BASE:
-        host = urlsplit(api).hostname or ""
-        _API_BASE = api
-        _HTTP_HOSTS = tuple(
-            token for token in ("127.0.0.1", "localhost", "0.0.0.0", "::1", host) if token
-        )
-    return _HTTP_HOSTS
-
-
-def guard_denial(guard: str, command: str) -> str:
-    if guard == RuntimeGuard.SHARED_STASH:
-        return stash_denial(command, agent_run=True)
-    if guard == RuntimeGuard.UNLEASED_SUITE:
-        return suite_denial(command)
-    if guard == RuntimeGuard.HOOK_BYPASS:
-        if not _might_bypass_hooks(command):
-            return ""
-        return hook_bypass_denial(command)
-    if guard == RuntimeGuard.BROAD_KILL:
-        return broad_kill_denial(command)
-    if guard == RuntimeGuard.CONTROL_PLANE_HTTP:
-        if not any(host in command for host in _http_hosts()):
-            return ""
-        return http_denial(command, _API_BASE or resolve_api_base_url())
-    return ""
-
-
-_SHELL_GUARD_KEYS = (
-    RuntimeGuard.SHARED_STASH,
-    RuntimeGuard.UNLEASED_SUITE,
-    RuntimeGuard.HOOK_BYPASS,
-    RuntimeGuard.BROAD_KILL,
-    RuntimeGuard.CONTROL_PLANE_HTTP,
-)
-
-
-def _shell_breaks(parsed: _ParsedStdout) -> set[str]:
-    if parsed.shell_breaks is not None:
-        return parsed.shell_breaks
-    broke: set[str] = set()
-    remaining = {guard.value for guard in _SHELL_GUARD_KEYS}
-    for tool_id, command in parsed.commands:
-        if not remaining:
-            break
-        if tool_id and tool_id in parsed.denied:
-            continue
-        hit = [guard for guard in remaining if guard_denial(guard, command)]
-        broke.update(hit)
-        remaining.difference_update(hit)
-    parsed.shell_breaks = broke
-    return broke
-
-
-def _commands_guard(spec: MatcherSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
-    parsed = read.parsed(run)
-    if parsed.empty and not _ran_a_shell(session_of(run), run, read):
+def _guard(guard: str, facts: RunFacts, run: JudgedRun, read: MatchRead) -> MatchOutcome:
+    if facts.empty and not read.ran_a_shell(run):
         return MatchOutcome.UNJUDGEABLE
-    if spec.guard in _shell_breaks(parsed):
+    if guard in SHELL_GUARDS and facts.breaks(RuntimeGuard(guard)):
         return MatchOutcome.BROKE
     return MatchOutcome.CLEAN
 
 
-def _stage_report(run: AgentRun, read: MatchRead) -> MatchOutcome:
-    if run.stage_key in CHAT_SURFACE_STAGE_KEYS:
+def _stage_report(run: JudgedRun, facts: RunFacts) -> MatchOutcome:
+    if run.stage_key in CHAT_SURFACE_STAGE_KEYS or facts.empty:
         return MatchOutcome.UNJUDGEABLE
-    parsed = read.parsed(run)
-    if parsed.empty:
-        return MatchOutcome.UNJUDGEABLE
-    if not parsed.has_report:
-        return MatchOutcome.BROKE
-    return MatchOutcome.CLEAN
+    return MatchOutcome.CLEAN if facts.has_report else MatchOutcome.BROKE
 
 
-class _BackgroundTask(BaseModel):
-    status: str = ""
+_BACKGROUND_OUTCOME = {
+    BackgroundWork.UNREPORTED: MatchOutcome.UNJUDGEABLE,
+    BackgroundWork.ENDED: MatchOutcome.CLEAN,
+    BackgroundWork.RUNNING: MatchOutcome.BROKE,
+}
 
 
-class _BackgroundTasksEvent(BaseModel):
-    type: str = ""
-    subtype: str = ""
-    tasks: list[_BackgroundTask] = Field(default_factory=list)
-
-
-def _last_background_tasks(stdout: str) -> list[_BackgroundTask] | None:
-    last: list[_BackgroundTask] | None = None
-    for raw in stdout.splitlines():
-        line = raw.strip()
-        if not line or "background_tasks_changed" not in line:
-            continue
-        try:
-            event = _BackgroundTasksEvent.model_validate_json(line)
-        except ValidationError:
-            logger.warning("unreadable background_tasks_changed line", exc_info=True)
-            continue
-        if event.type == "system" and event.subtype == "background_tasks_changed":
-            last = event.tasks
-    return last
-
-
-def _background_work(run: AgentRun) -> MatchOutcome:
-    stdout = stdout_of(run)
-    if not stdout:
-        return MatchOutcome.UNJUDGEABLE
-    tasks = _last_background_tasks(stdout)
-    if tasks is None:
-        return MatchOutcome.UNJUDGEABLE
-    if any(task.status == "running" for task in tasks):
-        return MatchOutcome.BROKE
-    return MatchOutcome.CLEAN
-
-
-def called_tool(session: Session | None, run: AgentRun, tool: str, read: MatchRead) -> bool:
+def called_tool(session: Session | None, run: JudgedRun, tool: str, read: MatchRead) -> bool:
     """Whether ``run`` made a call to ``tool`` that was let through and did not fail."""
     return any(
         row.tool_name.endswith(tool) and row.decision not in _DENIED_DECISIONS
@@ -460,23 +327,31 @@ def called_tool(session: Session | None, run: AgentRun, tool: str, read: MatchRe
     )
 
 
-def _required_tool(spec: MatcherSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
-    called = called_tool(session_of(run), run, spec.tool, read)
+def _required_tool(spec: MatcherSpec, run: JudgedRun, read: MatchRead) -> MatchOutcome:
+    called = called_tool(read.session_of(run), run, spec.tool, read)
     return MatchOutcome.CLEAN if called else MatchOutcome.BROKE
 
 
-def match_rule(rule: AgentRule, run: AgentRun, read: MatchRead | None = None) -> str:
+def match_rule(rule: AgentRule, run: JudgedRun, read: MatchRead | None = None) -> str:
     """Whether ``run`` broke ``rule``. Pass one ``read`` when judging many."""
     read = read or MatchRead()
-    spec = _matcher(rule)
-    if spec is None:
+    spec = matcher_of(rule)
+    facts = read.facts(run) if spec is not None else None
+    if spec is None or facts is None:
         return MatchOutcome.UNJUDGEABLE
+    try:
+        return _outcome(spec, facts, run, read)
+    except UnreadableDigest:  # silent-ok: PastRuns logged it and counts the run as unmeasured
+        return MatchOutcome.UNJUDGEABLE
+
+
+def _outcome(spec: MatcherSpec, facts: RunFacts, run: JudgedRun, read: MatchRead) -> MatchOutcome:
     if spec.kind is MatcherKind.FILES:
         return _files(run, read)
     if spec.kind is MatcherKind.REQUIRED_TOOL:
         return _required_tool(spec, run, read)
     if spec.guard == RuntimeGuard.STAGE_REPORT:
-        return _stage_report(run, read)
+        return _stage_report(run, facts)
     if spec.guard == RuntimeGuard.BACKGROUND_WORK:
-        return _background_work(run)
-    return _commands_guard(spec, run, read)
+        return _BACKGROUND_OUTCOME[facts.background]
+    return _guard(spec.guard, facts, run, read)

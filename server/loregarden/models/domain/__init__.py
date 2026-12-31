@@ -69,6 +69,7 @@ from loregarden.models.domain.read_evidence_enums import *  # noqa: F401,F403
 from loregarden.models.domain.reference_repo_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.retrieval_tables import *  # noqa: F401,F403
 from loregarden.models.domain.review_surface_enums import *  # noqa: F401,F403
+from loregarden.models.domain.run_digest_tables import *  # noqa: F401,F403
 from loregarden.models.domain.schemas import *  # noqa: F401,F403
 from loregarden.models.domain.schemas_exit_actions import *  # noqa: F401,F403
 from loregarden.models.domain.ship_tables import *  # noqa: F401,F403

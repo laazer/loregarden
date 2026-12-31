@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 import { ModalShell } from "../ui/ModalShell";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { RuleRunList } from "./RuleRunList";
+import { UnmeasuredRuns } from "./UnmeasuredRuns";
 import { triedLabel } from "./agentRules";
 
 interface Props {
@@ -31,7 +32,10 @@ export function RuleTryDialog({ open, tried, error, onRetry, onClose }: Props) {
         {error ? (
           <LoadFailed line what="Past runs" error={error} onRetry={onRetry} />
         ) : tried ? (
-          <RuleRunList runs={tried.runs} />
+          <>
+            <UnmeasuredRuns count={tried.unmeasured_runs} />
+            <RuleRunList runs={tried.runs} />
+          </>
         ) : (
           <PaneSkeleton variant="list" rows={4} label="Checking past runs…" />
         )}

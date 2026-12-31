@@ -39,7 +39,7 @@ def test_get_agents_fills_every_studio_agent_before_index_counts(client: TestCli
     assert slugs
     counts = client.get(INDEX_COUNTS_PATH)
     assert counts.status_code == 200, counts.text
-    payload = counts.json()
+    payload = counts.json()["breaks"]
     for slug in slugs:
         assert slug in payload, f"{slug} missing from index counts after list fill"
         assert payload[slug] == 0 or payload[slug] > 0
@@ -51,7 +51,7 @@ def test_index_counts_do_not_require_opening_each_rules_tab(client: TestClient):
     # each agent is opened. The first counts GET must fill on its own.
     counts = client.get(INDEX_COUNTS_PATH)
     assert counts.status_code == 200, counts.text
-    assert "planner" in counts.json()
+    assert "planner" in counts.json()["breaks"]
     body = _rules(client, "planner")
     assert body["own_rules"]
 
@@ -458,7 +458,8 @@ def test_index_rule_breaks_counts_unstopped_breaks_including_zero(
     )
     response = client.get(INDEX_COUNTS_PATH)
     assert response.status_code == 200, response.text
-    counts = response.json()
+    assert response.json()["unmeasured_runs"] == 0
+    counts = response.json()["breaks"]
     assert counts.get("blog_post") == 0
     assert counts.get("planner", 0) >= 1
     assert "Not measured" not in json.dumps(counts)

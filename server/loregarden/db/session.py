@@ -19,6 +19,9 @@ from loregarden.db.enum_integrity import report_unreadable_enum_values
 # Same, for the Ticket flush: an integration point's subtree stays in one workspace.
 from loregarden.db.integration_subtree_guard import IntegrationSubtreeWorkspaceError  # noqa: F401
 from loregarden.db.migrations import MIGRATIONS, apply_migrations, assert_may_change_schema
+
+# Same, for the AgentRun flush: a run that ends keeps a record of what it did.
+from loregarden.db.run_digest_writer import keep_digests  # noqa: F401
 from loregarden.db.shared_database_guard import UnshippedMigrationError
 
 # Same, for the Ticket flush: a brick with any started stage gains no children.

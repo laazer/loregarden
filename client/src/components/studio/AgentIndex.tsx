@@ -19,6 +19,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import type { AgentRuleBreakIndex } from "../../api/studioTypes";
 import type { AgentRunStats, StudioAgent } from "../../api/types";
 import {
   agentIndexRows,
@@ -45,6 +46,7 @@ import { NothingYet } from "../garden/GardenState";
 import { usePolledReadFailure } from "../../hooks/usePolledReadFailure";
 import { Button } from "../ui/Button";
 import { RoleFileLink } from "./RoleFileLink";
+import { UnmeasuredRuns } from "./UnmeasuredRuns";
 import "./AgentIndex.css";
 
 /**
@@ -66,7 +68,7 @@ const COLUMNS: IndexColumn<AgentSortKey>[] = [
 interface Props {
   agents: IndexQuery<StudioAgent[]>;
   stats: IndexQuery<AgentRunStats[]>;
-  ruleBreaks: IndexQuery<Record<string, number>>;
+  ruleBreaks: IndexQuery<AgentRuleBreakIndex>;
   onNewAgent: () => void;
   newAgentOpen: boolean;
 }
@@ -109,7 +111,7 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
   const statsReady = Boolean(stats.data);
   const breaksReady = Boolean(ruleBreaks.data) && !ruleBreaks.isError;
   const breaksPending = !breaksReady && !ruleBreaks.isError;
-  const allRows = agentIndexRows(agents.data, stats.data ?? [], ruleBreaks.data ?? {});
+  const allRows = agentIndexRows(agents.data, stats.data ?? [], ruleBreaks.data?.breaks ?? {});
   const rows = sortAgentRows(
     allRows.filter((row) => matchesAgentFilter(row, query)),
     sort.key,
@@ -144,6 +146,7 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
           Loading rule-break counts…
         </p>
       ) : null}
+      {breaksReady ? <UnmeasuredRuns count={ruleBreaks.data?.unmeasured_runs} /> : null}
 
       {allRows.length === 0 ? (
         <NothingYet
@@ -194,7 +197,7 @@ export function AgentIndex({ agents, stats, ruleBreaks, onNewAgent, newAgentOpen
                 >
                   {breaksReady ? (
                     <Link className="studio-index-name" to={studioAgentPath(row.agent.slug, "rules")}>
-                      {row.ruleBreaks.toLocaleString()}
+                      {row.ruleBreaks?.toLocaleString() ?? "Not measured"}
                     </Link>
                   ) : breaksPending ? (
                     <span className="studio-index-muted">Loading…</span>

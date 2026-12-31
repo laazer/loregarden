@@ -46,7 +46,7 @@ Read = Callable[[Session, str], int]
 
 
 def _index(session: Session, _rule_id: str) -> int:
-    return view.agent_rule_break_index(session)["memory-agent"]
+    return view.agent_rule_break_index(session).breaks["memory-agent"]
 
 
 def _rules_tab(session: Session, rule_id: str) -> int:

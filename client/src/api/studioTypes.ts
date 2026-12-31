@@ -501,6 +501,8 @@ export interface AgentRuleRow {
 export interface AgentRulesPayload {
   own_rules: AgentRuleRow[];
   every_agent_rules: AgentRuleRow[];
+  /** Ended runs no count here covers, because what they did is not recorded yet. */
+  unmeasured_runs?: number;
   /** Where a check of each kind would not hold for this agent. */
   check_gaps?: Record<RuleCheckKind, AgentRuleGap[]>;
 }
@@ -545,7 +547,14 @@ export interface AgentRuleTried extends AgentRuleBreaksPayload {
   ended_count: number;
   /** How many of the newest ended runs were read. */
   read_count: number;
+  /** Of those read, how many no answer covers: what they did is not recorded yet. */
+  unmeasured_runs?: number;
 }
 
 /** Unstopped-break counts keyed by agent slug, for the agents index. */
-export type AgentRuleBreakIndex = Record<string, number>;
+export interface AgentRuleBreakIndex {
+  /** By agent slug; null for an agent with ended runs, none of them measured. */
+  breaks: Record<string, number | null>;
+  /** Ended runs no count here covers, because what they did is not recorded yet. */
+  unmeasured_runs: number;
+}
