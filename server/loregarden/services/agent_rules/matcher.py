@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
@@ -19,7 +20,7 @@ from loregarden.agents.mcp_context import resolve_api_base_url
 from loregarden.agents.shared_stash_guard import denial as stash_denial
 from loregarden.agents.unleased_suite_guard import denial as suite_denial
 from loregarden.models.domain import AgentRun, McpToolCall, comparable_utc, utcnow
-from loregarden.models.domain.agent_rules_tables import AgentRule
+from loregarden.models.domain.agent_rules_tables import AgentRule, RuleCheckKind
 from loregarden.services.agent_rules.transcript import scan_transcript
 from loregarden.services.agent_scope import crossed_paths
 from loregarden.services.stages.stage_report import parse_stage_report
@@ -33,7 +34,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import object_session
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +50,7 @@ class MatchOutcome(StrEnum):
     UNJUDGEABLE = "unjudgeable"
 
 
-class MatcherKind(StrEnum):
-    FILES = "files"
-    COMMANDS = "commands"
-    REQUIRED_TOOL = "required_tool"
+MatcherKind = RuleCheckKind
 
 
 class MatcherSpec(BaseModel):
@@ -68,7 +66,7 @@ class _TimedRun(Protocol):
     finished_at: object
 
 
-class _PathRun(NamedTuple):
+class PathRun(NamedTuple):
     """Sibling identity for shared-worktree attribution, without the transcript."""
 
     id: str
@@ -78,7 +76,7 @@ class _PathRun(NamedTuple):
     changed_paths_json: str
 
 
-def _session_of(run: AgentRun) -> Session | None:
+def session_of(run: AgentRun) -> Session | None:
     session = object_session(run)
     if session is None:
         return None
@@ -86,7 +84,7 @@ def _session_of(run: AgentRun) -> Session | None:
 
 
 def stdout_of(run: AgentRun) -> str:
-    session = _session_of(run)
+    session = session_of(run)
     if session is not None:
         state = sa_inspect(run)
         if "stdout" in state.unloaded:
@@ -105,7 +103,7 @@ def _matcher(rule: AgentRule) -> MatcherSpec | None:
         return None
 
 
-def _paths(run: AgentRun | _PathRun) -> list[str]:
+def changed_by(run: AgentRun | PathRun) -> list[str]:
     try:
         loaded = json.loads(run.changed_paths_json or "[]")
     except json.JSONDecodeError:
@@ -164,7 +162,8 @@ class MatchRead:
         self._run_id = ""
         self._parsed: _ParsedStdout | None = None
         self._tools: list[McpToolCall] | None = None
-        self._path_runs: dict[str, list[_PathRun]] | None = None
+        self._path_runs: dict[str, list[PathRun]] | None = None
+        self._calls_began: list[datetime | None] = []
 
     def _turn_to(self, run: AgentRun) -> None:
         if run.id != self._run_id:
@@ -188,7 +187,14 @@ class MatchRead:
             )
         return self._tools
 
-    def siblings(self, session: Session, run: AgentRun) -> list[_PathRun]:
+    def calls_began(self, session: Session) -> datetime | None:
+        """When tool calls began to be recorded: a run before it cannot be asked which it made."""
+        if not self._calls_began:
+            first = session.exec(select(func.min(McpToolCall.created_at))).one()
+            self._calls_began.append(comparable_utc(first) if first else None)
+        return self._calls_began[0]
+
+    def siblings(self, session: Session, run: AgentRun) -> list[PathRun]:
         """Runs that shared this one's worktree while it ran."""
         if not run.start_repo_path:
             return []
@@ -217,10 +223,10 @@ def _overlaps(a: _TimedRun, b: _TimedRun) -> bool:
     return a_start <= b_end and b_start <= a_end
 
 
-def _load_path_runs(session: Session) -> dict[str, list[_PathRun]]:
+def _load_path_runs(session: Session) -> dict[str, list[PathRun]]:
     """One scan of run identity. Per-path lookups full-scanned a table that
     stores transcripts inline, once for every distinct start_repo_path."""
-    grouped: dict[str, list[_PathRun]] = {}
+    grouped: dict[str, list[PathRun]] = {}
     runs = AgentRun.__table__.c
     for run_id, path, started, finished, changed in session.execute(
         sa_select(
@@ -234,12 +240,32 @@ def _load_path_runs(session: Session) -> dict[str, list[_PathRun]]:
         if not path:
             continue
         grouped.setdefault(path, []).append(
-            _PathRun(run_id, path, started, finished, changed or "[]")
+            PathRun(run_id, path, started, finished, changed or "[]")
         )
     return grouped
 
 
-def _written_names(run: AgentRun, read: MatchRead) -> set[str]:
+def ticket_siblings(session: Session, run: AgentRun) -> list[PathRun]:
+    """The runs of this ticket that shared ``run``'s checkout while it ran.
+
+    For settling one run: a ticket's worktree is its own, so its runs are all that
+    can share it, and `MatchRead.siblings` reads every run there is.
+    """
+    rows = session.exec(
+        select(AgentRun)
+        .where(AgentRun.ticket_id == run.ticket_id)
+        .where(AgentRun.start_repo_path == run.start_repo_path)
+    ).all()
+    return [
+        PathRun(
+            row.id, row.start_repo_path, row.started_at, row.finished_at, row.changed_paths_json
+        )
+        for row in rows
+        if _overlaps(run, row)
+    ]
+
+
+def written_names(run: AgentRun, read: MatchRead) -> set[str]:
     """Transcript writes, plus the repo-relative name of an absolute write."""
     written = set(read.parsed(run).written)
     root = run.start_repo_path
@@ -259,18 +285,20 @@ def _written_names(run: AgentRun, read: MatchRead) -> set[str]:
     return names
 
 
-def _attributed_paths(run: AgentRun, read: MatchRead) -> list[str]:
-    recorded = _paths(run)
-    session = _session_of(run)
+def attributed_paths(
+    run: AgentRun, read: MatchRead, siblings: list[PathRun] | None = None
+) -> list[str]:
+    recorded = changed_by(run)
+    session = session_of(run)
     if session is None:
         return recorded
-    siblings = read.siblings(session, run)
+    siblings = read.siblings(session, run) if siblings is None else siblings
     if not siblings:
         return recorded
-    written = _written_names(run, read)
+    written = written_names(run, read)
     kept: list[str] = []
     for path in recorded:
-        claimed = any(path in _paths(other) for other in siblings)
+        claimed = any(path in changed_by(other) for other in siblings)
         if claimed and path not in written:
             continue
         kept.append(path)
@@ -280,7 +308,7 @@ def _attributed_paths(run: AgentRun, read: MatchRead) -> list[str]:
 def _files(run: AgentRun, read: MatchRead) -> MatchOutcome:
     if run.changed_paths_recorded_at is None:
         return MatchOutcome.UNJUDGEABLE
-    attributed = _attributed_paths(run, read)
+    attributed = attributed_paths(run, read)
     if crossed_paths(run.agent_id, attributed):
         return MatchOutcome.BROKE
     return MatchOutcome.CLEAN
@@ -368,7 +396,7 @@ def _shell_breaks(parsed: _ParsedStdout) -> set[str]:
 
 def _commands_guard(spec: MatcherSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
     parsed = read.parsed(run)
-    if parsed.empty and not _ran_a_shell(_session_of(run), run, read):
+    if parsed.empty and not _ran_a_shell(session_of(run), run, read):
         return MatchOutcome.UNJUDGEABLE
     if spec.guard in _shell_breaks(parsed):
         return MatchOutcome.BROKE
@@ -424,16 +452,17 @@ def _background_work(run: AgentRun) -> MatchOutcome:
     return MatchOutcome.CLEAN
 
 
+def called_tool(session: Session | None, run: AgentRun, tool: str, read: MatchRead) -> bool:
+    """Whether ``run`` made a call to ``tool`` that was let through and did not fail."""
+    return any(
+        row.tool_name.endswith(tool) and row.decision not in _DENIED_DECISIONS
+        for row in read.tool_rows(session, run)
+    )
+
+
 def _required_tool(spec: MatcherSpec, run: AgentRun, read: MatchRead) -> MatchOutcome:
-    session = _session_of(run)
-    if session is None:
-        return MatchOutcome.BROKE
-    rows = read.tool_rows(session, run)
-    for row in rows:
-        if row.tool_name == spec.tool or row.tool_name.endswith(spec.tool):
-            if row.decision not in _DENIED_DECISIONS:
-                return MatchOutcome.CLEAN
-    return MatchOutcome.BROKE
+    called = called_tool(session_of(run), run, spec.tool, read)
+    return MatchOutcome.CLEAN if called else MatchOutcome.BROKE
 
 
 def match_rule(rule: AgentRule, run: AgentRun, read: MatchRead | None = None) -> str:

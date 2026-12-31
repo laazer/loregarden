@@ -35,6 +35,7 @@ from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.config import settings
 from loregarden.core.json_payload import parse_object
 from loregarden.models.domain import ChatSurface, Workspace
+from loregarden.services.agent_rules.checks import chat_command_env
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.cli_settings import resolve_effective_adapter
 from loregarden.services.runs.run_stream_sink import RunStreamSink
@@ -403,6 +404,8 @@ def run_cli_agent_turn(
             surface=surface,
             judged_on_work=profile.judged_on_work,
         )
+
+        invocation.env.update(chat_command_env(profile.agent_id, str(repo_root)))
 
         def _fire_usage(stdout: str) -> None:
             _price(usage_sink, invocation, stdout)

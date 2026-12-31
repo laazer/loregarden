@@ -100,6 +100,8 @@ import type {
   AgentRunStats,
   AgentRuleBreakIndex,
   AgentRuleBreaksPayload,
+  AgentRuleCheckBody,
+  AgentRuleRow,
   AgentRulesPayload,
   WorkflowUsageStats,
   StudioGeneratedAgent,
@@ -177,6 +179,9 @@ function ticketQuery(params?: {
   const suffix = q.toString() ? `?${q}` : "";
   return suffix;
 }
+
+const ruleCheckPath = (slug: string, ruleId: string) =>
+  `/api/studio/agents/${encodeURIComponent(slug)}/rules/${encodeURIComponent(ruleId)}/check`;
 
 export const api = {
   reloadStatus: (workspace: string) =>
@@ -866,6 +871,10 @@ export const api = {
   studioAgentRuleBreakIndex: () => request<AgentRuleBreakIndex>("/api/studio/agent-rule-breaks"),
   studioAgentRules: (slug: string) =>
     request<AgentRulesPayload>(`/api/studio/agents/${encodeURIComponent(slug)}/rules`),
+  saveStudioAgentRuleCheck: (slug: string, ruleId: string, body: AgentRuleCheckBody) =>
+    request<AgentRuleRow>(ruleCheckPath(slug, ruleId), { method: "PUT", body: JSON.stringify(body) }),
+  turnOffStudioAgentRuleCheck: (slug: string, ruleId: string) =>
+    request<AgentRuleRow>(ruleCheckPath(slug, ruleId), { method: "DELETE" }),
   studioAgentRuleBreaks: (slug: string, ruleId: string) =>
     request<AgentRuleBreaksPayload>(
       `/api/studio/agents/${encodeURIComponent(slug)}/rules/${encodeURIComponent(ruleId)}/breaks`,

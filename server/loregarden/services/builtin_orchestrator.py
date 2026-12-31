@@ -80,6 +80,7 @@ from loregarden.services.runs.run_capacity import host_capacity_for_run, run_cap
 from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
 from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
+from loregarden.services.runs.run_rule_check_settlement import stage_sent_back
 from loregarden.services.stages.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
@@ -501,6 +502,12 @@ class BuiltinOrchestrator:
         # exactly what a landing-conflict resolver's resolution hit
         # (lg-milestone-that-929).
         if _terminal_stage_owes_a_landing(self.session, self.orch, ticket, target_key):
+            return True
+        # **A check the operator set** (`run_rule_check_settlement`): a parallel
+        # stage's lanes passed, one broke a rule, and no agent is pinned.
+        if stage_sent_back(
+            self.session, ticket, target_key, self.orch.stage_status(ticket, target_key)
+        ):
             return True
         return stage_rearmed_for_latest_run(self.session, ticket, target_key)
 

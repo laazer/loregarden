@@ -29,7 +29,7 @@ function renderTab(payload: AgentRulesPayload, breaks?: AgentRuleBreaksPayload) 
   return render(
     <MemoryRouter>
       <AgentRulesTab
-        slug="planner"
+        slug="planner" agentName="Planner"
         rules={query<AgentRulesPayload>({ data: payload })}
         breaks={query<AgentRuleBreaksPayload>({ data: breaks ?? { runs: [] } })}
       />

@@ -38,6 +38,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.agent_rules.checks import checks_on, command_check_env
 from loregarden.services.chat_thinking import ChatTurnThinkingSink
 from loregarden.services.chat_worktree import (
     resolve_chat_execution_root,
@@ -497,6 +498,9 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
                     surface=request.surface,
                     agent_slug=request.agent.get("slug") or request.agent_id,
                     extra_dirs=request.extra_dirs,
+                )
+                invocation.env.update(
+                    command_check_env(checks_on(request.session, request.agent_id), str(root))
                 )
                 bridge_kwargs: dict = {
                     "run_id": run.id,

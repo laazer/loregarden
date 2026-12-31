@@ -352,6 +352,9 @@ BLOCK_WRITERS: dict[str, str] = {
         "delegates: orchestration_callbacks.block_ticket"
     ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
+    "services/parallel_stage.py:_rule_checks_hold_stage": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": "settles",
     "services/runs/run_completion.py:settle_stage_after_failed_completion": "settles",
@@ -365,7 +368,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/runs/run_provider_recovery.py:rearmed_for_transient_retry": "settles",
     "services/runs/run_completion.py:advance_stage_after_run": "settles",
     "services/runs/run_report_settlement.py:_block_on_report": "settles",
-    "services/runs/run_scope_settlement.py:_pause_for_person": "settles",
+    "services/runs/run_scope_settlement.py:pause_for_person": "settles",
     "services/runs/run_service.py:settle_stranded_stages": "settles",
     "services/runs/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (

@@ -1,0 +1,76 @@
+/* The form that turns a rule into a check, in place of the Rules tables. */
+
+.rule-check-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 680px;
+}
+
+.rule-check-back,
+.rule-check-choices > legend {
+  padding: 0;
+}
+
+/* A rule can run to several lines; the field is as tall as what it holds. */
+.rule-check-form .rule-check-text {
+  min-height: 40px;
+  padding: 9px 13px;
+  field-sizing: content;
+}
+
+.rule-check-label {
+  display: block;
+}
+
+.rule-check-kinds {
+  flex-wrap: wrap;
+}
+
+.rule-check-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 14px;
+}
+
+.rule-check-form .rule-check-lines {
+  min-height: 84px;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+}
+
+.rule-check-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.rule-check-choices--row {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+.rule-check-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-body);
+}
+
+.rule-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rule-check-form .rl-warn {
+  margin: 0;
+  font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}

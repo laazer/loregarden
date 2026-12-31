@@ -777,8 +777,9 @@ def _record_external_usage(
     omits the usage block entirely (``usage is None``) is UNAVAILABLE — the
     same answer as an empty block — never UNKNOWN: "not attempted" and "tried
     and had nothing" must not collapse (lg-cycles-one-2849). A harness that
-    reports usage but no paths keeps the ``[]`` it was created with, which
-    already means "nothing recorded here".
+    leaves the paths out keeps the ``[]`` it was created with and no marker,
+    which means "nothing recorded here"; one that sends an empty list changed
+    nothing, and that is a record.
     """
     if usage is not None:
         run.input_tokens = usage.input_tokens
@@ -795,7 +796,7 @@ def _record_external_usage(
         )
     else:
         run.usage_status = RunUsageStatus.UNAVAILABLE
-    if changed_paths:
+    if changed_paths is not None:
         run.changed_paths_json = json.dumps(sorted(set(changed_paths)))
         # Marked here too: a value without its marker reads as "no record",
         # and this is the other writer of that column.
