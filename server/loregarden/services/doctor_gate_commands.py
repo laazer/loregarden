@@ -20,16 +20,18 @@ What is examined, per command:
   `repo_root/<--directory>`. An interpreter target is resolved as above except that
   it is not looked up on PATH (uv takes it from the project venv); a target with a
   `/` is a path; a bare name (`pytest`) is a venv console script and is not looked
-  up at all.
+  up at all;
+- `env NAME=value ... <command>`: `env` on PATH, then the command after the
+  assignments, as above.
 
 Tokens containing `{` or `$`, or starting with `~`, are placeholders or
 shell-expanded and are neither resolved nor reported.
 
 Known gaps, not modelled because the check does not own their semantics:
 interpreter flags that take a separate value (`python3 -W error x.py`,
-`bash -o pipefail x.sh`, `node -r mod x.js`) read the value as the script; env
-wrappers (`env X=1 cmd`) and `cd x && y` compounds are not valid forms, since
-commands run with no shell. Read-only: nothing is executed.
+`bash -o pipefail x.sh`, `node -r mod x.js`) read the value as the script; `env`
+flags (`env -u X cmd`) are read as the command; `cd x && y` compounds are not
+valid forms, since commands run with no shell. Read-only: nothing is executed.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import dropwhile
 from pathlib import Path
 
 from loregarden.services.orchestration_profile import OrchestrationProfile
@@ -176,6 +179,11 @@ def _script_token(interpreter: str, args: list[str]) -> str | None:
 
 def _missing_targets(parts: list[str], repo_root: Path) -> list[str]:
     executable = parts[0]
+    if Path(executable).name == "env":
+        wrapped = list(dropwhile(lambda token: "=" in token, parts[1:]))
+        found = [_missing_executable(executable, repo_root)]
+        found.extend(_missing_targets(wrapped, repo_root) if wrapped else [])
+        return [target for target in found if target]
     if Path(executable).name == "uv" and parts[1:2] == ["run"]:
         return _missing_uv_run_targets(parts, repo_root)
     missing = [_missing_executable(executable, repo_root)]
