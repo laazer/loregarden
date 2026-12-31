@@ -118,3 +118,58 @@ def test_a_landing_still_progressing_goes_past_the_limit_until_it_stalls(
     assert extension_marker(progress).exists()
     if hangs:
         assert "had stopped reporting progress" in outcome.detail
+
+
+def _runs_until(prints_until: float) -> float:
+    """When a command that prints on every look until ``prints_until`` is stopped, on a
+    clock only the looks move. The limit is 2700s."""
+    clock = mock.Mock()
+    clock.monotonic.return_value = 0.0
+    with mock.patch.object(time_extension, "time", clock):
+        deadline = time_extension.Deadline(None, limit=2700)
+        printed = 0
+        while True:
+            clock.monotonic.return_value += max(deadline.next_look(), 0.01)
+            now = clock.monotonic.return_value
+            printed += now <= prints_until
+            if not deadline.goes_on(printed=printed):
+                return now
+
+
+@pytest.mark.parametrize(
+    ("prints_until", "stopped_at"),
+    [
+        (0, 2700),
+        (2000, 2700),
+        (2600, 2600 + time_extension.STALL_SECONDS),
+        (5000, 5000 + time_extension.STALL_SECONDS),
+        (float("inf"), 2700 * time_extension.MOST_LIMITS),
+    ],
+    ids=["silent", "quiet before the limit", "near it", "well past it", "for good"],
+)
+def test_a_suite_that_only_prints_goes_past_the_limit_until_it_goes_quiet(
+    prints_until: float, stopped_at: float
+) -> None:
+    """loremaker's suite reports to no file; it was 40 minutes in and still passing tests."""
+    assert _runs_until(prints_until) == pytest.approx(
+        stopped_at, abs=time_extension._LOOK_SECONDS + 1
+    )
+
+
+def test_what_a_command_prints_is_what_keeps_it_going(tmp_path: Path) -> None:
+    seen: list[int] = []
+
+    class Recorded(time_extension.Deadline):
+        def next_look(self) -> float:
+            return 0.05
+
+        def goes_on(self, *, printed: int) -> bool:
+            seen.append(printed)
+            return printed == 0
+
+    command = shlex.join(["sh", "-c", "echo test 1 passed; exec cat /dev/zero > /dev/null"])
+    with mock.patch.object(land_verification, "Deadline", Recorded):
+        outcome = run_verify_command(command, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.UNAVAILABLE
+    assert seen[-1] == len("test 1 passed\n")

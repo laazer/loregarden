@@ -213,6 +213,7 @@ NOT_INPUTS = {
     "loregarden.services.capacity.time_extension": (
         "how long a run past its limit may go on; one stopped by it is UNAVAILABLE"
     ),
+    "loregarden.services.signal_relay": "an exit-code constant",
     "loregarden.services.capacity.docker_capacity": "docker weights for the lease",
     "loregarden.services.capacity.host_pressure": "a host load sample for the lease",
     "loregarden.services.capacity.docker_leases": "the lease's reservation type",

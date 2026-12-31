@@ -7,11 +7,12 @@ until someone went looking for work their boards called done.
 from __future__ import annotations
 
 import shutil
+from datetime import timedelta
 from unittest import mock
 
 import pytest
 from loregarden.config import settings
-from loregarden.models.domain import Approval, ApprovalStatus, TicketState
+from loregarden.models.domain import Approval, ApprovalStatus, TicketState, utcnow
 from loregarden.services import unpublished_work, unpublished_work_sweep
 from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
 from loregarden.services.invariants import run_invariant
@@ -228,6 +229,21 @@ def test_rejecting_leaves_it_local_and_asks_again_only_about_another_branch(
 
     [again] = _cards(session, workspace)
     assert again.id != card.id
+
+
+def test_an_ignored_card_comes_back_after_three_days(session, workspace, tree):
+    _sweep(session)
+    [card] = _cards(session, workspace)
+    ApprovalService(session).ignore(card.id, reason="later")
+    _sweep(session)
+    assert _cards(session, workspace) == []
+
+    card.resolved_at = utcnow() - timedelta(days=3.1)
+    session.add(card)
+    session.commit()
+    _sweep(session)
+
+    assert len(_cards(session, workspace)) == 1
 
 
 def test_more_finished_work_refreshes_the_open_card(session, workspace, repo, tree):

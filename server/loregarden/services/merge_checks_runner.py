@@ -5,7 +5,10 @@ prepared throwaway checkout of the commit, runs each check that covers the
 change under the machine's capacity ledger, and records every step as it
 happens. It decides nothing about the merge.
 
-A check that ran and failed is a verdict on the change. Everything else that can
+A check that ran and failed is a verdict on the change, except once: one that
+stopped on a time limit, or failed while the host was at its limit, runs a second
+time, and that run is the verdict. The second goes to the back of the capacity
+line, so it starts when the host has room. Everything else that can
 go wrong here (the checkout, an install, a capacity line that stalled) judged
 nothing, and ends the run as lost with the reason.
 """
@@ -24,6 +27,7 @@ from types import FrameType
 from loregarden.config import settings
 from loregarden.db.session import engine
 from loregarden.models.domain import Workspace
+from loregarden.services.capacity.host_pressure import sample_host
 from loregarden.services.instance_launch_env import child_environment, deactivating_prefix
 from loregarden.services.merge_checks_config import MergeCheck, MergeChecksInvalid, changed_files
 from loregarden.services.merge_checks_run import (
@@ -40,7 +44,8 @@ from sqlmodel import Session, select
 logger = logging.getLogger(__name__)
 
 CAPACITY_SCRIPT = Path(".lefthook/scripts/capacity-run.sh")
-#: What `loregarden capacity run --run-timeout` exits with when it stops a command.
+#: What `loregarden capacity run --run-timeout` exits with when it stops a command,
+#: and what a suite's own ``timeout`` exits with.
 _TIMED_OUT = 124
 #: A shell's exit status for a command that died of SIGKILL or SIGTERM. Nothing here
 #: sends a check either before it has ended, so the machine did (`classify_end`).
@@ -151,6 +156,47 @@ def _run_check(
     if not cwd.is_dir():
         progress.check(record, CheckState.FAILED, f"{check.cwd} is not a directory in this commit")
         return
+    code = _attempt(check, record, progress, request, tree, run)
+    first = ""
+    if doubt := _doubt(code, check):
+        first = f"; its first run: {doubt} ({record.log})"
+        logger.warning("%s runs once more: %s", check.name, doubt)
+        record.log = f"again-{record.log}"
+        code = _attempt(check, record, progress, request, tree, run)
+    if code == 0:
+        progress.check(record, CheckState.PASSED, first.removeprefix("; "))
+    else:
+        progress.check(record, CheckState.FAILED, _ending(code, check) + first)
+
+
+def _ending(code: int, check: MergeCheck) -> str:
+    if code == _TIMED_OUT:
+        return f"stopped by its time limit ({check.timeout_minutes} minutes, or the suite's own)"
+    return f"exit {code}"
+
+
+def _doubt(code: int, check: MergeCheck) -> str:
+    """Why a check that ended ``code`` may say nothing about the change; "" when it does."""
+    if code == 0:
+        return ""
+    if code == _TIMED_OUT:
+        return "a time limit stopped it"
+    reading = sample_host()
+    if reading.at_limit:
+        return f"{_ending(code, check)} while the host was at its limit ({reading.describe()})"
+    return ""
+
+
+def _attempt(
+    check: MergeCheck,
+    record: CheckRecord,
+    progress: _Progress,
+    request: RunRequest,
+    tree: Path,
+    run: CheckRun,
+) -> int:
+    """Run ``check`` once; its exit code. Raises `NothingJudged` when it gave none."""
+    cwd = tree / check.cwd
     started = run.path / f"{record.log}.started"
     progress.check(record, CheckState.QUEUED)
     with (run.path / record.log).open("wb") as log:
@@ -173,12 +219,7 @@ def _run_check(
         )
     if code in _KILLED:
         raise NothingJudged(f"{check.name} was killed by the machine (exit {code})")
-    if code == 0:
-        progress.check(record, CheckState.PASSED)
-    elif code == _TIMED_OUT:
-        progress.check(record, CheckState.FAILED, f"stopped after {check.timeout_minutes} minutes")
-    else:
-        progress.check(record, CheckState.FAILED, f"exit {code}")
+    return code
 
 
 def _wait(

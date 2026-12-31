@@ -174,6 +174,15 @@ def is_due(session: Session, tree: WaitingTree, *, now: datetime) -> bool:
     return age >= CHECK_INTERVAL
 
 
+def _was_red(session: Session, tree: WaitingTree) -> bool:
+    """Whether the last check of this branch tip failed: a red in doubt has had its rerun."""
+    last = _last_check(session, tree)
+    if last is None:
+        return False
+    body = json.loads(last.content_json or "{}")
+    return body.get("branch_sha") == tree.branch_sha and body.get("outcome") == GateOutcome.FAILED
+
+
 def _repairable(session: Session, tree: WaitingTree) -> bool:
     workspace = session.get(Workspace, tree.workspace_id)
     root = session.get(Ticket, tree.root_id)
@@ -305,10 +314,11 @@ def _check(
         )
         return None
     verdict = land_verifier(session, root, workspace)(candidate.sha)
+    runs_again = verdict.in_doubt and not _was_red(session, tree)
     record_check(session, root, tree, candidate_sha=candidate.sha, verdict=verdict)
     if verdict.outcome is GateOutcome.PASSED:
         clear_card(session, root, tree)
-    elif verdict.agent_fixable:
+    elif verdict.agent_fixable and not runs_again:
         _repair(session, workspace, root, tree, verdict)
     else:
         logger.warning(

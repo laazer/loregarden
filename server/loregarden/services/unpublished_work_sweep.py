@@ -1,9 +1,10 @@
 """Files and closes the card for finished work its workspace never publishes.
 
 What the card is about, and what approving it does, is `unpublished_work`'s.
-One card per workspace, on the first root that waits. Rejecting or ignoring it
-means "this work stays local": it is not asked about again, and a card returns
-only when a branch it did not name has finished work.
+One card per workspace, on the first root that waits. Rejecting it means "this
+work stays local": it is not asked about again, and a card returns only when a
+branch it did not name has finished work. Ignoring it does that for a few days
+(`card_answers`).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.card_answers import ASK_AGAIN_AFTER, answer_stands
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.prepared_action import PreparedAction
@@ -98,8 +100,8 @@ def _message(item: _Waiting) -> str:
         f"will take it to `{base}`.\n\n"
         f"**Approve** turns that on for {item.workspace.name}: finished work is committed, "
         f"pushed to its `origin`, and opened as a pull request, starting with this. Merging "
-        f"stays with you. **Reject** or **Ignore** keeps this work local; you are asked again only "
-        f"when work finishes on another branch."
+        f"stays with you. **Reject** keeps this work local; you are asked again only when work "
+        f"finishes on another branch. **Ignore** asks again in {ASK_AGAIN_AFTER.days} days."
     )
 
 
@@ -111,10 +113,10 @@ def _action(item: _Waiting) -> PreparedAction:
 
 
 def _answered_branches(session: Session, workspace: Workspace) -> set[str]:
-    """The branches named by a card a person already answered."""
+    """The branches named by a card a person answered, while the answer stands."""
     named: set[str] = set()
     for card in _cards(session, workspace):
-        if card.status is ApprovalStatus.PENDING or card.resolved_by == RESOLVED_BY_SWEEP:
+        if card.resolved_by == RESOLVED_BY_SWEEP or not answer_stands(card):
             continue
         action = PreparedAction.model_validate_json(card.tool_input_json)
         named.update(action.attempted.removeprefix(_BRANCHES).split(", "))

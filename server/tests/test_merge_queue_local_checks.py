@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     ProcessState,
 )
 from loregarden.services import merge_checks_run, merge_checks_runner, merge_queue_requests
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.merge_checks_config import CONFIG_FILE
 from loregarden.services.merge_checks_run import CheckRun, RunPhase, stop_superseded
 from tests.test_merge_queue_loop import (  # noqa: F401 - fixtures
@@ -279,6 +280,43 @@ def test_a_check_the_machine_killed_is_not_a_verdict(
     merge_checks_runner.run_checks(spawned[0])
     assert spawned[0].report().phase is RunPhase.LOST
     assert "killed by the machine" in spawned[0].report().error
+
+
+_FULL = HostReading(memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=1.0)
+_ROOMY = HostReading(memory_available_pct=60.0, load_per_cpu=1.0, cpu_busy_fraction=0.2)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "host", "runs", "state"),
+    [
+        (124, 0, _ROOMY, 2, "passed"),
+        (124, 124, _ROOMY, 2, "failed"),
+        (3, 0, _FULL, 2, "passed"),
+        (3, 3, _FULL, 2, "failed"),
+        (3, 0, _ROOMY, 1, "failed"),
+    ],
+)
+def test_a_red_that_may_be_the_machines_is_run_once_more_before_it_counts(
+    session, workspace, repo, github, entry, spawned, tmp_path, first, second, host, runs, state
+):
+    """blobert's Godot suite was cut off while passing, and an agent was sent to fix it."""
+    count = tmp_path / "count"
+    count.write_text("")
+    script = (
+        f"echo x >> {count}; echo run $(wc -l < {count}); "
+        f"if [ $(wc -l < {count}) -eq 1 ]; then exit {first}; else exit {second}; fi"
+    )
+    _declare(repo, "checks:\n" + _shell("Suite", script))
+    _cycle_twice(session, workspace, github, entry)
+    with mock.patch.object(merge_checks_runner, "sample_host", return_value=host):
+        merge_checks_runner.run_checks(spawned[0])
+
+    report = spawned[0].report()
+    [check] = report.checks
+    assert report.phase is RunPhase.FINISHED
+    assert (len(count.read_text().split()), check.state.value) == (runs, state)
+    assert ("its first run" in f"; {check.detail}") == (runs == 2)
+    assert f"run {runs}".split() == spawned[0].tail(check.log).split(), "the log of the verdict"
 
 
 @pytest.fixture(name="sleeper")

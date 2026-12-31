@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -32,12 +33,14 @@ from loregarden.models.domain import (
 )
 from loregarden.services import (
     integration_merge_agent,
+    land_verification,
     landing_holds,
     landing_repairs,
     merge_queue_author_grace,
     tree_publish_scheduler,
 )
 from loregarden.services.base_delivery import delivery_of
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.git import git_automation
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
@@ -335,6 +338,63 @@ def test_a_suite_that_never_ran_is_retried_then_carded_and_still_heals(session, 
     assert root.landed_sha == _tip(repo, branch)
     assert pending_publish_cards(session, root) == []
     assert _held(session, root) is None
+
+
+def _saturated_host():
+    full = HostReading(memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=1.0)
+    return mock.patch.object(land_verification, "sample_host", return_value=full)
+
+
+@pytest.mark.parametrize("cause", ["timeout", "busy host"])
+def test_a_red_in_doubt_runs_again_and_a_second_one_is_repaired(session, repo, tree, cause):
+    """blob-procedural-sdf-14's suite was cut off at 300s and got two agents, who found nothing."""
+    _, root, _ = tree
+    _breaks(session, root, f"sh -c 'echo half the suite; exit {124 if cause == 'timeout' else 1}'")
+    host = _saturated_host() if cause == "busy host" else nullcontext()
+
+    with host, _agent(lambda tree, failing: "Nothing to fix."):
+        _publish(tree)
+        assert _held(session, root).action is LandingHoldAction.RETRY
+        assert "it runs again" in landing_holds.repair_note(session, root)
+        assert "too busy" in landing_holds.repair_note(session, root)
+        settle_landing_holds(session)
+        assert _held(session, root).action is LandingHoldAction.RETRY, "not due yet"
+        assert _turns(session, root) == []
+
+        _make_due(session, root)
+        settle_landing_holds(session)
+
+    held = _held(session, root)
+    assert held.action is LandingHoldAction.REPAIR
+    assert "half the suite" in held.failing
+    assert pending_publish_cards(session, root) == []
+
+
+def test_a_red_in_doubt_that_passes_the_second_time_publishes_with_no_agent(session, repo, tree):
+    _, root, branch = tree
+    good = json.loads(root.git_automation_json)["land_verify_commands"][0]
+    _breaks(session, root, "sh -c 'exit 124'")
+    _publish(tree)
+
+    _breaks(session, root, good)
+    _make_due(session, root)
+    settle_landing_holds(session)
+
+    session.refresh(root)
+    assert root.landed_sha == _tip(repo, branch)
+    assert (_held(session, root), _turns(session, root)) == (None, [])
+
+
+def test_a_retry_that_judged_nothing_does_not_spend_the_rerun_of_a_red_in_doubt(
+    session, repo, tree
+):
+    _, root, _ = tree
+    _breaks(session, root, "loregarden-no-such-binary")
+    _publish(tree)
+    _breaks(session, root, "sh -c 'exit 124'")
+    _make_due(session, root)
+    settle_landing_holds(session)
+    assert _held(session, root).action is LandingHoldAction.RETRY
 
 
 def test_a_crashed_publish_is_retried(session, repo, tree):

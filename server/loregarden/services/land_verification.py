@@ -42,7 +42,7 @@ import signal
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loregarden.models.domain import (
@@ -60,11 +60,7 @@ from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAli
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.capacity.host_pressure import sample_host
-from loregarden.services.capacity.time_extension import (
-    last_report,
-    mark_extended,
-    seconds_until_stalled,
-)
+from loregarden.services.capacity.time_extension import Deadline
 from loregarden.services.command_never_started import never_started
 from loregarden.services.fix_coverage_proof import (
     blocking_issue_line,
@@ -82,6 +78,7 @@ from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
 from loregarden.services.land_verify_inputs import InputParts, verification_inputs
 from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
+from loregarden.services.signal_relay import EXIT_TIMED_OUT
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.tree_fix_section import (
     CandidateSection,
@@ -177,6 +174,20 @@ class VerifyOutcome:
     #: ask "was this the proof?" of the flag rather than of the command's text
     #: (`publish_refusal.refusal_from`).
     deterministic: bool = False
+    #: It ran and was red while the host was at its limit.
+    host_at_limit: bool = False
+
+    @property
+    def in_doubt(self) -> bool:
+        """A red that may be the machine's: worth one more run before anyone acts on it.
+
+        A suite that stops itself with ``timeout`` exits 124 with most of its tests
+        unrun. blob-procedural-sdf-14's was cut off at 300s, still passing, and two
+        repair agents were sent to fix it (2026-12-31).
+        """
+        return self.host_at_limit or (
+            self.outcome is GateOutcome.FAILED and self.exit_code == EXIT_TIMED_OUT
+        )
 
     @property
     def agent_fixable(self) -> bool:
@@ -601,6 +612,7 @@ def _failed(
                 f"exit {returncode} while the host was at its limit ({reading.describe()}), "
                 "so the red says nothing about the code"
             ),
+            host_at_limit=True,
         )
     return VerifyOutcome(
         ok=False,
@@ -641,10 +653,11 @@ def _run_to_deadline(
     record of how far it got. The retried `communicate` returns everything read
     so far. The output stays bytes until `decode_output`.
 
-    At the deadline a command that reported to ``progress`` recently is slow, not
-    hung, so it goes on until it finishes or stops reporting.
+    At the deadline a command that reported to ``progress`` or printed something
+    recently is slow, not hung, so it goes on until it finishes or goes quiet
+    (`time_extension.Deadline`).
     """
-    before = last_report(progress)
+    deadline = Deadline(progress, limit=LAND_VERIFY_TIMEOUT_SECONDS)
     with subprocess.Popen(
         argv,
         cwd=str(cwd),
@@ -657,19 +670,16 @@ def _run_to_deadline(
         stderr=subprocess.STDOUT,
         start_new_session=True,
     ) as process:
-        allowed: float = LAND_VERIFY_TIMEOUT_SECONDS
         while True:
             try:
                 # Reads the pipe to EOF, so a suite writing a megabyte cannot fill a
                 # buffer and deadlock.
-                output, _ = process.communicate(timeout=allowed)
+                output, _ = process.communicate(timeout=deadline.next_look())
                 break
-            except subprocess.TimeoutExpired:
-                allowed = seconds_until_stalled(progress, before=before)
-                if progress is None or allowed <= 0:
+            except subprocess.TimeoutExpired as exc:
+                if not deadline.goes_on(printed=len(exc.output or b"")):
                     _kill_session(process)
                     return None, _drain(process)
-                mark_extended(progress)
     return process.returncode, output or b""
 
 
@@ -1076,13 +1086,9 @@ def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
     """
     stale = stale_records(outcome.output) if outcome.deterministic and not outcome.ok else None
     if stale is not None and stale.records:
-        return VerifyOutcome(
+        return replace(
+            outcome,
             ok=False,
-            outcome=outcome.outcome,
-            command=outcome.command,
-            exit_code=outcome.exit_code,
-            output=outcome.output,
-            deterministic=outcome.deterministic,
             detail=_inline_block(
                 lead=lead,
                 verdict=_STALE_VERDICT,
@@ -1093,13 +1099,9 @@ def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
             ),
         )
     verdict = verdict_words(outcome.outcome)
-    return VerifyOutcome(
+    return replace(
+        outcome,
         ok=False,
-        outcome=outcome.outcome,
-        command=outcome.command,
-        exit_code=outcome.exit_code,
-        output=outcome.output,
-        deterministic=outcome.deterministic,
         detail=_inline_block(
             lead=lead,
             verdict=verdict,

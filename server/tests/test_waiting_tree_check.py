@@ -276,6 +276,26 @@ def test_a_queued_unpublished_merged_or_unconfigured_tree_is_not_waiting(
     assert waiting_trees(session, workspace) == [], "the base holds the work: merged"
 
 
+def test_a_check_a_time_limit_stopped_gets_no_turn_until_it_is_red_again(
+    session, workspace, repo, root
+):
+    root.git_automation_json = json.dumps({"land_verify_commands": ["sh -c 'exit 124'"]})
+    session.add(root)
+    session.commit()
+    commit_on(repo, "main", "broken.txt", "main moved\n")
+
+    with mock.patch.object(integration_merge_agent, "_run_agent", return_value="Fine.") as turn:
+        check_waiting_trees(session)
+        turn.assert_not_called()
+        tree = _only_tree(session, workspace)
+        assert is_due(session, tree, now=utcnow() + waiting_tree_check.RETRY)
+        run_check(tree)
+
+    turn.assert_called_once()
+    assert [c["exit_code"] for c in _checks(session, root)] == [124, 124]
+    assert _cards(session, root) == []
+
+
 def test_a_check_that_could_not_run_is_recorded_as_such_and_retried_later(
     session, workspace, repo, root
 ):

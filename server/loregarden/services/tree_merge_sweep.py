@@ -8,13 +8,15 @@ loremaker tickets read done with their work in two open PRs that no card named.
 
 So such a tree has one card on its root, naming the finished tickets the base
 lacks. Approving it queues the PR (`tree_merge_cards.queue_on_approve`).
-Rejecting or ignoring it means "not yet": it stays closed until more work lands
-on the tree. It closes by itself once the PR is queued, the base holds the work,
+Rejecting it means "not yet": it stays closed until more work lands on the tree.
+Ignoring it does that for a few days (`card_answers`). It closes by itself once the PR is queued, the base holds the work,
 or a publish failure takes over (its own card).
 
 What decides it is the queue, not the setting. A publish queues its PR when it
 runs, and never again for the same tip, so turning the merge step on leaves the
 PRs already open where they were: blobert had four when it was turned on there.
+A PR the queue stopped has its own card, until a person ignores that one and the
+few days pass: then it waits like any other, and this card says why it stopped.
 """
 
 from __future__ import annotations
@@ -42,12 +44,14 @@ from loregarden.models.domain import (
 )
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
+from loregarden.services.card_answers import ASK_AGAIN_AFTER, answer_stands
 from loregarden.services.git.git_automation_config import (
     base_branch,
     enabled_steps,
     resolve_git_automation,
 )
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.merge_queue_cards import queue_card_title
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_tree import published_branch, tree_chain
@@ -63,6 +67,9 @@ logger = logging.getLogger(__name__)
 RESOLVED_BY_SWEEP = "automation"
 #: Finished tickets a card names before it only counts them.
 _NAMED = 10
+#: How much of the queue's reason the card repeats.
+_REASON_CHARS = 300
+_STOPPED = (MergeQueueState.FAILED, MergeQueueState.TIMED_OUT)
 
 
 @dataclass(frozen=True)
@@ -76,6 +83,8 @@ class WaitingMerge:
     sha: str
     #: The finished tickets on the branch the base lacks, by external id.
     finished: tuple[str, ...]
+    #: Why the queue stopped it, when it did.
+    stopped: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,27 +147,55 @@ def _waiting(
         return None
     if publish_in_flight(root.id) or pending_publish_card(session, root) is not None:
         return None
-    if _queue_has_it(session, root):
+    entry = _newest_entry(session, root)
+    if entry is not None and _queue_has_it(session, root, entry):
         return None
     base = base_branch(workspace)
     if holder(repo_root, root.landed_sha, base_shas(repo_root, base)):
         return None
-    return WaitingMerge(root, branch, base, root.landed_sha, _finished(session, root, branch))
+    stopped = entry is not None and entry.state in _STOPPED and entry.head_sha == root.landed_sha
+    return WaitingMerge(
+        root,
+        branch,
+        base,
+        root.landed_sha,
+        _finished(session, root, branch),
+        entry.detail[:_REASON_CHARS] if entry is not None and stopped else "",
+    )
 
 
-def _queue_has_it(session: Session, root: Ticket) -> bool:
-    """Whether the tree's published tip is the merge queue's: live, merged, or stopped
-    (which files its own card). A withdrawn entry hands the merge back to a person."""
-    newest = session.exec(
+def _newest_entry(session: Session, root: Ticket) -> MergeQueueEntry | None:
+    return session.exec(
         select(MergeQueueEntry)
         .where(MergeQueueEntry.ticket_id == root.id)
         .order_by(col(MergeQueueEntry.enqueued_at).desc())
         .limit(1)
     ).first()
-    if newest is None or newest.state is MergeQueueState.WITHDRAWN:
+
+
+def _queue_has_it(session: Session, root: Ticket, newest: MergeQueueEntry) -> bool:
+    """Whether the tree's published tip is the merge queue's: live, merged, or stopped
+    (which files its own card). A withdrawn entry hands the merge back to a person."""
+    if newest.state is MergeQueueState.WITHDRAWN:
         return False
-    settled = (MergeQueueState.MERGED, MergeQueueState.FAILED, MergeQueueState.TIMED_OUT)
-    return newest.state not in settled or newest.head_sha == root.landed_sha
+    if newest.state not in (MergeQueueState.MERGED, *_STOPPED):
+        return True
+    if newest.head_sha != root.landed_sha:
+        return False
+    return newest.state is MergeQueueState.MERGED or not _stop_card_lapsed(session, newest)
+
+
+def _stop_card_lapsed(session: Session, entry: MergeQueueEntry) -> bool:
+    """Whether a person ignored the stop's card, long enough ago to be asked again."""
+    card = session.exec(
+        select(Approval)
+        .where(Approval.workspace_id == entry.workspace_id)
+        .where(Approval.kind == ApprovalKind.HUMAN_ACTION)
+        .where(Approval.title == queue_card_title(entry))
+        .order_by(col(Approval.created_at).desc())
+        .limit(1)
+    ).first()
+    return card is not None and card.status is ApprovalStatus.IGNORED and not answer_stands(card)
 
 
 def _finished(session: Session, root: Ticket, branch: str) -> tuple[str, ...]:
@@ -187,13 +224,15 @@ def _message(tree: WaitingMerge) -> str:
         if count
         else f"Work that landed on `{tree.branch}` is not on `{tree.base}` yet."
     )
+    stopped = f"The last time it was queued, it stopped: {tree.stopped}\n\n" if tree.stopped else ""
     return (
         f"{held}\n\n"
         f"The pull request for {tree.root.external_id} ({tree.root.title}) is open "
         f"but not in the merge queue, so it merges only when you queue it.\n\n"
+        f"{stopped}"
         f"**Approve** puts it in the merge queue, which tests it on the latest `{tree.base}` "
-        f"and merges it if that passes. **Reject** or **Ignore** leaves it open; you are asked "
-        f"again when more work lands on it."
+        f"and merges it if that passes. **Reject** leaves it open; you are asked again "
+        f"when more work lands on it. **Ignore** asks again in {ASK_AGAIN_AFTER.days} days."
     )
 
 
@@ -209,19 +248,17 @@ def _action(tree: WaitingMerge) -> PreparedAction:
 
 
 def _answered(session: Session, tree: WaitingMerge) -> bool:
-    """Whether a person already answered a card for this very tip."""
-    return (
-        session.exec(
-            select(Approval.id)
-            .where(Approval.ticket_id == tree.root.id)
-            .where(Approval.kind == ApprovalKind.HUMAN_ACTION)
-            .where(Approval.title == card_title(tree.root))
-            .where(Approval.status != ApprovalStatus.PENDING)
-            .where(Approval.resolved_by != RESOLVED_BY_SWEEP)
-            .where(col(Approval.tool_input_json).contains(tree.sha))
-        ).first()
-        is not None
-    )
+    """Whether a person's answer to a card for this very tip still stands."""
+    answered = session.exec(
+        select(Approval)
+        .where(Approval.ticket_id == tree.root.id)
+        .where(Approval.kind == ApprovalKind.HUMAN_ACTION)
+        .where(Approval.title == card_title(tree.root))
+        .where(Approval.status != ApprovalStatus.PENDING)
+        .where(Approval.resolved_by != RESOLVED_BY_SWEEP)
+        .where(col(Approval.tool_input_json).contains(tree.sha))
+    ).all()
+    return any(answer_stands(card) for card in answered)
 
 
 def _owes_a_card(session: Session, tree: WaitingMerge) -> bool:

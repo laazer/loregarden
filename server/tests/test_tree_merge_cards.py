@@ -7,6 +7,7 @@ the merge step off, so nothing queued them, and nothing told anyone to.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -16,13 +17,16 @@ from loregarden.models.domain import (
     ApprovalStatus,
     MergeQueueEntry,
     MergeQueueState,
+    MergeQueueStopReason,
     TicketState,
+    utcnow,
 )
 from loregarden.services import merge_queue_requests, tree_merge_sweep
 from loregarden.services.git import git_automation
 from loregarden.services.invariants import run_invariant
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.merge_queue_github import GitHubReadError
+from loregarden.services.merge_queue_reports import file_stopped_card
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.tree_merge_cards import card_title
@@ -226,6 +230,78 @@ def test_rejecting_queues_nothing_and_asks_again_only_when_more_work_lands(
     [again] = _cards(session, root)
     assert again.id != card.id
     assert "2 finished tickets" in again.impact
+
+
+def _ignore(session, card, *, days_ago: float = 0) -> None:
+    ApprovalService(session).ignore(card.id, reason="later")
+    card.resolved_at = utcnow() - timedelta(days=days_ago)
+    session.add(card)
+    session.commit()
+
+
+def test_an_ignored_card_comes_back_after_three_days_and_can_be_put_off_again(session, tree):
+    root, _, _ = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+    assert "**Ignore** asks again in 3 days" in card.impact
+
+    _ignore(session, card, days_ago=2.9)
+    _sweep(session)
+    assert _cards(session, root) == []
+
+    card.resolved_at = utcnow() - timedelta(days=3.1)
+    session.add(card)
+    session.commit()
+    _sweep(session)
+    [again] = _cards(session, root)
+
+    _ignore(session, again)
+    _sweep(session)
+    assert _cards(session, root) == []
+
+
+def test_a_rejected_card_stays_away_however_long_ago(session, tree):
+    root, _, _ = tree
+    _sweep(session)
+    [card] = _cards(session, root)
+    _approve(session, card, _GitHub(root), approved=False)
+    card.resolved_at = utcnow() - timedelta(days=30)
+    session.add(card)
+    session.commit()
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+
+
+@pytest.mark.parametrize(("days_ago", "waits"), [(None, 0), (2.9, 0), (3.1, 1)])
+def test_a_stopped_pr_whose_card_was_ignored_is_asked_about_again(session, tree, days_ago, waits):
+    """Ignoring a stop closed the only card that named the PR, and nothing raised another."""
+    root, _, _ = tree
+    entry = MergeQueueEntry(
+        workspace_id=root.workspace_id,
+        ticket_id=root.id,
+        pr_number=7,
+        head_sha=root.landed_sha,
+        position=1,
+        state=MergeQueueState.FAILED,
+        detail="check(s) failed: Godot",
+    )
+    session.add(entry)
+    session.commit()
+    stop = file_stopped_card(session, entry, MergeQueueStopReason.CHECKS_FAILED)
+    if days_ago is not None:
+        _ignore(session, stop, days_ago=days_ago)
+
+    _sweep(session)
+
+    cards = _cards(session, root)
+    assert len(cards) == waits
+    assert all("it stopped: check(s) failed: Godot" in card.impact for card in cards)
+    if cards:
+        _approve(session, cards[0], _GitHub(root))
+        _sweep(session)
+        assert _cards(session, root) == [], "approving queues the stopped PR again"
 
 
 def test_more_work_refreshes_the_open_card_rather_than_filing_another(
