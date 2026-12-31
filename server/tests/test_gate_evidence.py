@@ -18,6 +18,7 @@ from loregarden.models.domain import (
     GateOutcome,
     Workspace,
 )
+from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.evidence import (
     EVIDENCE_META_KEY,
     STATIC_GATES_EVIDENCE_KIND,
@@ -27,10 +28,12 @@ from loregarden.services.evidence import (
     resolve_head_sha,
 )
 from loregarden.services.evidence_reuse import evidence_reuse
-from loregarden.services.gates.gate_evidence import gate_config_digest
+from loregarden.services.gates.gate_evidence import excuse_failed_gates, gate_config_digest
 from loregarden.services.gates.gate_observability import run_and_record_gates
+from loregarden.services.gates.gate_recovery import GateDecision
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.stages.stage_verdict import _recorded_check_signals
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_agent_run, make_orchestration_run
 from sqlmodel import select
@@ -262,3 +265,50 @@ def test_unreadable_metadata_reads_as_no_observation(session_and_ticket):
     meta = evidence_meta(artifact)
     assert meta.observed is None
     assert meta.status is EvidenceStatus.ESTABLISHED
+
+
+def test_a_failure_the_gate_let_through_holds_no_later_pass(session_and_ticket, git_repo):
+    """The gate said this failure is other work's; the next stage's pass must agree."""
+    session, ticket = session_and_ticket
+    record_gate(session, ticket, GateOutcome.FAILED, message="other/thing.py:1: bad")
+    assert [s.source for s in _recorded_check_signals(session, ticket, "verifier", "verify")] == [
+        "recorded_check"
+    ]
+
+    excuse_failed_gates(session, ticket, why="other/thing.py is not this ticket's")
+
+    assert _recorded_check_signals(session, ticket, "verifier", "verify") == []
+    # Still not green: a reader must not take the gates as passing on this tree.
+    (record,) = _evidence(session, ticket)
+    assert record.meta.status is EvidenceStatus.FAILED
+
+
+def test_a_later_failure_of_its_own_still_holds(session_and_ticket):
+    session, ticket = session_and_ticket
+    record_gate(session, ticket, GateOutcome.FAILED, message="other/thing.py:1: bad")
+    excuse_failed_gates(session, ticket, why="not this ticket's")
+
+    record_gate(session, ticket, GateOutcome.FAILED, message="mine.py:1: bad")
+
+    assert len(_recorded_check_signals(session, ticket, "verifier", "verify")) == 1
+
+
+def test_the_gate_excuses_the_failure_it_lets_through(session_and_ticket):
+    session, ticket = session_and_ticket
+    orch_run = make_orchestration_run(session, workspace_id="ws", ticket_id=ticket.id)
+    make_agent_run(
+        session,
+        workspace_id="ws",
+        ticket_id=ticket.id,
+        stage_key="implement",
+        changed_paths_json=json.dumps(["mine/widget.py"]),
+    )
+    detail = "other/thing.py:1: bad"
+    record_gate(session, ticket, GateOutcome.FAILED, message=detail)
+
+    decision = BuiltinOrchestrator(session).gates._decide_unfixed_gate_failure(
+        ticket, None, [], orch_run, OrchestrationProfile(slug="ws"), "implement", detail
+    )
+
+    assert decision is GateDecision.PASS
+    assert _recorded_check_signals(session, ticket, "verifier", "verify") == []

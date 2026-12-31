@@ -12,6 +12,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from loregarden.agents.registry import SPEC_AGENT_ID
+from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
     BlockKind,
     EvidenceStatus,
@@ -122,6 +123,9 @@ class VerdictSignal:
     #: Who can clear a `blocked` signal, when the signal knows. Carried onto the
     #: report so the block is classified by it rather than guessed from prose.
     block_kind: BlockKind | None = None
+    #: How the agent still in its turn clears this. Apart from ``detail``, which replaces
+    #: the bare name in rework feedback, where these names are listed one per line.
+    remedy: str = ""
 
 
 @dataclass(frozen=True)
@@ -289,6 +293,42 @@ def collect_signals(
     return signals
 
 
+#: The signals that say a record was not written, which the agent reporting can still
+#: write. Not here: a check that failed, a diff nobody read, criteria that changed.
+_RECORD_SOURCES = frozenset(
+    {"handoff", "evidence", "ux_answers", "fix_coverage", "visual_qa_result", "review_kit"}
+)
+
+
+def unrecorded_for_pass(
+    session: Session,
+    ticket: Ticket,
+    *,
+    report: StageReport,
+    stage_def: WorkflowStageDef,
+    agent_id: str,
+) -> list[VerdictSignal]:
+    """What a claimed pass left unrecorded that would send the stage back to write it.
+
+    Read out of `collect_signals`, so the stage-report `Stop` hook asks for exactly what
+    the verdict would hold (`agents.stage_report_missing`).
+    """
+    signals = collect_signals(
+        session,
+        ticket,
+        report=report,
+        tool_outcome=None,
+        stage_def=stage_def,
+        handoff_expected=handoff_expected_for(stage_def),
+        agent_id=agent_id,
+    )
+    return [
+        signal
+        for signal in signals
+        if signal.source in _RECORD_SOURCES and signal.outcome is StageReportStatus.NEEDS_REWORK
+    ]
+
+
 def _recorded_check_signals(
     session: Session, ticket: Ticket, agent_id: str, stage_key: str
 ) -> list[VerdictSignal]:
@@ -298,9 +338,12 @@ def _recorded_check_signals(
     that changed files is judged on its new tree, by the next gate, never by a
     check recorded against the old one. A failed check sends the work back; one
     that could not run blocks for the environment, which no agent turn repairs.
+    One the gate let through as other work's failure holds nothing (`excused`).
     """
     signals: list[VerdictSignal] = []
     for record in non_passing_checks_now(session, ticket):
+        if record.meta.excused:
+            continue
         status = record.meta.status
         where = record.artifact.commit_sha[:12]
         reason = record.meta.reason or "no reason was recorded"
@@ -519,6 +562,10 @@ def _handoff_signals(session: Session, ticket: Ticket, *, stage_key: str) -> lis
             outcome=StageReportStatus.NEEDS_REWORK,
             producer_agent_id=envelope.from_agent,
             producer_stage_key=stage_key,
+            remedy=(
+                f"{shortfall.what_it_needs()}. Write the handoff again "
+                f"with {McpTool.WRITE_HANDOFF.value}."
+            ),
         )
         for shortfall in handoff_shortfalls(envelope.checklist, catalog_keys)
     ]
@@ -563,6 +610,10 @@ def _evidence_signals(
             outcome=StageReportStatus.NEEDS_REWORK,
             producer_agent_id=agent_id,
             producer_stage_key=stage_def.key,
+            remedy=(
+                f"attach it with {McpTool.ATTACH_EVIDENCE.value} "
+                f"(evidence_kind {kind}), captured at the current commit."
+            ),
         )
         for kind in missing
     ]

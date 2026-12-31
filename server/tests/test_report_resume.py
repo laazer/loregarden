@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -21,7 +22,7 @@ from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.report_resume import (
     FOLLOW_UP,
     RESUME_STEM_SUFFIX,
-    resume_for_missing_report,
+    resume_for_report,
 )
 from loregarden.models.domain import AgentRun, RunStatus
 from loregarden.services.runs.run_log_stream import RunLogStreamer
@@ -68,7 +69,7 @@ def spawn():
 
 
 def _resume(invocation, run, stdout, *, status=RunStatus.SUCCEEDED, tmp_path=Path(".")):
-    return resume_for_missing_report(
+    return resume_for_report(
         invocation=invocation,
         run=run,
         stdout=stdout,
@@ -210,3 +211,36 @@ def test_the_executor_offers_every_print_mode_run_a_resume(db_session):
         completed = CliAgentExecutor(db_session).execute(run, ticket)
 
     assert "no resume attempted: the local adapter" in completed.stderr
+
+
+# ---- a report that cannot stand --------------------------------------------------------
+
+
+def test_a_pass_the_stop_hook_would_refuse_is_sent_back_once(cursor_invocation, run, spawn):
+    spawn.return_value = (_stream(f"Fixed the lint.\n{REPORT}"), "", RunStatus.SUCCEEDED)
+    with mock.patch.object(report_resume, "ledger_refusal", return_value="lint failed"):
+        stdout, stderr, status = _resume(cursor_invocation, run, _stream(f"Done.\n{REPORT}"))
+
+    assert status is RunStatus.SUCCEEDED
+    assert "Fixed the lint." in stdout
+    assert "could not stand" not in stderr and "reported" in stderr
+    spawn.assert_called_once()
+    assert spawn.call_args.kwargs["invocation"].stdin_prompt == "lint failed"
+
+
+def test_the_first_report_stands_when_the_resumed_turn_gives_none(cursor_invocation, run, spawn):
+    spawn.return_value = (_stream("Still looking."), "", RunStatus.SUCCEEDED)
+    with mock.patch.object(report_resume, "ledger_refusal", return_value="lint failed"):
+        stdout, stderr, _ = _resume(cursor_invocation, run, _stream(f"Done.\n{REPORT}"))
+
+    assert parse_stage_report(stdout) is not None
+    assert "could not stand" in stderr
+
+
+def test_a_claude_report_is_not_checked_twice(cursor_invocation, run, spawn):
+    claude = replace(cursor_invocation, adapter="claude")
+    with mock.patch.object(report_resume, "ledger_refusal") as checked:
+        _resume(claude, run, _stream(f"Done.\n{REPORT}"))
+
+    checked.assert_not_called()
+    spawn.assert_not_called()

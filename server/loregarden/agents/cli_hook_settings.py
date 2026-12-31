@@ -64,11 +64,16 @@ def _stage_report_stop_hook() -> dict[str, object]:
 
     Named here rather than inherited: the agent's environment carries no database
     binding (``STATE_BINDING_ENV_VARS``), and a sandbox server must name its own
-    copy. The hook opens it read-only (``agents/stage_report_criteria``).
+    copy. The hook opens it read-only (``agents/stage_report_criteria``). The repo
+    root is named for the same reason: this server's files (captured screenshots, the
+    gate profile) resolve against it. ``-P`` keeps the agent's current directory off
+    the import path: from a loregarden ticket's ``server/`` the hook would otherwise
+    run that branch's half-edited code.
     """
     db_path = resolve_sqlite_path(settings.database_url, settings.repo_root)
     command = (
-        f"{shlex.quote(sys.executable)} -m loregarden.agents.stage_report_stop_hook "
+        f"env LOREGARDEN_REPO_ROOT={shlex.quote(str(settings.repo_root))} "
+        f"{shlex.quote(sys.executable)} -P -m loregarden.agents.stage_report_stop_hook "
         f"--db {shlex.quote(str(db_path))}"
     )
     return {

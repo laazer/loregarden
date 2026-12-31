@@ -1132,6 +1132,18 @@ def run_gate_autofix(
     return GateAutofixResult(ran=bool(commands), commands=commands, output="\n\n".join(chunks))
 
 
+def run_check_in_turn(command: str, repo_root: Path, *, timeout: int) -> GateRunResult:
+    """One check on an agent's live tree, run by the hook that guards the end of its turn.
+
+    No lease and no unchanged-tree guard: the agent runs the same command from its own
+    shell, inside the turn its agent-run lease covers, and it is the tree's only writer.
+    The repo root is pinned to the tree: the hook carries the server's, which would aim a
+    test at the server's own checkout.
+    """
+    pinned = {"LOREGARDEN_REPO_ROOT": str(repo_root)}
+    return _run_command(command, repo_root, timeout=timeout, extra_env=pinned)
+
+
 @dataclass(frozen=True)
 class GateDryRun:
     template: str
