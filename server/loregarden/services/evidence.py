@@ -86,6 +86,9 @@ class EvidenceMeta(BaseModel):
     commands: list[str] = Field(default_factory=list)
     #: Why it is not established: the failing or unavailable command's message.
     reason: str = ""
+    #: Why a check that did not pass is not this ticket's to answer for, or "". Set when
+    #: its gate let the ticket past a failure in other work (`gate_evidence.excuse_failed_gates`).
+    excused: str = ""
 
 
 class _Envelope(BaseModel):

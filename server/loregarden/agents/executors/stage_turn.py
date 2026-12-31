@@ -7,7 +7,7 @@ from pathlib import Path
 from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.executors.print_mode import run_print_mode
-from loregarden.agents.executors.report_resume import resume_for_missing_report
+from loregarden.agents.executors.report_resume import resume_for_report
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from sqlmodel import Session
@@ -53,8 +53,8 @@ def spawn_stage_turn(
         run_id=run.id,
         run_code=stem,
     )
-    # One resume when the turn ended with no report (848).
-    return resume_for_missing_report(
+    # One resume when the turn ended with no report (848), or one that cannot stand.
+    return resume_for_report(
         invocation=invocation,
         run=run,
         stdout=stdout,

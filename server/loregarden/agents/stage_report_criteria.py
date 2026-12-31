@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from loregarden.models.domain import AgentRun, Ticket
+from loregarden.services.block_catalog_notice import READ_ONLY
 from loregarden.services.criterion_settle_check import unsettled_pass_message
 from sqlalchemy import create_engine
 from sqlmodel import Session
@@ -46,7 +47,7 @@ def ledger(db_path: Path, run_id: str) -> Iterator[tuple[Session, AgentRun, Tick
     """
     engine = create_engine(read_only_url(db_path))
     try:
-        with Session(engine) as session:
+        with Session(engine, info={READ_ONLY: True}) as session:
             run = session.get(AgentRun, run_id)
             ticket = session.get(Ticket, run.ticket_id) if run is not None else None
             if run is None or ticket is None:

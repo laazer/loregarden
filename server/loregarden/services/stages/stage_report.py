@@ -45,6 +45,20 @@ class WaiverItem:
     reason: str
 
 
+class SelfCheck(BaseModel):
+    """An implementer's answer for one numbered criterion (`agents.self_check`).
+
+    Every part is required and non-blank: an entry that leaves one out does not count.
+    """
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True, str_min_length=1)
+
+    criterion: int
+    reached_from: str
+    siblings: str
+    checked: str
+
+
 #: The fewest words a finding's `judgment` takes to say why no test shows it.
 MIN_JUDGMENT_WORDS = 6
 
@@ -151,6 +165,8 @@ class StageReport:
     #: `agents.stage_digest`; parsed apart so a malformed note cannot cost the
     #: report its status.
     notes_for_next_stage: str = ""
+    #: On an implementer's pass, its answer for each acceptance criterion.
+    self_check: list[SelfCheck] = field(default_factory=list)
 
 
 def _embedded_strings(node: object):
@@ -501,6 +517,30 @@ def _block_fields_of(payload: str) -> _BlockFields:
     return _BlockFields(kind, options, unknown, waiting_on if kind is BlockKind.TICKETS else [])
 
 
+class _SelfCheckPayload(BaseModel):
+    """`self_check` alone, parsed apart from the verdict like the criteria."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    self_check: list[Any] | None = Field(default=None)
+
+
+def _self_check_of(payload: str) -> list[SelfCheck]:
+    """The complete entries; one an agent got wrong is skipped, and logged."""
+    try:
+        raw_items = _SelfCheckPayload.model_validate_json(payload).self_check or []
+    except ValidationError:
+        logger.warning("stage report self_check could not be parsed", exc_info=True)
+        return []
+    entries: list[SelfCheck] = []
+    for raw in raw_items:
+        try:
+            entries.append(SelfCheck.model_validate(raw))
+        except ValidationError:
+            logger.warning("stage report self_check entry %r is incomplete", raw)
+    return entries
+
+
 def _build_report(payload: str) -> StageReport | None:
     try:
         parsed = _ReportPayload.model_validate_json(payload)
@@ -527,6 +567,7 @@ def _build_report(payload: str) -> StageReport | None:
         findings=_findings_of(payload),
         rechecks=_rechecks_of(payload),
         notes_for_next_stage=_notes_of(payload),
+        self_check=_self_check_of(payload),
     )
 
 

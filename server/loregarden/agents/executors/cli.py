@@ -71,6 +71,8 @@ from loregarden.agents.prompt_blocks import (
 from loregarden.agents.registry import get_agent
 from loregarden.agents.review_directive_context import HEADING as REVIEW_DIRECTIVE_HEADING
 from loregarden.agents.review_directive_context import build_review_directive_context
+from loregarden.agents.self_check import HEADING as SELF_CHECK_HEADING
+from loregarden.agents.self_check import build_self_check_context
 from loregarden.agents.sibling_claims_context import HEADING as SIBLING_CLAIMS_HEADING
 from loregarden.agents.sibling_claims_context import build_sibling_claims_context
 from loregarden.agents.stage_context import build_orchestration_context, turn_context_lines
@@ -1144,6 +1146,8 @@ class CliAgentExecutor:
                     self.session, ticket, workspace, repo_root, run, template_stages
                 ),
             ),
+            # Implementers only: what reviewers send their work back for, asked first.
+            titled_block(SELF_CHECK_HEADING, build_self_check_context(ticket, run)),
             # What a deterministic gate already asserts, what it does not, and
             # which risk classes this diff carries. Review lanes only
             # (`REVIEW_LANES`); the body is whatever the adapter returns, so this

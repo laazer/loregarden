@@ -49,6 +49,7 @@ from loregarden.services.gates.gate_attribution import (
     gate_could_not_examine,
     partition_gate_output,
 )
+from loregarden.services.gates.gate_evidence import excuse_failed_gates
 from loregarden.services.gates.gate_observability import (
     clean_gate_detail,
     record_gate_evaluation,
@@ -349,6 +350,8 @@ class GateRecovery:
             # blameless ticket for another's uncommitted file is the same defect
             # as the reroute this replaced, only quieter (-404).
             self._record_foreign_gate_failure(ticket, from_stage, detail, partition)
+            offending = ", ".join(sorted(partition.foreign_paths))
+            excuse_failed_gates(self.session, ticket, why=f"not this ticket's files: {offending}")
             return GateDecision.PASS
 
         if partition.is_mixed:

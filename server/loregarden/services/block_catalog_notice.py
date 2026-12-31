@@ -71,10 +71,16 @@ NOTICE_NOTE = (
 )
 
 
+#: `Session.info` key a session that can only read carries. Deriving a verdict files the
+#: notice below, and the stage-report `Stop` hook derives one on a read-only database.
+READ_ONLY = "read_only"
+
+
 def record_component_set_not_checked(
     session: Session, ticket: Ticket, reason: str
 ) -> Artifact | None:
-    """File the notice for `ticket`, once per `ui-design` pass. None if already filed.
+    """File the notice for `ticket`, once per `ui-design` pass. None if already filed,
+    or if ``session`` can only read (the verdict after the run files it then).
 
     D7's dedupe key is the PRODUCING RUN, not the ticket and not the reason text.
     A claimed pass derives the verdict two or three times (`orchestration_callbacks`,
@@ -85,6 +91,8 @@ def record_component_set_not_checked(
     two different arms inside one pass and drop one arm across two passes; the
     key is the pass.
     """
+    if session.info.get(READ_ONLY):
+        return None
     run_id = _producing_run_id(session, ticket)
     already = session.exec(
         select(Artifact).where(

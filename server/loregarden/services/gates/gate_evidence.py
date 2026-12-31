@@ -43,6 +43,7 @@ from loregarden.services.evidence import (
     STATIC_GATES_EVIDENCE_KIND,
     EvidenceMeta,
     ObservedRun,
+    non_passing_checks_now,
 )
 from loregarden.services.orchestration_profile import GatesConfig
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
@@ -145,3 +146,26 @@ def record_gate_evidence(
         evidence_kind=STATIC_GATES_EVIDENCE_KIND,
         commit_sha=tree.head_sha,
     )
+
+
+def excuse_failed_gates(session: Session, ticket: Ticket, *, why: str) -> None:
+    """Mark the failed gate record at the current tree as not this ticket's to fix.
+
+    The gate lets a ticket past a failure in files it does not own, and the record of
+    that failure then refused every later pass on the same tree
+    (`stage_verdict._recorded_check_signals`): lg-hive-office-2872 ran verify six times
+    on one commit on 2026-12-24. The record stays failed, so nobody reads the gates as
+    green; it only stops holding this ticket's passes.
+    """
+    for record in non_passing_checks_now(session, ticket):
+        if (
+            record.artifact.evidence_kind != STATIC_GATES_EVIDENCE_KIND
+            or record.meta.status is not EvidenceStatus.FAILED
+        ):
+            continue
+        content = json.loads(record.artifact.content_json)
+        excused = record.meta.model_copy(update={"excused": why})
+        content[EVIDENCE_META_KEY] = excused.model_dump(mode="json")
+        record.artifact.content_json = json.dumps(content)
+        session.add(record.artifact)
+    session.commit()

@@ -29,9 +29,12 @@ while one is unsettled, is refused too (`stage_report_criteria`), so the agent
 settles it in this turn rather than the gate reopening the stage as a new run.
 So is a judging stage's reject whose named tests all pass
 (`stage_report_reject`), so the agent fixes its test rather than the reject
-settling as a pass after the run. Both read the database the server names
-with ``--db``, read-only, and let the stop through, saying why on stderr,
-whenever they cannot run.
+settling as a pass after the run. So is a pass from an agent that writes code
+while the commit hook or the stage's gate fails on it (`stage_report_checks`), or
+from an implementer that has not answered for each criterion (`self_check`), or
+from any stage that left a required record unwritten (`stage_report_missing`).
+All read the database the server names with ``--db``, read-only, and let the
+stop through, saying why on stderr, whenever they cannot run.
 
 Only a stop with a report to parse or check loads the domain models and the
 services: importing them costs seconds, and this runs at the end of every turn.
@@ -313,31 +316,41 @@ def _read_transcript(path: Path | None) -> list[str]:
         return []
 
 
-def _ledger_refusal(report: StageReport, db_path: Path | None) -> str | None:
+def ledger_refusal(report: StageReport, db_path: Path | None, run_id: str) -> str | None:
     """Why this report cannot end the turn, by what the database says, or None.
 
     A pass from the settling stage waits for its criteria
-    (`stage_report_criteria`); a reject waits for a test that fails
+    (`stage_report_criteria`), and one from an agent that writes code for its
+    checks (`stage_report_checks`); a reject waits for a test that fails
     (`stage_report_reject`). Fails open, saying why on stderr: a check that
     cannot run must never trap the run, and completion's own checks still
     catch what this one missed.
     """
     if db_path is None:
         return None
-    run_id = os.environ.get(RUN_ID_ENV, "")
     if not run_id:
         print(f"stage-report stop hook: no {RUN_ID_ENV}; report not checked", file=sys.stderr)
         return None
     # Imported here: the ledger checks load the services and SQLAlchemy, seconds
     # that only a turn with a report to check should pay.
+    from loregarden.agents.self_check import self_check_refusal  # noqa: PLC0415
+    from loregarden.agents.stage_report_checks import failing_checks_refusal  # noqa: PLC0415
     from loregarden.agents.stage_report_criteria import unsettled_refusal  # noqa: PLC0415
+    from loregarden.agents.stage_report_missing import missing_records_refusal  # noqa: PLC0415
     from loregarden.agents.stage_report_reject import unshown_reject_refusal  # noqa: PLC0415
     from loregarden.models.domain import StageReportStatus  # noqa: PLC0415
     from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
 
     try:
         if report.status == StageReportStatus.PASS:
-            return unsettled_refusal(db_path, run_id)
+            # Everything owed on paper in one refusal. The checks after it, alone: they
+            # take minutes, and answering the rest can still lead to edits.
+            owed = [
+                unsettled_refusal(db_path, run_id),
+                missing_records_refusal(db_path, run_id, report),
+                self_check_refusal(db_path, run_id, report),
+            ]
+            return "\n\n".join(filter(None, owed)) or failing_checks_refusal(db_path, run_id)
         return unshown_reject_refusal(db_path, run_id, report)
     except (SQLAlchemyError, OSError, LookupError, ValueError) as exc:
         print(f"stage-report stop hook: report not checked: {exc}", file=sys.stderr)
@@ -352,12 +365,12 @@ def decide(
     A turn with no report is refused (`refusal_reason`). When the server named
     its database (``db_path``), so is a pass from the stage that settles
     criteria while one is unsettled, and a reject whose tests all pass
-    (`_ledger_refusal`). All count toward ``MAX_BLOCKS``.
+    (`ledger_refusal`). All count toward ``MAX_BLOCKS``.
     """
     lines = list(transcript_lines)
     report = turn_report(hook_input, lines)
     if report is not None:
-        reason = _ledger_refusal(report, db_path)
+        reason = ledger_refusal(report, db_path, os.environ.get(RUN_ID_ENV, ""))
     elif _completed_by_tool(lines):
         reason = None
     else:
