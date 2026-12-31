@@ -69,6 +69,12 @@
   gap: 8px;
 }
 
+.rule-check-form .rule-check-open {
+  font: inherit;
+  color: var(--ac);
+  text-decoration: underline;
+}
+
 .rule-check-form .rl-warn {
   margin: 0;
   font-size: var(--fs-body);

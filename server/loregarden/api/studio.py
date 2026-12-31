@@ -21,7 +21,7 @@ from loregarden.services.agent_run_record import AgentRunRecord, agent_run_recor
 from loregarden.services.agent_run_stats import AgentRunStats, agent_run_stats
 from loregarden.services.exit_actions import requirement_catalog
 from loregarden.services.operations import OperationId
-from loregarden.services.operations.agent_rules_operations import RuleCheckBody
+from loregarden.services.operations.agent_rules_operations import CheckBody, RuleCheckBody
 from loregarden.services.studio_agent_references import AgentDeleteRefused
 from loregarden.services.studio_drift import (
     StageRemovalNeedsConfirmation,
@@ -115,6 +115,32 @@ def get_agent_run_record(agent_id: str, session: Session = Depends(get_session))
 @router.get("/agents/{slug}/rules")
 def get_studio_agent_rules(slug: str, session: Session = Depends(get_session)) -> dict:
     return run_rest_operation(session, OperationId.AGENT_RULES_VIEW, {"slug": slug})
+
+
+@router.get("/agents/{slug}/rule-choices")
+def get_studio_agent_rule_choices(slug: str, session: Session = Depends(get_session)) -> dict:
+    """Rules the agent could be given: from its own prompt, and from other agents."""
+    return run_rest_operation(session, OperationId.AGENT_RULE_CHOICES, {"slug": slug})
+
+
+@router.post("/agents/{slug}/rules")
+def add_studio_agent_rule(
+    slug: str, body: RuleCheckBody, session: Session = Depends(get_session)
+) -> dict:
+    """Give the agent a rule with its check on, from the next run."""
+    return run_rest_operation(
+        session, OperationId.AGENT_RULE_ADD, {**body.model_dump(), "slug": slug}
+    )
+
+
+@router.post("/agents/{slug}/rules/try")
+def try_studio_agent_rule_check(
+    slug: str, body: CheckBody, session: Session = Depends(get_session)
+) -> dict:
+    """The past runs a check would have caught. Saves nothing."""
+    return run_rest_operation(
+        session, OperationId.AGENT_RULE_CHECK_TRY, {**body.model_dump(), "slug": slug}
+    )
 
 
 @router.get("/agents/{slug}/rules/{rule_id}/breaks")

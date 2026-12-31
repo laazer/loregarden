@@ -519,5 +519,33 @@ export interface AgentRuleBreaksPayload {
   runs: AgentRuleBreakRun[];
 }
 
+/** A rule another agent, or this agent's prompt, already has. */
+export interface AgentRuleChoice {
+  text: string;
+  /** Who has it, by name; empty for one from this agent's prompt. */
+  agents: string[];
+  check: AgentRuleCheck | null;
+}
+
+export interface AgentRuleChoices {
+  in_prompt: AgentRuleChoice[];
+  on_other_agents: AgentRuleChoice[];
+}
+
+export interface AgentRuleAdded {
+  rule: AgentRuleRow;
+  /** The version that wrote it into the prompt; null when the prompt had it. */
+  prompt_version: number | null;
+}
+
+/** What a check would have caught among past runs. */
+export interface AgentRuleTried extends AgentRuleBreaksPayload {
+  /** Runs that left a record to judge it by: 0 is "not measured", not "never". */
+  measured_count: number;
+  ended_count: number;
+  /** How many of the newest ended runs were read. */
+  read_count: number;
+}
+
 /** Unstopped-break counts keyed by agent slug, for the agents index. */
 export type AgentRuleBreakIndex = Record<string, number>;
