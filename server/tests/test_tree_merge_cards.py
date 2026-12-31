@@ -155,15 +155,28 @@ def test_the_reconcile_pass_runs_it():
     assert TREES_WAITING_FOR_A_MERGE_ARE_CARDED.name in scheduled
 
 
-def test_a_workspace_that_queues_its_own_prs_files_none(session, workspace, tree):
+def test_a_publish_that_queues_its_own_pr_files_none(session, workspace, repo):
+    root, _, _ = landed_tree(session, workspace, repo, chain=FULL_CHAIN)
+    assert _publish(session, root, workspace).ok
+    assert len(session.exec(select(MergeQueueEntry)).all()) == 1
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+
+
+def test_turning_the_merge_step_on_keeps_the_card_of_a_pr_already_open(session, tree):
+    """Its tip is published, so no later publish queues it: only the card will."""
     root, _, _ = tree
+    _sweep(session)
+    [card] = _cards(session, root)
     root.git_automation_json = json.dumps(FULL_CHAIN)
     session.add(root)
     session.commit()
 
     _sweep(session)
 
-    assert _cards(session, root) == []
+    assert [c.id for c in _cards(session, root)] == [card.id]
 
 
 def test_approving_queues_the_pr_and_the_card_stays_closed(session, tree):

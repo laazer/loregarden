@@ -7,10 +7,14 @@ tree's PR carries it to the base. Where the workspace leaves the merge step off
 loremaker tickets read done with their work in two open PRs that no card named.
 
 So such a tree has one card on its root, naming the finished tickets the base
-lacks. Approving it queues the PR (`tree_merge_cards.queue_on_approve`). Rejecting or ignoring it
-means "not yet": it stays closed until more work lands on the tree. It closes by
-itself once the PR is queued, the base holds the work, a publish failure takes
-over (its own card), or the workspace turns the merge step on.
+lacks. Approving it queues the PR (`tree_merge_cards.queue_on_approve`).
+Rejecting or ignoring it means "not yet": it stays closed until more work lands
+on the tree. It closes by itself once the PR is queued, the base holds the work,
+or a publish failure takes over (its own card).
+
+What decides it is the queue, not the setting. A publish queues its PR when it
+runs, and never again for the same tip, so turning the merge step on leaves the
+PRs already open where they were: blobert had four when it was turned on there.
 """
 
 from __future__ import annotations
@@ -127,7 +131,7 @@ def _waiting(
     Raises `RuntimeError` when git cannot say whether the base holds the work.
     """
     steps = enabled_steps(tree_chain(resolve_git_automation(workspace, root)))
-    if "open_pr" not in steps or "auto_merge" in steps:
+    if "open_pr" not in steps:
         return None
     branch, tip = published_branch(repo_root, root)
     if not tip or root.landed_branch != branch:
@@ -185,8 +189,8 @@ def _message(tree: WaitingMerge) -> str:
     )
     return (
         f"{held}\n\n"
-        f"The pull request for {tree.root.external_id} ({tree.root.title}) is open, and this "
-        f"workspace leaves merging it to you.\n\n"
+        f"The pull request for {tree.root.external_id} ({tree.root.title}) is open "
+        f"but not in the merge queue, so it merges only when you queue it.\n\n"
         f"**Approve** puts it in the merge queue, which tests it on the latest `{tree.base}` "
         f"and merges it if that passes. **Reject** or **Ignore** leaves it open; you are asked "
         f"again when more work lands on it."
@@ -317,7 +321,7 @@ TREES_WAITING_FOR_A_MERGE_ARE_CARDED = Invariant(
     name="trees_waiting_for_a_merge_are_carded",
     ticket="lg-milestone-that-771",
     statement=(
-        "every published tree whose PR only a person will merge has one inbox card naming the "
+        "every published tree whose PR is not in the merge queue has one inbox card naming the "
         "finished tickets its base lacks, unless a person answered it for that tip, and no "
         "such card outlives the wait"
     ),

@@ -25,10 +25,9 @@ git:
   commit: true
   push: true
   tree_open_pr: true
-  # Off on purpose, as blobert's: tinkercg is private on a GitHub plan with no
-  # branch protection (the API answers 403) and has no CI, so GitHub auto-merge
-  # would merge a tree's PR at once, untested. Turn it on only once `main`
-  # requires checks.
+  # Off on purpose: tinkercg has no CI, no required checks (the API answers 403)
+  # and no `.loregarden/merge-checks.yaml`, so nothing would test a tree's PR
+  # before it merged. Turn it on once that file is on `main`, as blobert's is.
   tree_auto_merge: false
   # No land_verify_commands yet. The one suite is spikes/render-engine's vitest.
   # The primary checkout has no node_modules there, which no longer matters: a

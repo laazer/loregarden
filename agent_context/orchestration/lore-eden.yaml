@@ -82,9 +82,8 @@ git:
   push: true
   tree_open_pr: true
   # A tree's PR merges when `main`'s required checks pass (turned on 2026-12-02).
-  # Safe because lore-eden's `main` is PR-only with required checks; blobert's
-  # cannot require checks, which is why its stays off. Chat turns open a PR and
-  # never auto-merge (`auto_merge` stays off).
+  # Safe because lore-eden's `main` is PR-only with required checks. Chat turns
+  # open a PR and never auto-merge (`auto_merge` stays off).
   tree_auto_merge: true
   # The suites, on the candidate merge, before its ref moves: until now a
   # landing ran no test at all, and the first run on the merged tree was CI on

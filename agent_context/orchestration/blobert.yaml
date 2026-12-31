@@ -56,11 +56,12 @@ git:
   commit: true
   push: true
   tree_open_pr: true
-  # Off on purpose. blobert is private on a GitHub plan with no rulesets and no
-  # branch protection, so `gh pr merge --auto` has no required checks to wait
-  # behind and would merge at once, untested (loregarden PR #150, 2026-08-12, is
-  # that failure). Turn this on only once `main` requires CI checks.
-  tree_auto_merge: false
+  # A tree's PR goes to loregarden's merge queue by itself (turned on 2026-12-31,
+  # with ten done tickets in four PRs nobody had queued). blobert's plan has no
+  # required checks, so GitHub's own auto-merge would merge untested; the queue
+  # does not use it. It runs `.loregarden/merge-checks.yaml` here, on the exact
+  # merge, and lands on its result. Keep that file on `main`.
+  tree_auto_merge: true
   # The suites the landing's diff reaches, on the candidate merge, before its ref
   # moves: the only test run a landing gets. One command per group, so each has its
   # own time limit (the Python suite alone takes about 12 minutes). A candidate cut
