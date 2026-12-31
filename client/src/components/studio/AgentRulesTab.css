@@ -17,6 +17,14 @@
   min-width: 0;
 }
 
+.agent-rules-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .agent-rules-table .agent-rules-text {
   overflow-wrap: anywhere;
   white-space: normal;

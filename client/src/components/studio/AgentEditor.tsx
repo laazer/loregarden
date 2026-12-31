@@ -35,7 +35,7 @@ import { AgentInstructionsTab, AgentRuntimeTab } from "./AgentEditorTabs";
 import { AgentOverview, type AgentTab } from "./AgentOverview";
 import { AgentRulesTab, RULE_PARAM } from "./AgentRulesTab";
 import { AgentPreviewContent } from "./AgentPreviewContent";
-import { agentPrompt, refreshPrompt, roleFileTag } from "./promptRecord";
+import { agentPrompt, refreshPrompt, roleFileTag, updatesEffect } from "./promptRecord";
 import { PromptSaveDialog } from "./PromptSaveDialog";
 import { RecordTag, StudioEditorShell, type EditorTab } from "./StudioEditorShell";
 
@@ -309,6 +309,8 @@ export function AgentEditor({ slug, agents, workflows }: Props) {
           agentName={agent?.name || slug}
           rules={rules}
           breaks={breaks}
+          stopsUpdates={Boolean(agent && updatesEffect(agentPrompt(agent), `${agent.role_body}\n.`, undefined))}
+          unsaved={dirty}
           onOpenBreaks={setBreaksRuleId}
           onCloseBreaks={() => setBreaksRuleId(null)}
         />

@@ -438,16 +438,29 @@ def _programs(words: list[str]) -> Iterator[list[str]]:
 # --- judging a command -------------------------------------------------------------
 
 
+class Break(NamedTuple):
+    #: The line of the check it breaks.
+    pattern: str
+    #: The one command that breaks it, out of a text that may run many.
+    command: str
+
+
 def broken_pattern(walk: Walk, patterns: list[str], command: str, cwd: str) -> str:
     """The first of ``patterns`` that ``command`` breaks, or ""."""
+    broken = first_break(walk, patterns, command, cwd)
+    return broken.pattern if broken else ""
+
+
+def first_break(walk: Walk, patterns: list[str], command: str, cwd: str) -> Break | None:
+    """What ``command`` runs that one of ``patterns`` refuses."""
     wanted = [(line, _named(shlex.split(line))) for line in patterns]
     programs = {words[0] for _, words in wanted}
     walk.left_in = cwd or None
     # The walk also learns where the run went and which repositories it made.
     reads = [*(_plain(name) for name in programs), "git", "cd "]
     if not any(name in command for name in reads):
-        return ""
-    broken = ""
+        return None
+    broken: Break | None = None
     for words, harmless in walk.commands(command, cwd):
         if broken or harmless:
             continue
@@ -455,7 +468,7 @@ def broken_pattern(walk: Walk, patterns: list[str], command: str, cwd: str) -> s
         rest = git_words(words) if program == "git" else words[1:]
         for line, pattern in wanted:
             if fnmatchcase(program, pattern[0]) and _words_match(pattern[1:], rest):
-                broken = line
+                broken = Break(line, " ".join(words))
                 break
     return broken
 

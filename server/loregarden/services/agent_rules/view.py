@@ -107,7 +107,7 @@ def _workspace(session: Session) -> Workspace | None:
     return named or session.exec(select(Workspace)).first()
 
 
-def _agent(session: Session, slug: str) -> StudioAgent:
+def known_agent(session: Session, slug: str) -> StudioAgent:
     agent = session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).first()
     if agent is None:
         raise AgentRulesNotFound(f"Studio agent not found: {slug}")
@@ -163,7 +163,9 @@ def _gaps(rule: AgentRule, slug: str, adapters: list[CliAdapter]) -> list[CheckG
     return gaps
 
 
-def _ended_runs(session: Session, slugs: Sequence[str]) -> Iterator[AgentRun]:
+def ended_runs(
+    session: Session, slugs: Sequence[str], newest: int | None = None
+) -> Iterator[AgentRun]:
     """These agents' ended runs, one at a time, each let go before the next is loaded.
 
     Judge a run while it is the current one; keep what was decided, never the run.
@@ -174,6 +176,8 @@ def _ended_runs(session: Session, slugs: Sequence[str]) -> Iterator[AgentRun]:
         select(AgentRun.id)
         .where(col(AgentRun.agent_id).in_(slugs))
         .where(col(AgentRun.status).in_(tuple(TERMINAL_RUN_STATUSES)))
+        .order_by(col(AgentRun.started_at).desc())
+        .limit(newest)
     ).all()
     for run_id in run_ids:
         run = session.get(AgentRun, run_id)
@@ -227,7 +231,7 @@ def _held(rule: AgentRule, checks: dict[str, AgentRuleCheck]) -> _Held:
 def _measure(session: Session, slug: str, held: list[_Held]) -> dict[str, _Tally]:
     tallies = {one.rule.id: _Tally() for one in held}
     read = MatchRead()
-    for run in _ended_runs(session, [slug]):
+    for run in ended_runs(session, [slug]):
         for one in held:
             tallies[one.rule.id].add(one.outcome(run, read))
     return tallies
@@ -282,7 +286,7 @@ def _covering_every_agent(session: Session) -> set[str]:
     )
 
 
-def _rules_of(session: Session, slug: str) -> tuple[list[AgentRule], list[AgentRule]]:
+def rules_of(session: Session, slug: str) -> tuple[list[AgentRule], list[AgentRule]]:
     """The agent's own rules, and the ones it shares with every agent."""
     covering = _covering_every_agent(session)
     own = session.exec(
@@ -303,8 +307,8 @@ def _rules_of(session: Session, slug: str) -> tuple[list[AgentRule], list[AgentR
 
 def agent_rules_view(session: Session, slug: str) -> AgentRulesPayload:
     fill_missing(session)
-    _agent(session, slug)
-    own_rules, every_rules = _rules_of(session, slug)
+    known_agent(session, slug)
+    own_rules, every_rules = rules_of(session, slug)
     checks = checks_for(session, slug)
     own = [_held(rule, checks) for rule in own_rules]
     every = [_held(rule, checks) for rule in every_rules]
@@ -399,6 +403,18 @@ def _link(session: Session, run: AgentRun) -> tuple[str | None, str | None]:
     return None, None
 
 
+def break_row(session: Session, run: AgentRun, did: str) -> AgentRuleBreakRun:
+    href, label = _link(session, run)
+    return AgentRuleBreakRun(
+        run_id=run.id,
+        run_code=run.run_code,
+        finished_at=run.finished_at.isoformat() if run.finished_at else "",
+        did=did,
+        href=href,
+        link_label=label,
+    )
+
+
 def _break_stamp(run: AgentRun) -> datetime:
     stamp = run.finished_at or run.started_at
     return comparable_utc(stamp if stamp is not None else utcnow())
@@ -406,24 +422,16 @@ def _break_stamp(run: AgentRun) -> datetime:
 
 def agent_rule_breaks(session: Session, slug: str, rule_id: str) -> AgentRuleBreaksPayload:
     fill_missing(session)
-    _agent(session, slug)
+    known_agent(session, slug)
     rule = rule_for(session, slug, rule_id)
     held = _held(rule, checks_for(session, slug))
     broke: list[tuple[datetime, AgentRuleBreakRun]] = []
     read = MatchRead()
-    for run in _ended_runs(session, [slug]):
+    for run in ended_runs(session, [slug]):
         if held.outcome(run, read) != MatchOutcome.BROKE:
             continue
-        href, label = _link(session, run)
-        row = AgentRuleBreakRun(
-            run_id=run.id,
-            run_code=run.run_code,
-            finished_at=run.finished_at.isoformat() if run.finished_at else "",
-            did=what_broke(held.spec, run) if held.spec else _did(rule, run),
-            href=href,
-            link_label=label,
-        )
-        broke.append((_break_stamp(run), row))
+        did = what_broke(held.spec, run) if held.spec else _did(rule, run)
+        broke.append((_break_stamp(run), break_row(session, run, did)))
     broke.sort(key=lambda stamped: stamped[0], reverse=True)
     return AgentRuleBreaksPayload(runs=[row for _stamp, row in broke])
 
@@ -462,7 +470,7 @@ def agent_rule_break_index(session: Session) -> dict[str, int]:
         counted[slug] = [one for rule in rules if _counts(one := _held(rule, checks))]
     counts = dict.fromkeys(counted, 0)
     read = MatchRead()
-    for run in _ended_runs(session, [slug for slug, held in counted.items() if held]):
+    for run in ended_runs(session, [slug for slug, held in counted.items() if held]):
         for one in counted[run.agent_id]:
             if one.outcome(run, read) == MatchOutcome.BROKE:
                 counts[run.agent_id] += 1
