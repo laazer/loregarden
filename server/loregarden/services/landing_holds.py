@@ -18,6 +18,10 @@ Two moves, told apart by whether anything was judged:
   step runs again after a doubling wait. Past `RETRIES_BEFORE_A_PERSON` in a row
   a person is told as well, and the retries go on: the machine may recover first.
 
+A suite that was red on a host at its limit, or that stopped itself on a timeout,
+is in doubt (`VerifyOutcome.in_doubt`): a retry that carries its output. It earns
+one, and a second red at the same tip is a repair.
+
 Kept free of the scheduler, the queue and the merge agent, so each can import it.
 """
 
@@ -25,7 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from loregarden.models.domain import (
@@ -92,6 +96,8 @@ def hold(session: Session, workspace: Workspace, root: Ticket, failure: LandingF
     """
     if not failure.tip:
         return "the failure names no branch tip to retry or repair"
+    if _red_again(session, root, failure):
+        failure = replace(failure, action=LandingHoldAction.REPAIR)
     if failure.action is LandingHoldAction.RETRY:
         return defer(session, workspace, root, failure, failure.detail[:500])
     needs_person = person_needed(session, workspace, root, branch_sha=failure.tip)
@@ -101,6 +107,14 @@ def hold(session: Session, workspace: Workspace, root: Ticket, failure: LandingF
     due = harness_retry_at(session, root, branch_sha=failure.tip) or utcnow()
     _write(session, workspace, root, failure, tries=0, first_at=None, due_at=due)
     return needs_person
+
+
+def _red_again(session: Session, root: Ticket, failure: LandingFailure) -> bool:
+    """Whether ``failure`` is in doubt and this tip was already red: its rerun is spent."""
+    if failure.action is not LandingHoldAction.RETRY or not failure.failing:
+        return False
+    before = held_for(session, root, failure.tip)
+    return before is not None and before.source is failure.source and bool(before.failing)
 
 
 def defer(
@@ -202,9 +216,15 @@ def repair_note(session: Session, root: Ticket) -> str:
     owed = (
         f"an agent repairs the branch{when}"
         if row.action is LandingHoldAction.REPAIR
-        else f"nothing was judged, and it runs again{when}"
+        else f"{_why_again(row)}, and it runs again{when}"
     )
     return f"The last {step} failed; {owed}.\n\n{row.detail}"
+
+
+def _why_again(row: LandingHold) -> str:
+    if row.failing:
+        return "the machine was too busy, or a time limit cut it short"
+    return "nothing was judged"
 
 
 def held_for(session: Session, root: Ticket, tip: str) -> LandingHold | None:

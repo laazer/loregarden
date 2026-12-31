@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 #: the suite's 300s per-test timeout, so one slow test never reads as a stall.
 #: `server-tests.sh` carries the same number for the hook's own limit.
 STALL_SECONDS = 600
+#: How many times its limit a command may run on its printing alone.
+MOST_LIMITS = 3
+#: How often a running command's output is measured.
+_LOOK_SECONDS = 15.0
 
 _ANNOUNCE_INTERVAL_SECONDS = 10.0
 
@@ -63,6 +67,53 @@ def seconds_until_stalled(progress: Path | None, *, before: int | None) -> float
 def mark_extended(progress: Path) -> None:
     """Record that the run reporting to ``progress`` was let past its limit."""
     extension_marker(progress).touch()
+
+
+class Deadline:
+    """When a command is stopped: at ``limit`` seconds, or later while it gets somewhere.
+
+    Reporting to ``progress`` counts, and so does printing. Only loregarden's own
+    suite reports, so every other project's was stopped at the limit however well
+    it was going: loremaker's was 40 minutes into a usual 10 on 2026-12-31, still
+    passing tests on a quarter of a cpu. Printing alone buys no more than
+    `MOST_LIMITS` times the limit, because a command stuck in a loop prints too.
+    """
+
+    def __init__(self, progress: Path | None, *, limit: float) -> None:
+        self._progress = progress
+        self._before = last_report(progress)
+        self._started = time.monotonic()
+        self._limit = limit
+        self._until = self._started + limit
+        self._printed = 0
+        self._printed_at: float | None = None
+
+    def next_look(self) -> float:
+        """How long to wait before asking `goes_on`: often enough to see it print."""
+        return min(_LOOK_SECONDS, max(0.0, self._until - time.monotonic()))
+
+    def goes_on(self, *, printed: int) -> bool:
+        """Whether a command that has written ``printed`` bytes so far may keep running."""
+        now = time.monotonic()
+        if printed > self._printed:
+            self._printed, self._printed_at = printed, now
+        if now < self._until:
+            return True
+        more = max(
+            seconds_until_stalled(self._progress, before=self._before), self._until_quiet(now)
+        )
+        if more <= 0:
+            return False
+        self._until = now + more
+        if self._progress is not None:
+            mark_extended(self._progress)
+        return True
+
+    def _until_quiet(self, now: float) -> float:
+        if self._printed_at is None:
+            return 0.0
+        most = self._started + MOST_LIMITS * self._limit
+        return min(self._printed_at + STALL_SECONDS, most) - now
 
 
 class ExtensionAnnouncer:

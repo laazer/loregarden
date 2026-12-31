@@ -355,7 +355,9 @@ def publish_failure(outcome: PublishOutcome) -> LandingFailure | None:
     A refused push or PR is a permission or a setting, which no turn on the
     branch changes. A fix-coverage refusal is one: the turn can correct a stale
     ticket record over MCP as well as the code, and a refusal remembered from an
-    earlier cut (`publish_refusal`) carries no verdict of its own.
+    earlier cut (`publish_refusal`) carries no verdict of its own. A red in doubt
+    is a retry that carries its output, which `hold` turns into a repair if the
+    second run is red too.
     """
     if outcome.failed_step:
         return None
@@ -365,9 +367,10 @@ def publish_failure(outcome: PublishOutcome) -> LandingFailure | None:
     elif verdict is None and outcome.refusal is not None:
         action, failing = LandingHoldAction.REPAIR, outcome.detail
     elif verdict is not None and not verdict.ok:
-        fixable = verdict.agent_fixable
-        action = LandingHoldAction.REPAIR if fixable else LandingHoldAction.RETRY
-        failing = f"$ {verdict.command}\n{verdict.output or verdict.detail}" if fixable else ""
+        doubt, fixable = verdict.in_doubt, verdict.agent_fixable
+        action = LandingHoldAction.REPAIR if fixable and not doubt else LandingHoldAction.RETRY
+        said = f"$ {verdict.command}\n{verdict.output or verdict.detail}"
+        failing = said if fixable or doubt else ""
     elif outcome.crashed:
         action, failing = LandingHoldAction.RETRY, ""
     else:
