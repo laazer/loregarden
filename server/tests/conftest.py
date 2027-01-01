@@ -55,6 +55,7 @@ from tests.db_templates import (
     without_fsync,
 )
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
+from tests.package_tree_drift import register as register_package_tree_drift
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
@@ -109,6 +110,7 @@ def pytest_configure(config):
     # Names a cluster of timeout failures as one stalled runner rather than as N
     # independent slow tests (lg-carry-product-3289); silent on a run with none.
     register_stall_report(config)
+    register_package_tree_drift(config)
     register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)
