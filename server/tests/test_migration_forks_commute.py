@@ -28,9 +28,9 @@ from tests.db_templates import copy_database
 from tests.prod_shape_templates import ProdShapeTemplate
 
 Migrations = Sequence[tuple[str, Callable[[Connection], None]]]
-Row = tuple[tuple[str, object], ...]
-#: table -> its schema and its rows, each row as (column, value) pairs.
-Snapshot = dict[str, tuple[str, list[Row]]]
+Row = tuple[object, ...]
+#: table -> its schema, its columns, and its rows in a fixed order.
+Snapshot = dict[str, tuple[str, tuple[str, ...], list[Row]]]
 
 
 def _snapshot(database: Path) -> Snapshot:
@@ -46,9 +46,8 @@ def _snapshot(database: Path) -> Snapshot:
             found: Snapshot = {}
             for name, sql in tables:
                 result = conn.execute(text(f'SELECT * FROM "{name}"'))
-                columns = list(result.keys())
-                rows = [tuple(zip(columns, row, strict=True)) for row in result.all()]
-                found[name] = (sql, sorted(rows, key=repr))
+                columns = tuple(result.keys())
+                found[name] = (sql, columns, sorted(map(tuple, result), key=repr))
             return found
     finally:
         engine.dispose()
@@ -76,26 +75,37 @@ def _migrated(base: Path, out: Path, migrations: Migrations, forget: Sequence[st
 def _unstable(one: Snapshot, other: Snapshot) -> set[tuple[str, str]]:
     """(table, column) pairs whose values differ between two identical runs."""
     unstable: set[tuple[str, str]] = set()
-    for table, (_, rows) in one.items():
-        twins = other.get(table, ("", []))[1]
+    for table, (_, columns, rows) in one.items():
+        twins = other.get(table, ("", (), []))[2]
+        if rows == twins:
+            continue
         for row, twin in zip(rows, twins, strict=False):
             unstable |= {
-                (table, column) for (column, a), (_, b) in zip(row, twin, strict=True) if a != b
+                (table, column) for column, a, b in zip(columns, row, twin, strict=True) if a != b
             }
     return unstable
 
 
-def _without(snapshot: Snapshot, unstable: set[tuple[str, str]]) -> Snapshot:
-    return {
-        table: (
-            sql,
-            sorted(
-                (tuple((c, v) for c, v in row if (table, c) not in unstable) for row in rows),
-                key=repr,
-            ),
-        )
-        for table, (sql, rows) in snapshot.items()
-    }
+def _differs(table: str, one: Snapshot, other: Snapshot, unstable: set[tuple[str, str]]) -> bool:
+    """Whether ``table`` differs once its unstable columns are left out.
+
+    Most tables are identical as read, and then so is any subset of their
+    columns: only the rest are worth cutting down and sorting again.
+    """
+    if one.get(table) == other.get(table):
+        return False
+    return _without(table, one, unstable) != _without(table, other, unstable)
+
+
+def _without(
+    table: str, snapshot: Snapshot, unstable: set[tuple[str, str]]
+) -> tuple[str, list[str], list[Row]] | None:
+    if table not in snapshot:
+        return None
+    sql, columns, rows = snapshot[table]
+    kept = [at for at, column in enumerate(columns) if (table, column) not in unstable]
+    cut = sorted((tuple(row[at] for at in kept) for row in rows), key=repr)
+    return sql, [columns[at] for at in kept], cut
 
 
 def order_dependent_tables(
@@ -118,9 +128,8 @@ def order_dependent_tables(
     again = _migrated(frozen, work / "by_id_again.db", by_id, forget)
     other = _migrated(frozen, work / "reversed.db", reversed_, forget)
     unstable = _unstable(first, again)
-    first, other = _without(first, unstable), _without(other, unstable)
     return sorted(
-        table for table in first.keys() | other.keys() if first.get(table) != other.get(table)
+        table for table in first.keys() | other.keys() if _differs(table, first, other, unstable)
     )
 
 
