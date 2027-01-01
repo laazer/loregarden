@@ -320,6 +320,28 @@ def resolve_dispatch_choice(
     )
 
 
+def every_provider_out_until(
+    session: Session, workspace: Workspace, *, agent_id: str
+) -> datetime | None:
+    """The earliest reset when every provider ``agent_id`` could run on is out; else None.
+
+    None too when they are all out and none said when it returns: there is no
+    time to wait for. Naive UTC, as stored.
+    """
+    adapters = [resolve_effective_adapter(workspace=workspace, agent_id=agent_id)]
+    if not _forced(""):
+        adapters += [
+            entry.adapter.value
+            for entry in parse_chain(workspace)
+            if adapter_available(entry.adapter.value)
+        ]
+    live = live_unavailability(session, workspace.id)
+    if any(adapter not in live for adapter in adapters):
+        return None
+    resets = [live[adapter].reset_at for adapter in adapters]
+    return min((reset for reset in resets if reset is not None), default=None)
+
+
 def choice_for_run(
     session: Session, run: AgentRun, workspace: Workspace, ticket_adapter: str
 ) -> RuntimeChoice:

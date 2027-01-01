@@ -11,8 +11,8 @@ have retried once the quota reset (lg-milestone-that-959).
 A `HARNESS` failure is not retried at once either: the cause is usually still
 there, and the sweep ticks every 30 seconds. The next turn waits for a backoff
 that doubles with each consecutive harness failure on the tip, so an outage
-costs a handful of failed spawns, not one every tick, and for a usage limit
-that names its reset, until then.
+costs a handful of failed spawns, not one every tick. When every provider the
+workspace may use is out, it waits for the first of them to return.
 
 Runs from before `failure_kind` existed carry none, and count as neither.
 """
@@ -24,7 +24,8 @@ from datetime import datetime, timedelta
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace
 from loregarden.models.domain.enums import comparable_utc, utcnow
 from loregarden.services.git.git_automation_config import resolve_git_automation
-from loregarden.services.usage_limits import detect_usage_limit
+from loregarden.services.provider_fallback import every_provider_out_until
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, func, select
 
 #: `AgentRun.stage_key` for these turns. Not a workflow stage: nothing advances on it.
@@ -108,12 +109,15 @@ def harness_retry_at(session: Session, root: Ticket, *, branch_sha: str) -> date
         return None
     delay = min(HARNESS_RETRY_BASE * 2 ** (len(since) - 1), HARNESS_RETRY_CAP)
     retry_at = comparable_utc(last) + delay
-    # A usage limit that says when it lifts is waited out: a turn before then
-    # cannot run either.
-    limit = detect_usage_limit(latest.stderr)
-    if limit is not None and limit.reset_at is not None:
-        return max(retry_at, comparable_utc(limit.reset_at))
-    return retry_at
+    # Asked of the providers as they stand now, not of the last turn's error: one
+    # signed in, switched to or added to the chain since can take the turn.
+    workspace = workspace_for_ticket(session, root)
+    out_until = (
+        every_provider_out_until(session, workspace, agent_id=latest.agent_id)
+        if workspace is not None
+        else None
+    )
+    return max(retry_at, comparable_utc(out_until)) if out_until is not None else retry_at
 
 
 def turns_spent_refusal(
