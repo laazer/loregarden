@@ -50,6 +50,7 @@ from loregarden.services.git.git_automation_config import (
     enabled_steps,
     resolve_git_automation,
 )
+from loregarden.services.git.git_merge_noco import is_ancestor
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.merge_queue_cards import queue_card_title
 from loregarden.services.prepared_action import PreparedAction
@@ -148,12 +149,14 @@ def _waiting(
     if publish_in_flight(root.id) or pending_publish_card(session, root) is not None:
         return None
     entry = _newest_entry(session, root)
-    if entry is not None and _queue_has_it(session, root, entry):
+    if entry is not None and _queue_has_it(session, repo_root, root, entry):
+        return None
+    if _queue_merged_it(session, repo_root, root):
         return None
     base = base_branch(workspace)
     if holder(repo_root, root.landed_sha, base_shas(repo_root, base)):
         return None
-    stopped = entry is not None and entry.state in _STOPPED and entry.head_sha == root.landed_sha
+    stopped = entry is not None and entry.state in _STOPPED and _carries(repo_root, entry, root)
     return WaitingMerge(
         root,
         branch,
@@ -173,16 +176,41 @@ def _newest_entry(session: Session, root: Ticket) -> MergeQueueEntry | None:
     ).first()
 
 
-def _queue_has_it(session: Session, root: Ticket, newest: MergeQueueEntry) -> bool:
-    """Whether the tree's published tip is the merge queue's: live, merged, or stopped
-    (which files its own card). A withdrawn entry hands the merge back to a person."""
-    if newest.state is MergeQueueState.WITHDRAWN:
+def _carries(repo_root: Path, entry: MergeQueueEntry, root: Ticket) -> bool:
+    """Whether ``entry`` was cut from the tree's published tip or from a later one.
+
+    The queue takes the branch's tip, which passes `Ticket.landed_sha` whenever the
+    branch moved after its last recorded publish. Asked as equality, PR #1699 merged
+    five tickets on 2027-01-01 and a card then asked a person to merge them.
+    """
+    return entry.head_sha == root.landed_sha or is_ancestor(
+        repo_root, root.landed_sha, entry.head_sha
+    )
+
+
+def _queue_has_it(session: Session, repo_root: Path, root: Ticket, newest: MergeQueueEntry) -> bool:
+    """Whether the tree's published tip is the merge queue's: live, or stopped (which
+    files its own card). A withdrawn entry hands the merge back to a person."""
+    if newest.state in (MergeQueueState.WITHDRAWN, MergeQueueState.MERGED):
         return False
-    if newest.state not in (MergeQueueState.MERGED, *_STOPPED):
+    if newest.state not in _STOPPED:
         return True
-    if newest.head_sha != root.landed_sha:
-        return False
-    return newest.state is MergeQueueState.MERGED or not _stop_card_lapsed(session, newest)
+    return _carries(repo_root, newest, root) and not _stop_card_lapsed(session, newest)
+
+
+def _queue_merged_it(session: Session, repo_root: Path, root: Ticket) -> bool:
+    """Whether any merged entry carried the published tip, whatever was queued since.
+
+    Read from the queue because the base cannot always say: the merge may not be
+    fetched yet, and a squash of a later tip may match nothing the older one holds.
+    """
+    merged = session.exec(
+        select(MergeQueueEntry)
+        .where(MergeQueueEntry.ticket_id == root.id)
+        .where(MergeQueueEntry.state == MergeQueueState.MERGED)
+        .order_by(col(MergeQueueEntry.enqueued_at).desc())
+    ).all()
+    return any(_carries(repo_root, entry, root) for entry in merged)
 
 
 def _stop_card_lapsed(session: Session, entry: MergeQueueEntry) -> bool:

@@ -371,6 +371,61 @@ def test_a_card_stands_only_while_the_queue_does_not_hold_the_tip(session, tree,
     assert len(_cards(session, root)) == waits
 
 
+def _move_the_branch_on(repo, target) -> str:
+    """A commit the tree's branch took after its last recorded publish."""
+    commit_on(repo, target, "later.txt", "a refresh from main\n")
+    return git(repo, "rev-parse", target).stdout.strip()
+
+
+def _queued_at(session, root, head, state) -> None:
+    session.add(
+        MergeQueueEntry(
+            workspace_id=root.workspace_id,
+            ticket_id=root.id,
+            pr_number=7,
+            source_branch=root.landed_branch,
+            head_sha=head,
+            position=len(session.exec(select(MergeQueueEntry)).all()) + 1,
+            state=state,
+        )
+    )
+    session.commit()
+
+
+@pytest.mark.parametrize("state", [MergeQueueState.MERGED, MergeQueueState.FAILED])
+def test_a_pr_the_queue_took_at_a_later_tip_files_no_card(session, repo, tree, state):
+    """PR #1699 merged a tip past `landed_sha`, and a card asked a person to merge it.
+    The base does not hold the work here, so only the queue can say it is merged."""
+    root, _, target = tree
+    head = _move_the_branch_on(repo, target)
+    assert head != root.landed_sha
+    _queued_at(session, root, head, state)
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+
+
+def test_a_merge_still_counts_after_a_later_entry_is_withdrawn(session, repo, tree):
+    root, _, target = tree
+    _queued_at(session, root, _move_the_branch_on(repo, target), MergeQueueState.MERGED)
+    _queued_at(session, root, root.landed_sha, MergeQueueState.WITHDRAWN)
+
+    _sweep(session)
+
+    assert _cards(session, root) == []
+
+
+def test_work_landed_after_the_merged_tip_still_gets_its_card(session, workspace, repo, tree):
+    root, _, target = tree
+    _queued_at(session, root, root.landed_sha, MergeQueueState.MERGED)
+    _land_more(session, workspace, repo, root, target)
+
+    _sweep(session)
+
+    assert len(_cards(session, root)) == 1
+
+
 def test_a_failed_publish_has_its_own_card_not_this_one(session, workspace, repo):
     root, _, _ = landed_tree(session, workspace, repo, chain=BY_HAND)
     refuse_publish_pushes(repo)
