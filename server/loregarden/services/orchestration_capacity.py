@@ -57,6 +57,7 @@ from loregarden.models.domain import (
 from loregarden.services.autopilot_sign_off import self_and_ancestors, signer_for_gate
 from loregarden.services.capacity.capacity_children import reserve_child
 from loregarden.services.capacity.capacity_line import (
+    holding_orchestration_lease,
     renew_orchestration_lease,
     wait_while_line_moves,
 )
@@ -239,12 +240,13 @@ def acquire_or_find_parent(
                     reservation.message,
                 )
                 orch_run_id = orch_run.id
-                reservation = wait_while_line_moves(
-                    session,
-                    reservation,
-                    stall_seconds=budget,
-                    on_poll=lambda: renew_orchestration_lease(session, orch_run_id),
-                )
+                with holding_orchestration_lease(orch_run_id):
+                    reservation = wait_while_line_moves(
+                        session,
+                        reservation,
+                        stall_seconds=budget,
+                        on_poll=lambda: renew_orchestration_lease(session, orch_run_id),
+                    )
 
         if not reservation.granted:
             if reservation.lease_id:

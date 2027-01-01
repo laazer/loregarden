@@ -91,6 +91,7 @@ from loregarden.services.invariant_registry import (
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
+    DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES,
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
@@ -351,6 +352,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # this after it would mean the detector never saw one and a DEFECT re-entry
     # was never reported. Detection has to get there first (775).
     _invariant(EVERY_BUSY_LANE_HAS_AN_OCCUPANT, at_startup=True),
+    # Before `reconcile_lanes`, so the detector sees a dead occupant the lane
+    # sweep would otherwise reclaim quietly (lg-carry-product-3515).
+    _invariant(DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES, at_startup=True),
     # Before the lanes are driven: a hold whose ticket still reads blocked is
     # re-armed here, so the same pass's re-dispatch runs the stage (1656). It is
     # independent of the ghost-lane detector above: that one reads `agent_slots`

@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 
 from loregarden.models.domain import OrchestrationRun
+from loregarden.services.capacity.capacity_line import holding_orchestration_lease
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.runs.run_cancellation import orchestration_cancel_requested
 from loregarden.services.runs.run_concurrency import (
@@ -46,23 +47,26 @@ def await_child_run(
     """Block until the child run ``running`` names settles, and return it.
 
     Returns None when the parent is cancelled first: a person stopping the
-    parent must not wait hours for a child they did not start. The wait renews
-    the parent's lease every `PARENT_RENEW_SECONDS`, because this thread is alive
-    and doing its job.
+    parent must not wait hours for a child they did not start. The wait holds
+    the parent's orchestration lease for as long as it runs: after a subtree
+    agent finishes, occupancy clocks from that finished_at and ignores a later
+    `last_seen_at`, so the old `touch_lease` stamp alone would let the sweep
+    reclaim the occupying slot while this wait was still in progress.
     """
     callbacks = OrchestrationCallbackService(session)
     renewed_at: float | None = None
-    while True:
-        child_run = session.exec(
-            select(OrchestrationRun).where(OrchestrationRun.run_code == running.run_code)
-        ).one()
-        session.refresh(child_run)
-        if child_run.status not in ACTIVE_ORCHESTRATION_STATUSES:
-            return child_run
-        if orchestration_cancel_requested(parent_run.id):
-            return None
-        if renewed_at is None or time.monotonic() - renewed_at >= PARENT_RENEW_SECONDS:
-            renewed_at = time.monotonic()
-            callbacks.touch_lease(parent_run)
-        session.commit()
-        time.sleep(poll_seconds)
+    with holding_orchestration_lease(parent_run.id):
+        while True:
+            child_run = session.exec(
+                select(OrchestrationRun).where(OrchestrationRun.run_code == running.run_code)
+            ).one()
+            session.refresh(child_run)
+            if child_run.status not in ACTIVE_ORCHESTRATION_STATUSES:
+                return child_run
+            if orchestration_cancel_requested(parent_run.id):
+                return None
+            if renewed_at is None or time.monotonic() - renewed_at >= PARENT_RENEW_SECONDS:
+                renewed_at = time.monotonic()
+                callbacks.touch_lease(parent_run)
+            session.commit()
+            time.sleep(poll_seconds)

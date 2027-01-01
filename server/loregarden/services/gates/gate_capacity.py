@@ -53,6 +53,9 @@ from loregarden.services.capacity.capacity_environment import child_environment
 from loregarden.services.capacity.capacity_errors import CapacityUnavailable
 from loregarden.services.capacity.capacity_heartbeat import InServerHeartbeat
 from loregarden.services.capacity.capacity_line import (
+    begin_orchestration_lease_hold,
+    end_orchestration_lease_hold,
+    holding_orchestration_lease,
     renew_orchestration_lease,
     retry_while_pool_moves,
     wait_while_line_moves,
@@ -80,12 +83,15 @@ class GateLease:
     #: serving process, so `holder_pid` is the server's own and says nothing
     #: about them (`capacity/capacity_heartbeat.py`, lg-carry-product-3343).
     heartbeat: InServerHeartbeat | None = None
+    orchestration_run_id: str | None = None
 
     def release(self, session: Session) -> None:
         if self.heartbeat is not None:
             self.heartbeat.stop()
         if self.lease_id:
             release_lease(session, self.lease_id, reason=DockerLeaseEndReason.RELEASED)
+        end_orchestration_lease_hold(self.orchestration_run_id)
+        self.orchestration_run_id = None
 
 
 class GateCapacityUnavailable(CapacityUnavailable):
@@ -121,7 +127,8 @@ def acquire_gate_capacity(
     read as fixed.
     """
     if footprint is DockerFootprint.NONE or not settings.docker_capacity_enabled:
-        return GateLease()
+        begin_orchestration_lease_hold(orchestration_run_id)
+        return GateLease(orchestration_run_id=orchestration_run_id)
 
     label = f"gates {transition} · {workspace.slug} · {ticket.external_id or ticket.id}"
     stall = settings.gate_capacity_wait_seconds if wait_seconds is None else wait_seconds
@@ -131,25 +138,26 @@ def acquire_gate_capacity(
         else None
     )
     if parent_lease_id:
-        reservation = retry_while_pool_moves(
-            session,
-            lambda: _reserve_gate_child(
+        with holding_orchestration_lease(orchestration_run_id):
+            reservation = retry_while_pool_moves(
                 session,
-                footprint,
-                ticket=ticket,
-                workspace=workspace,
-                label=label,
-                ttl_seconds=ttl_seconds,
-                parent_lease_id=parent_lease_id,
-                orchestration_run_id=orchestration_run_id,
-            ),
-            retryable=lambda refused: refused.error_kind == REJECT_EXCEEDS_PARENT_GRANT,
-            waiting_for=label,
-            stall_seconds=stall,
-            on_poll=keep_alive,
-        )
+                lambda: _reserve_gate_child(
+                    session,
+                    footprint,
+                    ticket=ticket,
+                    workspace=workspace,
+                    label=label,
+                    ttl_seconds=ttl_seconds,
+                    parent_lease_id=parent_lease_id,
+                    orchestration_run_id=orchestration_run_id,
+                ),
+                retryable=lambda refused: refused.error_kind == REJECT_EXCEEDS_PARENT_GRANT,
+                waiting_for=label,
+                stall_seconds=stall,
+                on_poll=keep_alive,
+            )
         if reservation.granted:
-            return _held(reservation)
+            return _held(reservation, orchestration_run_id)
         raise GateCapacityUnavailable(
             _child_refusal(session, footprint, transition, parent_lease_id, reservation)
         )
@@ -176,12 +184,13 @@ def acquire_gate_capacity(
             stall,
             reservation.message,
         )
-        reservation = wait_while_line_moves(
-            session, reservation, stall_seconds=stall, on_poll=keep_alive
-        )
+        with holding_orchestration_lease(orchestration_run_id):
+            reservation = wait_while_line_moves(
+                session, reservation, stall_seconds=stall, on_poll=keep_alive
+            )
 
     if reservation.granted:
-        return _held(reservation)
+        return _held(reservation, orchestration_run_id)
     if reservation.lease_id:
         release_lease(session, reservation.lease_id, reason=DockerLeaseEndReason.ABANDONED)
     raise GateCapacityUnavailable(
@@ -190,17 +199,19 @@ def acquire_gate_capacity(
     )
 
 
-def _held(reservation: DockerReservation) -> GateLease:
+def _held(reservation: DockerReservation, orchestration_run_id: str | None = None) -> GateLease:
     """A granted gate lease, renewing for as long as this thread is running it.
 
     The heartbeat opens its own sessions: it runs on a thread of its own, and a
     `Session` belongs to one thread.
     """
     heartbeat = InServerHeartbeat(_heartbeat_session, reservation.lease_id).start()
+    begin_orchestration_lease_hold(orchestration_run_id)
     return GateLease(
         lease_id=reservation.lease_id,
         env=child_environment(reservation, {}),
         heartbeat=heartbeat,
+        orchestration_run_id=orchestration_run_id,
     )
 
 

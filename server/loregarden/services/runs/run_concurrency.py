@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.git_tables import Worktree, WorktreeState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services import hierarchy_service
+from loregarden.services.capacity.capacity_line import orchestration_lease_is_held
 from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
@@ -587,12 +588,19 @@ def _latest_activity(
         .order_by(col(AgentRun.finished_at).desc())
         .limit(1)
     ).first()
-    candidates = [
-        _as_utc(run.last_seen_at or run.started_at or run.created_at),
-        _as_utc(latest_child_finish),
-    ]
-    known = [stamp for stamp in candidates if stamp is not None]
-    return max(known) if known else None
+    # Once a child has finished, the occupancy clock starts at that finish.
+    # A later `last_seen_at` is often a leftover stamp from `touch_lease` or a
+    # keep-alive that already stopped; only a hold still running in this
+    # process, on this run or a descendant that shares the slot, is live.
+    # The between-stage window is the lease from finished_at.
+    if latest_child_finish is not None:
+        # Nested children occupy no slot of their own. A land-verification
+        # keep-alive or gate-capacity wait holds the descendant id, so the
+        # occupying ancestor must treat any hold in this subtree as live.
+        if any(orchestration_lease_is_held(oid) for oid in orchestration_ids):
+            return datetime.now(timezone.utc)
+        return _as_utc(latest_child_finish)
+    return _as_utc(run.last_seen_at or run.started_at or run.created_at)
 
 
 def _as_utc(stamp: datetime | None) -> datetime | None:

@@ -23,10 +23,12 @@ from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     WAITING_STATUSES,
+    ParallelQueueService,
     last_lane_entry,
     record_ghost_reclaim,
     release_slot,
 )
+from loregarden.services.person_wait_close import close_abandoned_person_waits
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_repair import escalated_hold, held_but_blocked, rearm_held
 from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
@@ -369,5 +371,82 @@ EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
     prevented_by=(
         "server/tests/test_queue_lanes.py"
         "::test_completion_releases_the_slot_the_entry_names_even_with_its_ids_cleared"
+    ),
+)
+
+
+def _dead_orchestration_occupants(session: Session) -> list[Violation]:
+    """Occupied slots whose orchestration occupant the occupancy predicate does not call live.
+
+    `entered_at` is `assigned_at`: the claim is what the occupant never released.
+    """
+    queue = ParallelQueueService(session)
+    occupied = list(
+        session.exec(
+            select(AgentSlot)
+            .where(AgentSlot.is_available == False)  # noqa: E712
+            .order_by(col(AgentSlot.slot_number))
+        ).all()
+    )
+    holds = queue._repair_holds(occupied)
+    violations: list[Violation] = []
+    for slot in occupied:
+        if not slot.current_orchestration_run_id:
+            continue
+        if queue._occupant_is_live(slot, holds.get(slot.id)):
+            continue
+        orch = session.get(OrchestrationRun, slot.current_orchestration_run_id)
+        ticket_id = orch.ticket_id if orch is not None else None
+        violations.append(
+            Violation(
+                subject_id=slot.id,
+                ticket_id=ticket_id,
+                entered_at=slot.assigned_at,
+                detail=(
+                    f"lane {slot.slot_number} holds orchestration "
+                    f"{slot.current_orchestration_run_id} the occupancy predicate does not call live"
+                ),
+            )
+        )
+    return violations
+
+
+def _reclaim_dead_orchestration_occupants(session: Session, violations: Sequence[Violation]) -> int:
+    """Close leftover person-wait runs, then free the slots this pass named."""
+    wanted = {violation.subject_id for violation in violations}
+    close_abandoned_person_waits(session)
+    queue = ParallelQueueService(session)
+    occupied = [
+        slot
+        for slot in session.exec(
+            select(AgentSlot).where(AgentSlot.is_available == False)  # noqa: E712
+        ).all()
+        if slot.id in wanted
+    ]
+    holds = queue._repair_holds(occupied)
+    repaired = 0
+    for slot in occupied:
+        if queue._occupant_is_live(slot, holds.get(slot.id)):
+            continue
+        release_slot(session, slot)
+        repaired += 1
+    return repaired
+
+
+DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES = Invariant(
+    name="dead_orchestration_occupants_do_not_hold_lanes",
+    ticket="lg-carry-product-3515",
+    statement="no occupied slot is held by an orchestration the occupancy predicate does not call live",
+    detect=_dead_orchestration_occupants,
+    repair=_reclaim_dead_orchestration_occupants,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2027, 1, 31),
+    prevented_by=(
+        "server/tests/test_queue_slot_occupancy.py"
+        "::test_person_wait_with_terminal_agents_does_not_hold_a_live_slot"
+    ),
+    expected_because=(
+        "a stage can go AWAITING, or the last agent can finish, before the driver "
+        "completes the run; the sweep closes that window"
     ),
 )

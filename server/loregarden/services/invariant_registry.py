@@ -139,6 +139,7 @@ from loregarden.services.pre_spawn_failure_invariant import (
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
 from loregarden.services.provider_refusal_invariant import PROVIDER_REFUSALS_ARE_MARKED
 from loregarden.services.queue_invariants import (
+    DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES,
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -258,6 +259,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     QUEUED_OVERRIDES_APPLY,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
+    DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
     ONE_WAITING_ENTRY_PER_TICKET,

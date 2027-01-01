@@ -29,10 +29,15 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
+    StageStatus,
     Ticket,
     Workspace,
 )
 from loregarden.services.block_classification import classify_block_message
+from loregarden.services.capacity.capacity_line import (
+    OrchestrationLeaseKeepAlive,
+    holding_orchestration_lease,
+)
 from loregarden.services.interruption_messages import (
     ORCHESTRATION_LEASE_EXPIRED_PREFIX,
     expired_lease_message,
@@ -1093,6 +1098,139 @@ def test_the_logged_message_is_the_one_the_run_carries(session, workspace, caplo
     assert run.error_message == expired_lease_message(run.run_code, 0)
     assert run.error_message in caplog.text
     assert "and no nested orchestration beneath it" in caplog.text
+
+
+# ---- idle-after-finish clock (lg-carry-product-3515) --------------------
+# Occupancy and settle_expired_orchestration_leases share this clock. A later
+# last_seen_at that is not a live keep-alive must not restart it. Do not
+# reclaim on the next sweep: that is the between-stage window.
+
+
+def test_idle_after_finish_lease_expires_from_finished_at_despite_later_last_seen(
+    session, workspace
+):
+    """A last_seen_at stamp after the last agent finished is not proof of life."""
+    ticket = _ticket(session, workspace, "T-idle-lease")
+    run = _orch(session, ticket, age=EXPIRED, last_seen=timedelta(seconds=1), run_code="orch_idle")
+    _agent_run(
+        session,
+        ticket,
+        run,
+        run_code="run_idle",
+        status=RunStatus.SUCCEEDED,
+        started=EXPIRED,
+        finished=EXPIRED,
+    )
+
+    assert orchestration_lease_expired(session, run) is True
+    assert [item.id for item in settle_expired_orchestration_leases(session)] == [run.id]
+    session.refresh(run)
+    assert run.status is OrchestrationRunStatus.FAILED
+
+
+def test_idle_after_finish_inside_the_lease_is_not_expired(session, workspace):
+    """orch_749069: reclaiming on last-agent-terminal alone kills the between-stage window."""
+    ticket = _ticket(session, workspace, "T-idle-fresh")
+    run = _orch(session, ticket, age=EXPIRED, last_seen=timedelta(seconds=1), run_code="orch_fresh")
+    _agent_run(
+        session,
+        ticket,
+        run,
+        run_code="run_fresh_idle",
+        status=RunStatus.SUCCEEDED,
+        started=timedelta(minutes=2),
+        finished=timedelta(seconds=1),
+    )
+
+    assert orchestration_lease_expired(session, run) is False
+    assert settle_expired_orchestration_leases(session) == []
+    session.refresh(run)
+    assert run.status is OrchestrationRunStatus.RUNNING
+
+
+def _nested_finished_child(session, workspace, *, code: str):
+    parent = _ticket(session, workspace, f"{code}-p")
+    parent_orch = _orch(session, parent, age=EXPIRED, last_seen=EXPIRED, run_code=f"orch_{code}_p")
+    child = _ticket(session, workspace, f"{code}-c", parent=parent)
+    child_orch = _orch(session, child, age=EXPIRED, last_seen=EXPIRED, run_code=f"orch_{code}_c")
+    _agent_run(
+        session,
+        child,
+        child_orch,
+        run_code=f"run_{code}",
+        status=RunStatus.SUCCEEDED,
+        started=EXPIRED,
+        finished=EXPIRED,
+    )
+    return parent_orch, child_orch
+
+
+def test_a_descendant_keep_alive_holds_the_parents_lease(session, workspace):
+    """Occupancy and settle share the descendant-hold clock."""
+    parent_orch, child_orch = _nested_finished_child(session, workspace, code="desc-ka")
+    bind = session.get_bind()
+
+    with OrchestrationLeaseKeepAlive(lambda: Session(bind), child_orch.id, interval=60):
+        assert orchestration_lease_expired(session, parent_orch) is False
+        settled = settle_expired_orchestration_leases(session)
+        assert parent_orch.id not in {run.id for run in settled}
+        session.refresh(parent_orch)
+        assert parent_orch.status is OrchestrationRunStatus.RUNNING
+
+    assert orchestration_lease_expired(session, parent_orch) is True
+
+
+def test_a_descendant_gate_capacity_hold_holds_the_parents_lease(session, workspace):
+    parent_orch, child_orch = _nested_finished_child(session, workspace, code="desc-gate")
+
+    with holding_orchestration_lease(child_orch.id):
+        assert orchestration_lease_expired(session, parent_orch) is False
+        settled = settle_expired_orchestration_leases(session)
+        assert parent_orch.id not in {run.id for run in settled}
+        session.refresh(parent_orch)
+        assert parent_orch.status is OrchestrationRunStatus.RUNNING
+
+    session.refresh(parent_orch)
+    parent_orch.last_seen_at = datetime.now(timezone.utc)
+    session.add(parent_orch)
+    session.commit()
+    assert orchestration_lease_expired(session, parent_orch) is True
+
+
+def test_person_wait_does_not_wait_for_the_lease_to_expire(session, workspace):
+    """Person-wait reclaim is the next occupancy sweep, not this lease clock.
+
+    The leftover run may still be inside ORCHESTRATION_LEASE of finished_at;
+    occupancy, not this predicate, is what frees that slot on the next sweep.
+    """
+    ticket = _ticket(session, workspace, "T-wait-lease")
+    ticket.workflow_stage_status = StageStatus.AWAITING
+    session.add(ticket)
+    session.commit()
+    run = _orch(
+        session,
+        ticket,
+        age=timedelta(minutes=2),
+        last_seen=timedelta(seconds=1),
+        run_code="orch_pw",
+    )
+    _agent_run(
+        session,
+        ticket,
+        run,
+        run_code="run_pw",
+        status=RunStatus.SUCCEEDED,
+        started=timedelta(minutes=2),
+        finished=timedelta(seconds=5),
+    )
+
+    assert orchestration_lease_expired(session, run) is False
+    slot = AgentSlot(slot_number=1, is_available=False, current_orchestration_run_id=run.id)
+    session.add(slot)
+    session.commit()
+    assert ParallelQueueService(session).reconcile_slots() == [1]
+    session.refresh(slot)
+    assert slot.is_available is True
 
 
 # ---- the log line's own edges -------------------------------------------

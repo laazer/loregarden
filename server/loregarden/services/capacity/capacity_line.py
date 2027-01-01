@@ -45,8 +45,10 @@ cycle.
 from __future__ import annotations
 
 import logging
+import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Self
 
 from loregarden.models.domain import (
@@ -305,6 +307,45 @@ def renew_orchestration_lease(session: Session, orchestration_run_id: str) -> No
     )
 
 
+#: In-process holds: a keep-alive or capacity wait that is still running.
+#: Occupancy cannot tell a live keep-alive from a leftover `last_seen_at` stamp
+#: on the row, so the hold is the fact the clock reads.
+_lease_holds: dict[str, int] = {}
+_lease_hold_lock = threading.Lock()
+
+
+def begin_orchestration_lease_hold(orchestration_run_id: str | None) -> None:
+    if not orchestration_run_id:
+        return
+    with _lease_hold_lock:
+        _lease_holds[orchestration_run_id] = _lease_holds.get(orchestration_run_id, 0) + 1
+
+
+def end_orchestration_lease_hold(orchestration_run_id: str | None) -> None:
+    if not orchestration_run_id:
+        return
+    with _lease_hold_lock:
+        remaining = _lease_holds.get(orchestration_run_id, 0) - 1
+        if remaining <= 0:
+            _lease_holds.pop(orchestration_run_id, None)
+        else:
+            _lease_holds[orchestration_run_id] = remaining
+
+
+def orchestration_lease_is_held(orchestration_run_id: str) -> bool:
+    with _lease_hold_lock:
+        return _lease_holds.get(orchestration_run_id, 0) > 0
+
+
+@contextmanager
+def holding_orchestration_lease(orchestration_run_id: str | None) -> Iterator[None]:
+    begin_orchestration_lease_hold(orchestration_run_id)
+    try:
+        yield
+    finally:
+        end_orchestration_lease_hold(orchestration_run_id)
+
+
 #: How often a held orchestration lease is renewed while long work runs inside a
 #: stage boundary. A small fraction of `ORCHESTRATION_LEASE`, so a missed tick or
 #: two still leaves the lease well inside its window.
@@ -342,8 +383,15 @@ class OrchestrationLeaseKeepAlive(PeriodicRenewal):
         )
 
     def __enter__(self) -> Self:
+        begin_orchestration_lease_hold(self._orchestration_run_id)
         self.renew()
         return super().__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            super().__exit__(*exc)
+        finally:
+            end_orchestration_lease_hold(self._orchestration_run_id)
 
     def _beat(self) -> bool:
         self.renew()
