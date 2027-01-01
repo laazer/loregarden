@@ -14,6 +14,7 @@ from collections.abc import Callable
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, DockerLease
 from loregarden.services.capacity.capacity_line import (
+    holding_orchestration_lease,
     leases_ahead,
     renew_orchestration_lease,
     wait_while_line_moves,
@@ -126,13 +127,14 @@ def wait_in_line(
         if orchestration_run_id:
             renew_orchestration_lease(session, orchestration_run_id)
 
-    reservation = wait_while_line_moves(
-        session,
-        reservation,
-        stall_seconds=stall_seconds,
-        on_poll=on_poll,
-        stop_requested=lambda: cancel_requested(run_id),
-    )
+    with holding_orchestration_lease(orchestration_run_id):
+        reservation = wait_while_line_moves(
+            session,
+            reservation,
+            stall_seconds=stall_seconds,
+            on_poll=on_poll,
+            stop_requested=lambda: cancel_requested(run_id),
+        )
     if reservation.granted:
         log.granted()
     return reservation

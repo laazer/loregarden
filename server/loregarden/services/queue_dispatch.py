@@ -37,6 +37,7 @@ from loregarden.models.domain import (
     QueuedRun,
     Ticket,
 )
+from loregarden.services import person_wait_close  # noqa: F401
 from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

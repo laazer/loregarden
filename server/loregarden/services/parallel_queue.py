@@ -39,7 +39,7 @@ from loregarden.services.queue_repair import (
     resolve_repair_route,
 )
 from loregarden.services.queue_slot_claims import claim_is_fresh
-from loregarden.services.runs.run_concurrency import orchestration_lease_expired
+from loregarden.services.slot_occupancy import orchestration_holds_slot
 from loregarden.services.slot_pool import fit_slot_pool
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.workflow_service import (
@@ -614,10 +614,10 @@ class ParallelQueueService:
                 return False
             # Status alone is a promise only the run's own owner can keep. An
             # external harness that walked away left RUNNING behind and held its
-            # lane permanently — not until restart, permanently. The lease is
-            # renewed by the work itself, so this asks whether anything has
-            # happened rather than whether anyone remembered to say goodbye.
-            return not orchestration_lease_expired(self.session, orch_run)
+            # lane permanently — not until restart, permanently. Occupancy asks
+            # whether unfinished work remains, not whether anyone remembered to
+            # say goodbye.
+            return orchestration_holds_slot(self.session, orch_run)
         if slot.current_run_id:
             run = self.session.get(AgentRun, slot.current_run_id)
             return bool(run) and run.status in UNFINISHED_RUN_STATUSES

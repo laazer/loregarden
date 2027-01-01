@@ -72,6 +72,7 @@ from loregarden.services.runs.run_lease import (
 )
 from loregarden.services.runs.run_reattach import runs_to_spare
 from loregarden.services.scheduling import set_orchestration_scheduler
+from loregarden.services.slot_occupancy import person_wait_with_terminal_agents
 from loregarden.services.stages.stage_liveness import stranded_running_tickets
 from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_charged_before
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
@@ -453,6 +454,12 @@ def settle_expired_orchestration_leases(session: Session) -> list[OrchestrationR
     callbacks = OrchestrationCallbackService(session)
     settled: list[OrchestrationRun] = []
     for run in candidates:
+        # Person-wait is occupancy's reclaim, not this sweep's: the leftover
+        # must close SUCCEEDED so resume can start. Settling it FAILED here
+        # would win the race whenever the first pass after a 30-minute wait
+        # runs this step before `reconcile_lanes`.
+        if person_wait_with_terminal_agents(session, run):
+            continue
         if not orchestration_lease_expired(session, run):
             continue
         ticket = session.get(Ticket, run.ticket_id)

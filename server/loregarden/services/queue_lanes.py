@@ -90,6 +90,7 @@ __all__ = [
     "LaneDispatcher",
     "QueueLaneService",
     "set_lane_dispatcher_factory",
+    "set_person_wait_closer",
 ]
 
 
@@ -124,11 +125,21 @@ class LaneDispatcher(Protocol):
 #: than when this module is, which is the whole reason the cycle is gone.
 _dispatcher_factory: Callable[[Session], LaneDispatcher] | None = None
 
+#: Set by `person_wait_close` on import. Closing a leftover person-wait run
+#: needs `complete_orchestration`, which lives above the lane.
+_person_wait_closer: Callable[[Session], int] | None = None
+
 
 def set_lane_dispatcher_factory(factory: Callable[[Session], LaneDispatcher] | None) -> None:
     """Install what lanes use to start work. Called by the composition root."""
     global _dispatcher_factory  # noqa: PLW0603 — one process-wide wiring point
     _dispatcher_factory = factory
+
+
+def set_person_wait_closer(closer: Callable[[Session], int] | None) -> None:
+    """Install leftover person-wait close. Called by `person_wait_close` on import."""
+    global _person_wait_closer  # noqa: PLW0603 — one process-wide wiring point
+    _person_wait_closer = closer
 
 
 class QueueLaneService:
@@ -529,6 +540,17 @@ class QueueLaneService:
         cancelled = self._cancel_terminal_ticket_entries()
         settled = self._settle_finished_entries()
         freed = self.slots.reconcile_slots()
+        # After the slot sweep: occupancy has already stopped calling a
+        # person-wait live, and the leftover QUEUED/RUNNING row still blocks
+        # resume until it is completed. Closing first would release the lane
+        # and drop the slot from `freed`.
+        if _person_wait_closer is not None:
+            _person_wait_closer(self.session)
+        else:
+            logger.error(
+                "Person-wait leftovers cannot be closed; import "
+                "loregarden.services.person_wait_close in this entry point"
+            )
         # Nested child execute shares the parent's lane. Orphan-heal used to
         # bind free capacity to those children and empty the pool — undo that
         # before draining / claiming anything else.
