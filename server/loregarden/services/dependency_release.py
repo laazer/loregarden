@@ -9,8 +9,8 @@ prerequisite, would have stayed parked after 1314 landed.
 
 Two kinds of ticket are released, on every reconcile pass:
 
-- **Held.** Open, held since its last run, and nothing holds it now. Its
-  stage is requeued and its drive resumed the way it was being driven
+- **Held.** Open, held since its last run, and nothing holds it now. The
+  stage it is due (`release_stage`) is requeued and its drive resumed the way it was being driven
   (`requeue_and_plan_resume`, the primitive usage-limit waits use).
 - **Parked on prerequisites.** A person parks a ticket for many reasons, and
   only one of them clears by itself. A parked ticket seen waiting on unmet
@@ -53,6 +53,7 @@ from loregarden.services.orchestration_recovery import (
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.queue_history import LIVE_STATUSES
 from loregarden.services.rejected_gate_park import waits_on_rework
+from loregarden.services.release_stage import release_stage
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
@@ -158,6 +159,7 @@ def _release_parked(session: Session, ticket: Ticket) -> InterruptionResume | No
     _record_release(session, ticket)
     session.commit()
     plan = None
+    stage_key = release_stage(session, ticket, latest_orchestration_run(session, ticket))
     # Under an ancestor's live drive, unparking is enough: that drive's child
     # pass starts it. A resume of its own would race the pass (see
     # `_held_and_releasable`). An undecided finding is unparked but not resumed
@@ -167,9 +169,7 @@ def _release_parked(session: Session, ticket: Ticket) -> InterruptionResume | No
         and find_driving_ancestor(session, ticket) is None
         and undecided(session, ticket.id) is None
     ):
-        plan = requeue_and_plan_resume(
-            session, ticket, ticket.workflow_stage_key, reason=RELEASE_REASON
-        )
+        plan = requeue_and_plan_resume(session, ticket, stage_key, reason=RELEASE_REASON)
     if plan is None and find_active_orchestration_run(session, ticket.id) is None:
         # Never ran, or its last drive was stopped by a person: back to the
         # backlog, where whatever picks up ready work finds it.
@@ -177,7 +177,7 @@ def _release_parked(session: Session, ticket: Ticket) -> InterruptionResume | No
             session,
             OrchestrationService(session),
             ticket,
-            stage_key=ticket.workflow_stage_key,
+            stage_key=stage_key,
             reason=RELEASE_REASON,
             actor="orchestrator",
             state=TicketState.BACKLOG,
@@ -277,9 +277,8 @@ def release_tickets(session: Session, tickets: list[Ticket]) -> list[str]:
         elif ticket.state in _HELD_STATES and _held_and_releasable(session, ticket):
             _record_release(session, ticket)
             session.commit()
-            plan = requeue_and_plan_resume(
-                session, ticket, ticket.workflow_stage_key, reason=RELEASE_REASON
-            )
+            stage_key = release_stage(session, ticket, latest_orchestration_run(session, ticket))
+            plan = requeue_and_plan_resume(session, ticket, stage_key, reason=RELEASE_REASON)
         else:
             continue
         released.append(ticket.external_id)

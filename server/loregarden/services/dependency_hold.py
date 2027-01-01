@@ -323,6 +323,18 @@ def latest_hold_at(session: Session, ticket_id: str) -> datetime | None:
     return events[0].created_at if events else None
 
 
+def held_on_since(session: Session, ticket_id: str, moment: datetime) -> set[str]:
+    """The ids of every ticket a hold recorded after ``moment`` says it waited for."""
+    return {
+        entry["ticket_id"]
+        for event in _decision_events(
+            session, ticket_id, OrchestratorDecision.HELD_ON_PREREQUISITES
+        )
+        if event.created_at > moment
+        for entry in json.loads(event.payload_json or "{}").get("prerequisites", [])
+    }
+
+
 def ran_since(session: Session, ticket_id: str, moment: datetime) -> bool:
     """Whether any agent run started on ``ticket_id`` after ``moment``."""
     return (
