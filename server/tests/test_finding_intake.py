@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     FindingOccurrence,
     OrchestratorDecision,
     RunStatus,
+    StageStatus,
     Ticket,
     TicketDiscovery,
     TicketState,
@@ -32,6 +33,8 @@ from loregarden.services.finding_intake import (
 from loregarden.services.finding_similarity import SimilarityIndex
 from loregarden.services.orchestrator_decisions import decisions_of
 from loregarden.services.scope_round import MAX_AMEND_ROUNDS, open_round_if_due
+from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
+from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 from tests.test_scope_round import _decide
@@ -314,7 +317,15 @@ def _own_finding(session: Session, source: Ticket) -> Ticket:
     return session.get(Ticket, filed["id"])
 
 
+def _implement_due(session: Session, source: Ticket) -> None:
+    instance = workflow_instance_for(session, source.id)
+    _, stages = resolve_ticket_stages(session, source)
+    set_stage_status(source, instance, stages, "implement", StageStatus.PENDING)
+    session.commit()
+
+
 def test_a_spec_run_may_not_defer_its_own_work_while_it_can_amend(db_session, source):
+    _implement_due(db_session, source)
     finding = _own_finding(db_session, source)
     spec = _run(db_session, source, "spec", "s1")
 
@@ -332,7 +343,20 @@ def test_an_operator_may_defer_own_work(db_session, source):
     assert _decide(db_session, None, finding, "defer")["decision"] == "defer"
 
 
+def test_own_work_deferred_from_a_built_ticket_is_raised_to_priority_1(db_session, source):
+    finding = _own_finding(db_session, source)
+    finding.priority = 3
+    db_session.add(finding)
+    db_session.commit()
+
+    _decide(db_session, _run(db_session, source, "spec", "s1"), finding, "defer")
+
+    db_session.expire_all()
+    assert db_session.get(Ticket, finding.id).priority == 1
+
+
 def test_past_the_amend_cap_a_spec_run_may_defer_its_own_work(db_session, source):
+    _implement_due(db_session, source)
     finding = _own_finding(db_session, source)
     reviewer = _run(db_session, source, "architecture_reviewer", "r2")
     for index in range(MAX_AMEND_ROUNDS):

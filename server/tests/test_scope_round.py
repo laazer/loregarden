@@ -48,7 +48,7 @@ from loregarden.services.workflow_state import (
     parse_stage_map,
     set_stage_status,
 )
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 
 
@@ -250,6 +250,7 @@ def test_an_amend_holds_the_ticket_to_it_and_reruns_from_implement(db_session, s
         finding,
         "amend",
         criterion="The no-layout arm reads width",
+        breaks="regression",
     )
 
     db_session.refresh(source)
@@ -289,7 +290,14 @@ def test_a_specs_own_amend_does_not_hold_its_pass(db_session, source):
     run = _run(db_session, source, "spec", "s1")
     stamp_run_spec(db_session, run, source)
 
-    _decide(db_session, run, finding, "amend", criterion="The no-layout arm reads width")
+    _decide(
+        db_session,
+        run,
+        finding,
+        "amend",
+        criterion="The no-layout arm reads width",
+        breaks="regression",
+    )
 
     db_session.refresh(source)
     assert load_criteria(source.acceptance_criteria_json)[-1] == "The no-layout arm reads width"
@@ -360,6 +368,10 @@ def test_a_ticket_amends_its_scope_in_at_most_its_rounds(db_session, source):
     findings.append(_recorded_finding(db_session, reviewer, "F3", parent=source.parent_ticket_id))
     spec_runs = [_run(db_session, source, "spec", f"s{i}") for i in range(MAX_AMEND_ROUNDS + 1)]
 
+    instance, stages = _stages(db_session, source)
+    set_stage_status(source, instance, stages, "implement", StageStatus.PENDING)
+    db_session.commit()
+
     for index, run in enumerate(spec_runs[:MAX_AMEND_ROUNDS]):
         _decide(db_session, run, findings[index], "amend", criterion=f"criterion {index}")
     # The same round may amend more than once.
@@ -396,7 +408,14 @@ def test_a_finding_amended_from_under_its_source_does_not_finish_the_source(db_s
     finding = _file(
         db_session, _run(db_session, source, "architecture_reviewer", "r1"), "F", parent=source
     )
-    _decide(db_session, _run(db_session, source, "spec", "s1"), finding, "amend", criterion="c")
+    _decide(
+        db_session,
+        _run(db_session, source, "spec", "s1"),
+        finding,
+        "amend",
+        criterion="c",
+        breaks="regression",
+    )
     db_session.refresh(source)
     assert source.state is not TicketState.DONE
 
@@ -455,3 +474,83 @@ def test_findings_a_spec_will_not_decide_are_deferred_not_blocked(db_session, so
     assert source.state is not TicketState.BLOCKED
     assert undecided(db_session, finding.id) is None
     assert not round_due(db_session, source, stages, stages[-1])
+
+
+# -- a built ticket (`services.late_findings`) ------------------------------------------
+
+
+def _late(session: Session, source: Ticket) -> tuple[Ticket, AgentRun]:
+    source.acceptance_criteria_json = serialize_criteria(["AC1 — Eviction runs", "AC2 — It logs"])
+    session.add(source)
+    session.commit()
+    reviewer = _run(session, source, "architecture_reviewer", "r-late")
+    return _file(session, reviewer, "Late", parent=source), _run(session, source, "spec", "s-late")
+
+
+def test_a_built_ticket_is_not_reopened_by_a_finding_that_breaks_nothing_it_states(
+    db_session, source
+):
+    finding, spec = _late(db_session, source)
+
+    for breaks in ({}, {"breaks": "AC9"}, {"breaks": "tidiness"}):
+        with pytest.raises(ValueError, match="AC1 — Eviction runs"):
+            _decide(db_session, spec, finding, "amend", criterion="It is tidy", **breaks)
+
+    assert _decide(db_session, spec, finding, "defer")["decision"] == "defer"
+    instance, stages = _stages(db_session, source)
+    assert StageStatus.PENDING not in {
+        status for key, status in parse_stage_map(instance, stages).items() if key != stages[-1].key
+    }
+
+
+@pytest.mark.parametrize(
+    ("breaks", "recorded"),
+    [
+        ("AC1", "Breaks criterion: AC1 — Eviction runs."),
+        ("Security", "Breaks security."),
+        ("regression", "Breaks regression."),
+    ],
+)
+def test_a_built_ticket_reopens_for_what_it_answers_for_and_records_it(
+    db_session, source, breaks, recorded
+):
+    finding, spec = _late(db_session, source)
+
+    _decide(db_session, spec, finding, "amend", criterion="Eviction runs at rest", breaks=breaks)
+
+    row = db_session.exec(
+        select(TicketDiscovery).where(TicketDiscovery.filed_ticket_id == finding.id)
+    ).one()
+    assert recorded in row.decision_reason
+    instance, stages = _stages(db_session, source)
+    assert parse_stage_map(instance, stages)["implement"] is StageStatus.PENDING
+
+
+def test_a_finding_amended_while_implement_is_due_again_needs_no_reason_to_reopen(
+    db_session, source
+):
+    finding, spec = _late(db_session, source)
+    instance, stages = _stages(db_session, source)
+    set_stage_status(source, instance, stages, "implement", StageStatus.PENDING)
+    db_session.commit()
+
+    assert _decide(db_session, spec, finding, "amend", criterion="C")["decision"] == "amend"
+
+
+def test_an_operator_may_amend_a_built_ticket_without_saying_what_it_breaks(db_session, source):
+    finding, _ = _late(db_session, source)
+
+    assert _decide(db_session, None, finding, "amend", criterion="C")["decision"] == "amend"
+
+
+def test_the_rounds_brief_states_the_rule_only_once_the_ticket_is_built(db_session, source):
+    _late(db_session, source)
+    instance, stages = _stages(db_session, source)
+    open_round(db_session, source, instance, stages, stages[-1])
+    built = latest_rework_context(db_session, source, "spec")
+    set_stage_status(source, instance, stages, "implement", StageStatus.PENDING)
+    open_round(db_session, source, instance, stages, stages[-1])
+    unbuilt = latest_rework_context(db_session, source, "spec")
+
+    assert "This ticket is built" in built and "`breaks`" in built
+    assert "This ticket is built" not in unbuilt

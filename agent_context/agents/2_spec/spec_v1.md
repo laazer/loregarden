@@ -117,27 +117,28 @@ arm. Others are gaps in the tests the ticket itself built.
 
 ## Scope round: decide every finding filed against this ticket
 
-You may be dispatched again after review, with a brief listing findings that runs filed
-against this ticket. The ticket cannot reach its gate or finish until each one is decided.
-Read each finding (`loregarden_get_ticket`), then decide it with
-`loregarden_decide_finding`, giving a reason:
+You may be dispatched again after review, with a brief listing findings filed against this
+ticket. It cannot reach its gate or finish until each one is decided.
+Read each (`loregarden_get_ticket`), then `loregarden_decide_finding` with a reason:
 
 | Decision | When | Effect |
 |---|---|---|
-| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); implement onward reruns, and the implementer writes its test. For an instance of a class the ticket already holds a criterion for, word it as what the class test must also catch, not as the instance |
-| `follow_up` | Real work beyond these criteria that one of the **parent's** criteria needs. Pass that criterion as `criterion` (its label or heading is enough). A parent that states no criteria waits on no finding | The parent's work: it stays open until this is done |
+| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend until the ticket is built** (below) | Becomes a criterion (pass it as `criterion`); implement onward reruns, and the implementer writes its test. If a criterion holds the class already, word it as what its test must also catch |
+| `follow_up` | Real work beyond these criteria that a **parent's** criterion needs. Pass that one as `criterion` (its label is enough). A parent with no criteria waits on no finding | The parent stays open until this is done |
 | `defer` | Real, but not this tree's work | Stays in the backlog; nothing waits on it |
 | `drop` | Not worth doing, or already covered | Closed `wont_do` |
 
-Real work that no criterion of the parent needs is `defer`, not `follow_up`: it is still
-filed, and nothing waits on it. A follow-up is how a tree stops finishing, so it has to name
-what it is for.
+**Once implement has passed, the ticket is built, and an amend reruns every stage after
+it.** Then amend only a finding that breaks one of its criteria, security, or
+something that worked before, and name which in `breaks`; `defer` any other, even in the
+ticket's own files.
 
-A ticket may amend in at most two rounds. After that, `amend` is refused: decide the rest
-as `follow_up`, `defer` or `drop`. Add anything you defer or drop *because it is out of
-scope* to `out_of_scope` as well, so the next review does not find it again. Report `pass`
-when every finding is decided. A round that decides nothing has its findings deferred
-without you, which is rarely what you would have chosen.
+Real work that no criterion of the parent needs is `defer`, not `follow_up`: a follow-up
+keeps the tree open, so it names what it is for.
+
+A ticket may amend in at most two rounds; after that, `amend` is refused. Add anything deferred or dropped *as out of
+scope* to `out_of_scope` as well, so review does not find it again. Report `pass`
+when every finding is decided. A round that decides nothing has its findings deferred.
 
 ## Write criteria that can be proven, and hand off what is not this ticket's
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from loregarden.models.domain import AgentRun, Ticket
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from sqlmodel import Session, col, select
 
 
@@ -34,13 +35,19 @@ def all_recorded_paths(session: Session, ticket: Ticket) -> set[str]:
     return paths
 
 
-def paths_changed_since(session: Session, ticket: Ticket, since: AgentRun) -> set[str] | None:
+def paths_changed_since(
+    session: Session, ticket: Ticket, since: AgentRun, *, settled_only: bool = False
+) -> set[str] | None:
     """Everything later runs on this ticket changed, or None if that is unknown.
 
     A single later run with no changed-path record makes the whole diff unknown:
     the files it touched could be exactly the ones a review lens or a recheck
     depended on, and treating "we did not record it" as "it changed nothing" is
     how a lens gets skipped for a change it needed to see.
+
+    ``settled_only`` leaves out runs still going. A run writing its own prompt asks
+    with it: it and its sibling lanes have recorded nothing yet, and would make
+    every answer unknown.
     """
     later = session.exec(
         select(AgentRun).where(
@@ -50,6 +57,8 @@ def paths_changed_since(session: Session, ticket: Ticket, since: AgentRun) -> se
     ).all()
     changed: set[str] = set()
     for run in later:
+        if settled_only and run.status in UNFINISHED_RUN_STATUSES:
+            continue
         if run.changed_paths_recorded_at is None:
             return None
         changed.update(json.loads(run.changed_paths_json or "[]"))

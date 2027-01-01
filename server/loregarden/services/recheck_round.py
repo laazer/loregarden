@@ -13,7 +13,11 @@ not. Its reject stands only on a prior finding it names unresolved
 (`finding_bar.rechecked`); anything new is recorded as not blocking.
 
 A lane that passed last time and re-runs because the rework touched what it read
-(`review_relens`) has no prior findings, so it reviews as before. The findings a
+(`review_relens`) has no prior findings to answer. It is told what it passed and
+asked to judge the diff since, not the whole change again (`_repeat_lines`): in the
+30 days to 2026-12-31 such lanes ran 346 times only to pass again, 39 hours, and 54
+times found something the rework had broken. So it still runs, and may still reject,
+on what changed. The findings a
 recheck round carries forward are the ones its own reject stood on: a first
 reject's complete blocking findings, or a recheck's unresolved ones.
 """
@@ -38,6 +42,7 @@ from loregarden.services.finding_bar import (
     settled_as_recorded,
 )
 from loregarden.services.recorded_paths import paths_changed_since
+from loregarden.services.spec_snapshot import run_spec_drift
 from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
@@ -110,31 +115,17 @@ def prior_findings(session: Session, ticket: Ticket, run: AgentRun) -> list[Prio
 
 
 def _changed_paths(session: Session, ticket: Ticket, since: AgentRun) -> list[str] | None:
-    """What runs after `since` changed, or None when one of them recorded nothing."""
-    changed = paths_changed_since(session, ticket, since)
+    """What finished runs after `since` changed, or None when one recorded nothing."""
+    changed = paths_changed_since(session, ticket, since, settled_only=True)
     return None if changed is None else sorted(changed)
 
 
-def recheck_context_lines(session: Session | None, ticket: Ticket, run: AgentRun) -> list[str]:
-    """The prompt section for a recheck round, or [] when `run` is not one."""
-    if session is None:
-        return []
-    priors = prior_findings(session, ticket, run)
-    previous = _previous_run(session, run) if priors else None
-    if previous is None:
-        return []
+def _diff_lines(session: Session, ticket: Ticket, previous: AgentRun) -> list[str]:
+    """The command for the diff since `previous`, and the files the runs since recorded."""
     head = resolve_head_sha(session, ticket)
     lines = [
-        "",
-        "## This is a recheck round",
-        "Your last run of this stage rejected the work on the findings below, and the work "
-        "has been reworked since. Answer one question per finding: did the rework resolve "
-        "it? You may reject only by naming one of these unresolved. Anything new you notice "
-        "goes in `findings` with `blocking: false` and a `disposition` (or file a ticket); "
-        "it does not send the work back in this round.",
-        "",
         f"The diff since your last run: `git diff {previous.start_head_sha or '<unknown>'}"
-        f"..{head or 'HEAD'}`.",
+        f"..{head or 'HEAD'}`."
     ]
     changed = _changed_paths(session, ticket, previous)
     if changed is None:
@@ -145,7 +136,75 @@ def recheck_context_lines(session: Session | None, ticket: Ticket, run: AgentRun
         lines.append(f"Files changed since: {shown}{more}.")
     else:
         lines.append("The runs since recorded no changed files.")
-    lines += ["", "Your prior findings:"]
+    return lines
+
+
+def _passed(session: Session, ticket: Ticket, stage: WorkflowStageDef, run: AgentRun) -> bool:
+    """Whether `run`'s report settled as a pass."""
+    settled, _ = settle_review(
+        parse_stage_report(run.stdout or ""),
+        agent_id=run.agent_id,
+        stage=stage,
+        priors=_rechecked_by(session, ticket, stage, run),
+    )
+    settled = settled_as_recorded(session, run.id, settled)
+    return settled is not None and settled.status == StageReportStatus.PASS
+
+
+def _repeat_lines(session: Session, ticket: Ticket, run: AgentRun) -> list[str]:
+    """The prompt section for a lane that passed its last run of this stage, else [].
+
+    [] too when that run recorded no commit: with no diff to point at, it reviews afresh.
+    """
+    stage = _review_lane(session, ticket, run)
+    previous = _previous_run(session, run) if stage is not None else None
+    if stage is None or previous is None or not previous.start_head_sha:
+        return []
+    if not _passed(session, ticket, stage, previous):
+        return []
+    lines = [
+        "",
+        "## You passed this work before: judge what changed since",
+        "Your last run of this stage passed. The work was then reworked for something else, "
+        "and files you read were among those changed. Do not review the whole change again. "
+        "Read the diff below, and the code that calls or depends on what it touches. Decide "
+        "whether your pass still holds. Reject for a defect the diff introduced or exposed. "
+        "Report anything about code the diff left alone with `blocking: false`, unless it is a "
+        "security hole. A record your stage must attach still has to be for the current commit.",
+        "",
+        *_diff_lines(session, ticket, previous),
+    ]
+    drift = run_spec_drift(session, ticket, previous)
+    if drift is not None and drift.criteria_added:
+        lines += [
+            "",
+            "These criteria were added or reworded since your pass. Judge them in full:",
+            *(f"- {criterion}" for criterion in drift.criteria_added),
+        ]
+    return lines
+
+
+def recheck_context_lines(session: Session | None, ticket: Ticket, run: AgentRun) -> list[str]:
+    """The prompt section for a lane that ran this stage before, or [] for its first run."""
+    if session is None:
+        return []
+    priors = prior_findings(session, ticket, run)
+    previous = _previous_run(session, run) if priors else None
+    if previous is None:
+        return _repeat_lines(session, ticket, run)
+    lines = [
+        "",
+        "## This is a recheck round",
+        "Your last run of this stage rejected the work on the findings below, and the work "
+        "has been reworked since. Answer one question per finding: did the rework resolve "
+        "it? You may reject only by naming one of these unresolved. Anything new you notice "
+        "goes in `findings` with `blocking: false` and a `disposition` (or file a ticket); "
+        "it does not send the work back in this round.",
+        "",
+        *_diff_lines(session, ticket, previous),
+        "",
+        "Your prior findings:",
+    ]
     for prior in priors:
         finding = prior.finding
         lines.append(

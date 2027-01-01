@@ -210,7 +210,14 @@ def test_a_round_before_the_gate_still_lets_spec_amend(db_session, source):
     instance, stages = _stages(db_session, source)
     assert next_executable_stage(stages, parse_stage_map(instance, stages)) == "spec"
 
-    _decide(db_session, _run(db_session, source, "spec", "s1"), finding, "amend", criterion="c")
+    _decide(
+        db_session,
+        _run(db_session, source, "spec", "s1"),
+        finding,
+        "amend",
+        criterion="c",
+        breaks="regression",
+    )
     db_session.refresh(source)
     assert load_criteria(source.acceptance_criteria_json)[-1] == "c"
 
