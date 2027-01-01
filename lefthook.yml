@@ -19,7 +19,7 @@
 # by it only when a hook is not parallel.)
 #
 # pre-push — the CI jobs, with the test runners narrowed, one after the other:
-#   - signed-commits, then server-/client-prerequisites: seconds, no capacity
+#   - signed-commits, then each suite's prerequisites: seconds, no capacity
 #     lease. The first job to fail ends the push (`piped`).
 #   - server-tests: ruff check, ruff format --check (full), then pytest on the
 #     test files that reach the pushed changes through the import graph
@@ -123,6 +123,11 @@ pre-commit:
             # for, and a gate that examined nothing exits 0.
             glob: "{AGENTS.md,lefthook.yml,.lefthook/scripts/*,server/loregarden/**/*.py,server/tests/**/*.py,client/src/**/*.{ts,tsx,css,json}}"
             run: bash .lefthook/scripts/registry-checks.sh {staged_files}
+          - name: threshold-docs
+            # Generated threshold blocks are read-only at hook time; recovery is
+            # explicit so a commit cannot silently rewrite its own worktree.
+            glob: "{AGENTS.md,CLAUDE.md,docs/thresholds.md,agent_context/**/*.md,server/loregarden/services/thresholds/**/*.py,scripts/generate_threshold_docs.py}"
+            run: bash .lefthook/scripts/server_python.sh scripts/generate_threshold_docs.py --check
           - name: py-review
             # Python (Ruff, server/pyproject.toml)
             # Python outside server/ that the gates own: Claude Code hooks, the gate
@@ -194,6 +199,10 @@ pre-commit:
             # Python copies of a shared mechanism outside its one home
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_one_home_check.py {staged_files}
+          - name: py-ast-union-loop
+            # Inline AST unions allocate on every loop iteration
+            glob: "{server/tests/**/*.py,.lefthook/scripts/**/*.py}"
+            run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_ast_union_loop_check.py {staged_files}
           - name: py-clone
             # Python code that already exists elsewhere in the source root (jscpd, 6 lines)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
@@ -275,7 +284,7 @@ pre-push:
       # Every pushed commit is signed
       use_stdin: true
       run: bash .lefthook/scripts/signed-commits.sh
-    # Then whether each suite can start at all, before anything queues. Same
+    # Then whether the server suite can start at all, before it queues. Same
     # glob and skip as the suite it asks for, so a suite that will not run asks
     # for nothing.
     - name: server-prerequisites
@@ -284,13 +293,7 @@ pre-push:
       skip:
         - run: bash .lefthook/scripts/staged-push.sh server-prerequisites
       run: bash .lefthook/scripts/push-prerequisites.sh server-tests
-    - name: client-prerequisites
-      # Client tests: node and client/node_modules
-      glob: &client_tests_glob "client/**/*.{ts,tsx,js,jsx,json}"
-      skip:
-        - run: bash .lefthook/scripts/staged-push.sh client-prerequisites
-      run: bash .lefthook/scripts/push-prerequisites.sh client-tests
-    # Each runs under a host-capacity lease (capacity-run.sh), so pushes from
+    # Each runs under a host-capacity lease wrapper, so pushes from
     # every repo on this machine queue instead of piling on; the grant sets the
     # worker count. `interactive` hands the terminal to the wrapper's
     # proceed/retry/stop prompt when the ledger cannot be reached.
@@ -316,6 +319,13 @@ pre-push:
         bash .lefthook/scripts/capacity-run.sh "pre-push server-tests"
         --footprint heavy --workspace loregarden
         -- bash .lefthook/scripts/server-tests.sh
+    # Then whether the client suite can start at all, before it queues.
+    - name: client-prerequisites
+      # Client tests: node and client/node_modules
+      glob: &client_tests_glob "client/**/*.{ts,tsx,js,jsx,json}"
+      skip:
+        - run: bash .lefthook/scripts/staged-push.sh client-prerequisites
+      run: bash .lefthook/scripts/push-prerequisites.sh client-tests
     # `stack` (2 cpus / 4 GB), not `heavy`: it fits beside a heavy server suite
     # more often, and a ~30s jest run once waited out a 15-45 minute one. Measured 2026-10-03, full run:
     # 83s at 4 workers, 132s at 2, peak 2.6-2.9 GB; at 2 workers beside a full

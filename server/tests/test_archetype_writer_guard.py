@@ -58,6 +58,8 @@ WHAT A WRONG IMPLEMENTATION WOULD LOOK LIKE, and the row that kills each:
 from __future__ import annotations
 
 import ast
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 from collections.abc import Callable
 from pathlib import Path
 
@@ -287,7 +289,7 @@ def _sentence_sites() -> list[tuple[str, str]]:
         tree = ast.parse(source)
         enclosing: dict[ast.AST, str] = {}
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if isinstance(node, _FUNCTION_NODES):
                 for child in ast.walk(node):
                     enclosing.setdefault(child, node.name)
         for node in ast.walk(tree):
@@ -316,11 +318,7 @@ def test_both_writers_raise_it_through_one_shared_predicate():
     (module, holder) = _sentence_sites()[0]
     source = (SOURCE_ROOT / module).read_text()
     tree = ast.parse(source)
-    functions = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    }
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, _FUNCTION_NODES)}
     if holder == "<module>":
         # The sentence is a module-level constant; the predicate is the one
         # function that reads it.

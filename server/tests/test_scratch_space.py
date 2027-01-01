@@ -16,12 +16,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from loregarden.services import scratch_space_invariant as inv
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import OWN_CHECKOUT_ROOT
+from tests.scratch_d5 import assert_d5, watch_free_mib
 
 # The scripts under test are this branch's copies: a branch that changes either of
 # them is asserting about its own change, and REPO_ROOT follows
@@ -32,7 +34,7 @@ SERVER_TESTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "server-tests.sh"
 
 def _run(*args: str, repo: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["python3", str(SCRATCH), *args],
+        [sys.executable, str(SCRATCH), *args],
         capture_output=True,
         text=True,
         check=False,
@@ -92,12 +94,11 @@ def test_a_volume_short_of_the_measured_need_is_reported_as_enospc(tmp_path: Pat
         str(free * 2),
         repo=repo,
     )
-    done = _run("check", "--repo", str(repo), "--path", str(tmp_path), repo=repo)
+    with watch_free_mib(tmp_path) as observed:
+        done = _run("check", "--repo", str(repo), "--path", str(tmp_path), repo=repo)
     assert done.returncode == 1
-    assert "NO SPACE" in done.stderr
-    assert str(tmp_path) in done.stderr
-    assert "free" in done.stderr
-    assert "reap-pytest-temps.sh" in done.stderr
+    recorded_need = free * 2
+    assert_d5(done.stderr, tmp_path, recorded_need, 1, observed)
 
 
 def test_the_run_removes_its_own_temp_root_and_says_when_it_could_not() -> None:
@@ -273,6 +274,60 @@ def test_a_finished_default_basetemp_counts_as_reclaimable(tmp_path, monkeypatch
         os.utime(root, (an_hour_ago, an_hour_ago))
 
     assert inv.abandoned_roots(str(volume), time.time()) == [finished]
+
+
+def test_abandoned_roots_count_haste_map_perf_cache_and_unowned_land_verify(
+    tmp_path, monkeypatch
+) -> None:
+    """AC6: the invariant matcher is the reaper registry, not the old three globs.
+
+    Live land-verify holders stamp OWNER_FILE via make_holder, not owner.pid.
+    """
+    from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
+    from loregarden.services.temp_holders import make_holder
+
+    volume = tmp_path / "scratch"
+    volume.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(volume))
+    jest = volume / "jest_dx"
+    haste = jest / "haste-map-stale"
+    perf = jest / "perf-cache-stale"
+    land = volume / "loregarden-land-verify-unowned"
+    for path in (haste, perf):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    land.mkdir(parents=True)
+    live = make_holder(LAND_VERIFY_HOLDER_PREFIX)
+    two_days_ago = time.time() - 2 * 24 * 3600
+    for path in (haste, perf, land, live):
+        os.utime(path, (two_days_ago, two_days_ago))
+
+    found = set(inv.abandoned_roots(str(volume), time.time()))
+    assert haste in found
+    assert perf in found
+    assert land in found
+    assert live not in found, "BREAK: owner.pid-only liveness misses a live land-verify holder"
+
+
+def test_the_invariant_reports_a_short_volume_holding_an_abandoned_haste_map(
+    tmp_path, monkeypatch
+) -> None:
+    ledger = tmp_path / "ledger.jsonl"
+    volume = tmp_path / "scratch"
+    jest = volume / "jest_dx"
+    jest.mkdir(parents=True)
+    haste = jest / "haste-map-abandoned"
+    haste.write_bytes(b"x")
+    two_days_ago = time.time() - 2 * 24 * 3600
+    os.utime(haste, (two_days_ago, two_days_ago))
+    ledger.write_text(
+        json.dumps({"at": time.time(), "volume": str(volume), "bytes": 8 << 30}) + "\n"
+    )
+    monkeypatch.setattr(inv, "_ledger_path", lambda: ledger)
+    monkeypatch.setattr(inv, "_free_bytes", lambda volume: 100 << 20)
+    violations = inv.scratch_volumes_hold_a_suite(None)
+    assert [v.subject_id for v in violations] == [str(volume)]
+    assert "1 abandoned run temp" in violations[0].detail
 
 
 def test_a_stale_jest_cache_counts_and_a_fresh_one_does_not(tmp_path) -> None:

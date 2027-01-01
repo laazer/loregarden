@@ -825,7 +825,7 @@ def select(repo: Path, paths: list[str]) -> list[Path]:
     changed — the tests that name it or a script reaching it."""
     changes = classify(repo, paths)
     if not _needs_graph(changes):
-        return sorted(changes.tests)
+        return _pin_threshold_block_test(repo, sorted(changes.tests), paths)
     graph = build_graph(repo / "server" / PACKAGE, repo / "server" / "tests")
     return sorted(_without_client_tests(_select(repo, changes, graph), paths, changes))
 
@@ -976,7 +976,8 @@ def run_first(repo: Path, paths: list[str], limit: int | None = None) -> list[Pa
     for test, hops in _source_readers(changes, graph).items():
         selected[test] = min(hops, selected.get(test, hops))
     selected = _without_client_tests(selected, paths, changes)
-    return sorted(selected, key=lambda test: (selected[test], test))
+    ordered = sorted(selected, key=lambda test: (selected[test], test))
+    return _pin_threshold_block_test(repo, ordered, paths)
 
 
 def _without_client_tests(
@@ -992,6 +993,30 @@ def _without_client_tests(
         return selected
     kept = {test: hops for test, hops in selected.items() if not needs_client_modules(test)}
     return kept | dict.fromkeys(changes.tests, 0)
+
+
+_THRESHOLD_BLOCK_TEST = Path("server/tests/" + "test_threshold" + "_docs.py")
+_THRESHOLD_BLOCK_PATHS = frozenset(
+    {
+        "AGENTS.md",
+        "CLAUDE.md",
+        "agent_context/agents/common_assets/test_selection_v1.md",
+        "agent_context/agents/common_assets/ux_surfaces_v1.md",
+        "agent_context/agents/common_assets/motion_v1.md",
+        "server/loregarden/services/thresholds/registry.py",
+        "server/loregarden/services/thresholds/render.py",
+        "scripts/generate_threshold_docs.py",
+        "docs/thresholds.md",
+    }
+)
+
+
+def _pin_threshold_block_test(repo: Path, selected: list[Path], paths: list[str]) -> list[Path]:
+    """Put generated-block coverage first for every block-producing change."""
+    if not _THRESHOLD_BLOCK_PATHS.intersection(paths):
+        return selected
+    target = repo / _THRESHOLD_BLOCK_TEST
+    return [target, *[path for path in selected if path != target]]
 
 
 def _write_run_first(out: Path | None, repo: Path, tests: list[Path]) -> None:
@@ -1044,6 +1069,7 @@ def _budgeted(
             file=sys.stderr,
         )
         return sample
+    selected = _pin_threshold_block_test(repo, selected, paths)
     kept = selected[:budget]
     if len(kept) < len(selected):
         print(

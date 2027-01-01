@@ -64,14 +64,12 @@ def make_holder(prefix: str) -> Path:
     try:
         claim = ClaimIdentity.current()
     except BootIdentityUnavailable as exc:
-        logger.warning("%s has no owner file, so no sweep will remove it: %s", holder, exc)
+        (holder / "owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+        logger.warning("%s has no claim identity; falling back to owner.pid: %s", holder, exc)
         return holder
     if not claim.birth:
-        logger.warning(
-            "%s has no owner file, so no sweep will remove it: ps did not give this "
-            "process's start time",
-            holder,
-        )
+        (holder / "owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+        logger.warning("%s has no process start time; falling back to owner.pid", holder)
         return holder
     (holder / OWNER_FILE).write_text(json.dumps(claim_fields(claim)), encoding="utf-8")
     return holder

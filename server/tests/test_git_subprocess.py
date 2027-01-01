@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
+_COMMAND_NODES = (ast.List, ast.Tuple)
+
 import loregarden
 import pytest
 from loregarden.agents.cli_invocation import CliInvocation, invocation_env
@@ -258,7 +260,7 @@ def _gh_argv_sites(source: str) -> list[int]:
     return [
         node.lineno
         for node in ast.walk(parse_source(source))
-        if isinstance(node, ast.List | ast.Tuple)  # py-org: allow-isinstance — AST node type
+        if isinstance(node, _COMMAND_NODES)  # py-org: allow-isinstance — AST node type
         and node.elts
         and isinstance(node.elts[0], ast.Constant)  # py-org: allow-isinstance — AST node type
         and node.elts[0].value == "gh"

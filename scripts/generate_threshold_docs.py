@@ -33,7 +33,13 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(_ROOT / "server"))
 
-from managed_block import read_lines, refuse_symlink, split_block, write_lines  # noqa: E402
+from managed_block import (  # noqa: E402
+    RefusedError,
+    read_lines,
+    refuse_symlink,
+    split_block,
+    write_lines,
+)
 
 from loregarden.services.thresholds.documents import SOURCE_DOCS  # noqa: E402
 from loregarden.services.thresholds.registry import THRESHOLDS  # noqa: E402
@@ -62,6 +68,8 @@ def write_document(root: Path, row, *, check: bool) -> tuple[bool, str]:
     if expected is None:
         return False, ""
     target = root / row.path
+    if not target.is_file():
+        return True, f"stale: {row.path} (missing)"
     refuse_symlink(target)
     original, newline = read_lines(target)
     rest, existing = split_block(original, BLOCK_BEGIN, BLOCK_END, path=target)
@@ -91,13 +99,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
+    if args.check:
+        print("checking generated threshold documents (read-only)")
     stale = 0
     for row in SOURCE_DOCS:
-        changed, message = write_document(root, row, check=args.check)
+        try:
+            changed, message = write_document(root, row, check=args.check)
+        except RefusedError as exc:
+            if not args.check:
+                raise
+            print(f"stale: {row.path} (malformed managed block: {exc})")
+            stale += 1
+            continue
         if message:
             print(message)
         if changed and args.check:
             stale += 1
+    if stale:
+        print(
+            "generated threshold documents are stale; recover with "
+            "scripts/generate_threshold_docs.py"
+        )
+    elif args.check:
+        print("generated threshold documents are current")
     return 1 if stale else 0
 
 

@@ -26,6 +26,8 @@ source "$SCRIPT_DIR/test-count-guard.sh"
 source "$SCRIPT_DIR/test-prerequisites.sh"
 # shellcheck source=push-base.sh
 source "$SCRIPT_DIR/push-base.sh"
+# shellcheck source=pytest-temp-reap.sh
+source "$SCRIPT_DIR/pytest-temp-reap.sh"
 
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CLIENT_ROOT="$ROOT/client"
@@ -33,6 +35,12 @@ CLIENT_ROOT="$ROOT/client"
 cd "$CLIENT_ROOT"
 
 require_client_modules
+
+reap_scratch_temps "${TMPDIR:-/tmp}"
+if ! bash "$ROOT/.lefthook/scripts/server_python.sh" "$ROOT/.lefthook/scripts/scratch_space.py" check \
+  --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
+  exit 69
+fi
 
 # A private temp root for this run, holding the one file jest's own reporter
 # records its suite count in. Removed on exit, never the progress file, and

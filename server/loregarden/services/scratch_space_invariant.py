@@ -22,15 +22,17 @@ the volume and the reaper.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
-import os
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 from loregarden.config import settings
 from loregarden.models.domain import InvariantReentry
@@ -43,10 +45,12 @@ LEDGER = "loregarden-scratch-runs.jsonl"
 KEEP_DAYS = 30
 DAY = 24 * 3600
 REAPER = Path(".lefthook/scripts/reap-pytest-temps.sh")
+MATCHER = Path(__file__).resolve().parents[3] / ".lefthook" / "scripts" / "scratch_reaper.py"
 #: Mirrors LOREGARDEN_PYTEST_TEMP_STALE_MINUTES's default in pytest-temp-reap.sh.
 STALE_MINUTES = 30
 #: Mirrors LOREGARDEN_JEST_CACHE_STALE_MINUTES's default in pytest-temp-reap.sh.
 JEST_CACHE_STALE_MINUTES = 1440
+_MATCHER: ModuleType | None = None
 
 
 def _ledger_path() -> Path | None:
@@ -98,118 +102,29 @@ def _free_bytes(volume: str) -> int | None:
         return None
 
 
+def _matcher() -> ModuleType:
+    """The hook reaper module: one family registry for repair and for this pass."""
+    global _MATCHER
+    if _MATCHER is not None:
+        return _MATCHER
+    spec = importlib.util.spec_from_file_location("scratch_reaper", MATCHER)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"scratch reaper matcher is missing at {MATCHER}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    _MATCHER = module
+    return module
+
+
 def abandoned_roots(volume: str, now: float) -> list[Path]:
-    """Run temps on ``volume`` this pass may remove: the reaper's rule, read in Python.
+    """Run temps on ``volume`` this pass may remove: the reaper's registry.
 
-    A root whose stamped owner is alive is a run in progress, and an unstamped
-    one may belong to a run that has not stamped yet; both are left alone. Same
-    rule as `.lefthook/scripts/pytest-temp-reap.sh`, which is what actually
-    removes them — including the two roots that filled this machine's volume on
-    2026-12-15: pytest's default `pytest-of-*/pytest-N` basetemps, which pytest
-    prunes only to its last three, and jest's `jest_dx` transform caches. If
-    this read were narrower than the reaper, the invariant would stay silent on
-    a volume the repair could still free, which is the state it exists to catch.
+    Same matcher as `.lefthook/scripts/scratch_reaper.py`, which the hooks
+    call. If this read were narrower than the reaper, the invariant would stay
+    silent on a volume the repair could still free.
     """
-    try:
-        candidates = sorted(Path(volume).glob("loregarden-pytest-*"))
-    except OSError as exc:
-        logger.warning("scratch space: cannot list run temps on %s: %s", volume, exc)
-        return []
-    abandoned = []
-    for root in candidates:
-        if not root.is_dir():
-            continue
-        owner = root / "owner.pid"
-        if owner.is_file():
-            try:
-                pid = int(owner.read_text(encoding="utf-8").strip() or 0)
-            except (OSError, ValueError):
-                pid = 0
-            if pid > 0 and _alive(pid):
-                continue
-        else:
-            try:
-                age = now - root.stat().st_mtime
-            except OSError:  # removed under us by the reaper or another run
-                continue
-            if age <= STALE_MINUTES * 60:
-                continue
-        abandoned.append(root)
-    abandoned.extend(_finished_default_basetemps(volume, now))
-    abandoned.extend(_stale_jest_caches(volume, now))
-    return abandoned
-
-
-def _finished_default_basetemps(volume: str, now: float) -> list[Path]:
-    """pytest's own `pytest-of-<user>/pytest-N` roots the reaper may remove.
-
-    The run pytest is writing now is the one its `current` symlink points at;
-    every other root older than the staleness window belongs to a finished run.
-    """
-    found: list[Path] = []
-    try:
-        parents = sorted(Path(volume).glob("pytest-of-*"))
-    except OSError as exc:
-        logger.warning("scratch space: cannot list pytest basetemps on %s: %s", volume, exc)
-        return []
-    for parent in parents:
-        if not parent.is_dir():
-            continue
-        current = ""
-        link = parent / "current"
-        try:
-            if link.is_symlink():
-                current = Path(os.readlink(link)).name
-        except OSError as exc:
-            logger.warning("scratch space: cannot read %s: %s", link, exc)
-        try:
-            roots = sorted(parent.glob("pytest-[0-9]*"))
-        except OSError as exc:
-            logger.warning("scratch space: cannot list %s: %s", parent, exc)
-            continue
-        for root in roots:
-            if not root.is_dir() or root.name == current:
-                continue
-            if not _older_than(root, STALE_MINUTES, now):
-                continue
-            found.append(root)
-    return found
-
-
-def _stale_jest_caches(volume: str, now: float) -> list[Path]:
-    """Jest transform caches the reaper may drop; they regenerate on the next run."""
-    try:
-        caches = sorted((Path(volume) / "jest_dx").glob("jest-transform-cache-*"))
-    except OSError as exc:
-        logger.warning("scratch space: cannot list jest caches on %s: %s", volume, exc)
-        return []
-    return [
-        cache
-        for cache in caches
-        if cache.is_dir() and _older_than(cache, JEST_CACHE_STALE_MINUTES, now)
-    ]
-
-
-def _older_than(path: Path, minutes: int, now: float) -> bool:
-    try:
-        return now - path.stat().st_mtime > minutes * 60
-    # silent-ok: a root removed under us by the reaper or a concurrent run is
-    # already reclaimed, which is the same answer as 'nothing to free here'.
-    except OSError:
-        return False
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:  # silent-ok: a gone pid is the answer, not a failure
-        return False
-    except PermissionError:  # alive, owned by another user
-        return True
-    except OSError as exc:
-        logger.warning("scratch space: cannot tell whether pid %s is alive: %s", pid, exc)
-        return True
-    return True
+    return list(_matcher().abandoned_roots(volume, now))
 
 
 def scratch_volumes_hold_a_suite(session: Session) -> list[Violation]:  # noqa: ARG001 — filesystem state

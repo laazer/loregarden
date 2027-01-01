@@ -60,6 +60,8 @@ from collections import Counter
 from functools import cache
 from importlib import import_module
 from pathlib import Path
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -353,7 +355,7 @@ def _sites_in(source: str, module: str) -> list[Site]:
             kind = "patch" if _settings_base(node.func) == "object" else "read"
         if kind is not None:
             found.append(Site(module, func, kind, node.lineno))
-        inner = node.name if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) else func
+        inner = node.name if isinstance(node, _FUNCTION_NODES) else func
         for child in ast.iter_child_nodes(node):
             walk(child, inner)
 

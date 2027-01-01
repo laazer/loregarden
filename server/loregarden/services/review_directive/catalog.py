@@ -300,6 +300,13 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
         (QA,),
     ),
     _job(
+        "threshold-docs",
+        "scripts/generate_threshold_docs.py --check",
+        "generated threshold blocks are present, well-formed, and current",
+        "whether the generated values are semantically correct",
+        (QA,),
+    ),
+    _job(
         "py-review",
         "py-review.sh",
         "ruff lint and import order on staged Python",
@@ -389,6 +396,13 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
         "a copy of a shared mechanism outside its one home",
         f"a second mechanism for one idea, written differently, {_PY_ONLY}",
         (ARCH,),
+    ),
+    _job(
+        "py-ast-union-loop",
+        "py_ast_union_loop_check.py",
+        "Python AST node-type unions inside for, async-for, or while bodies",
+        "Python AST unions outside loops, annotations, and non-AST unions",
+        (QA,),
     ),
     _job(
         "py-clone",

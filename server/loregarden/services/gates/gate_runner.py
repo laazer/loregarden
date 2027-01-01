@@ -601,6 +601,32 @@ def _stale_documents(session: Session, ticket: Ticket, repo_root: Path) -> GateR
     )
 
 
+def _stale_generated_threshold_docs(repo_root: Path) -> GateRunResult | None:
+    """Refuse a transition before commands can run against stale generated blocks."""
+    generator = repo_root / "scripts" / "generate_threshold_docs.py"
+    if not generator.is_file():
+        return None
+    result = subprocess.run(
+        [sys.executable, str(generator), "--check", "--root", str(repo_root)],
+        cwd=str(repo_root),
+        env=scrubbed_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
+    if result.returncode == 0:
+        logger.info("generated threshold documents: %s", output or "current")
+        return None
+    return GateRunResult(
+        ok=False,
+        outcome=GateOutcome.FAILED,
+        message=output
+        or "generated threshold document check failed; recover with "
+        "scripts/generate_threshold_docs.py",
+    )
+
+
 def run_transition_gates(
     session: Session,
     profile: OrchestrationProfile,
@@ -640,7 +666,9 @@ def run_transition_gates(
     # would need: the freshness check costs one `git ls-files` and refuses on
     # the control plane's own rows, so paying for the machine first would be
     # queueing for a gate that may never run (lg-code-knowledge-1189 AC7).
-    stale = _stale_documents(session, ticket, repo_root)
+    stale = _stale_generated_threshold_docs(repo_root) or _stale_documents(
+        session, ticket, repo_root
+    )
     if stale is not None:
         return stale
 

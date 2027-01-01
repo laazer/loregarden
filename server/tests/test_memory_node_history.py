@@ -8,6 +8,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import loregarden
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, WorkItemType
@@ -438,7 +440,7 @@ def _writer_sites() -> set[tuple[str, str]]:
     for relative in _WRITER_MODULES:
         tree = ast.parse((root / relative).read_text())
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if not isinstance(node, _FUNCTION_NODES):
                 continue
             for inner in ast.walk(node):
                 if not isinstance(inner, ast.Call):

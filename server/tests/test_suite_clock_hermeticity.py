@@ -33,6 +33,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+_CONTROL_FLOW_NODES = (ast.Break, ast.Return)
+
 import pytest
 from tests.source_ast import parse_source
 
@@ -394,7 +396,7 @@ def _polls(loop: ast.stmt) -> bool:
             return True
         case _:
             return any(
-                isinstance(node, ast.Break | ast.Return)  # py-org: allow-isinstance
+                isinstance(node, _CONTROL_FLOW_NODES)  # py-org: allow-isinstance
                 for node in ast.walk(loop)
             )
 

@@ -12,6 +12,9 @@ committed block is current.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,10 +33,10 @@ from loregarden.services.thresholds.render import (
     render_threshold_block,
     stale_documents,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.threshold_fixtures import doc, write
 
-REPO = Path(REPO_ROOT)
+REPO = Path(OWN_CHECKOUT_ROOT)
 
 #: The two documents an agent reads straight out of the worktree, so the two
 #: that must carry a generated footnote rather than a placeholder.
@@ -125,6 +128,91 @@ def test_a_prompt_rendered_document_is_in_placeholder_mode():
 def test_generated_block_is_current():
     """AC10: fails on a hand-edited block in any document that carries one."""
     assert stale_documents(REPO) == (), stale_documents(REPO)
+
+
+def test_generator_check_is_read_only_and_names_every_stale_document(tmp_path):
+    """AC3: the boundary check refuses drift without repairing it.
+
+    Mutation killer: invoking the generator without ``--check`` or swallowing
+    its non-zero result would either rewrite the fixture or report success.
+    """
+    generated_paths = (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/thresholds.md",
+        "agent_context/agents/common_assets/test_selection_v1.md",
+        "agent_context/agents/common_assets/ux_surfaces_v1.md",
+        "agent_context/agents/common_assets/motion_v1.md",
+    )
+    for rel in generated_paths:
+        destination = tmp_path / rel
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / rel, destination)
+    (tmp_path / "server").symlink_to(REPO / "server", target_is_directory=True)
+    target = tmp_path / THRESHOLDS_DOC
+    target.parent.mkdir(parents=True, exist_ok=True)
+    original = (REPO / THRESHOLDS_DOC).read_text(encoding="utf-8")
+    target.write_text(original.replace("registered rows", "hand edited rows", 1), encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "scripts/generate_threshold_docs.py"),
+            "--check",
+            "--root",
+            str(tmp_path),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert f"stale: {THRESHOLDS_DOC}" in result.stdout
+    assert "scripts/generate_threshold_docs.py" in (result.stdout + result.stderr)
+    assert target.read_text(encoding="utf-8") == original.replace(
+        "registered rows", "hand edited rows", 1
+    )
+
+
+def test_generator_check_names_malformed_document_and_recovery_command(tmp_path):
+    """AC3: malformed managed blocks are actionable gate failures, not tracebacks."""
+    (tmp_path / "server").symlink_to(REPO / "server", target_is_directory=True)
+    (tmp_path / "AGENTS.md").write_text(
+        f"# Fixture\n\n{BLOCK_BEGIN}\nmissing end marker\n", encoding="utf-8"
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "scripts/generate_threshold_docs.py"),
+            "--check",
+            "--root",
+            str(tmp_path),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "AGENTS.md" in output
+    assert "scripts/generate_threshold_docs.py" in output
+    assert "Traceback" not in output
+
+
+def test_lefthook_declares_the_read_only_generator_gate():
+    """AC3: pre-commit must run the same cheap check as the transition gate.
+
+    Mutation killer: adding only the transition check leaves ordinary commits
+    able to create the stale state.
+    """
+    hook = (REPO / "lefthook.yml").read_text(encoding="utf-8")
+    assert "generate_threshold_docs.py" in hook
+    assert "--check" in hook
 
 
 @pytest.mark.parametrize("path", [*READ_IN_TREE_DOCS, THRESHOLDS_DOC])

@@ -803,6 +803,25 @@ def test_a_fix_committed_on_the_branch_while_it_waits_is_staged_instead_of_the_a
     assert "ci-repair.txt" in _staged_names(repo, entry.staged_sha)
 
 
+def test_a_tree_head_only_commit_is_reported_not_adopted(session, workspace, repo, github, entry):
+    """AC5/AC6: staging warns about a PR-head-only commit and keeps its source authoritative.
+
+    Mutation killer: reusing the old adoption branch makes the warning vanish
+    and silently carries an unowned PR-head commit into the integration tree.
+    """
+    admitted = entry.head_sha
+    head_only = commit_file(repo, "publish/integration/lg-1", "head-only.txt", "not owned")
+    assert head_only != admitted
+
+    assert not MergeQueueLoop(session, workspace, github)._trees_branch_head(entry)
+    session.refresh(entry)
+
+    assert entry.head_sha == admitted
+    assert entry.state is MergeQueueState.QUEUED
+    assert "head-only.txt" in entry.detail or head_only[:12] in entry.detail
+    assert "adopted" not in entry.detail
+
+
 def test_a_branch_whose_tip_cannot_be_read_holds_the_entry_instead_of_staging_it(
     session, workspace, repo, github, entry
 ):

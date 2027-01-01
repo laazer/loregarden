@@ -70,6 +70,7 @@ WRITER_OWNED_KINDS: Mapping[str, str] = MappingProxyType(
         ArtifactKind.EVIDENCE.value: "loregarden.services.evidence",
         ArtifactKind.FIX_COVERAGE.value: "loregarden.services.fix_coverage",
         ArtifactKind.UX_ANSWERS.value: "loregarden.services.ux_answers",
+        ArtifactKind.VISUAL_QA_RESULT.value: "loregarden_record_visual_qa_result",
         ArtifactKind.HANDOFF.value: "loregarden.services.handoff_writer",
         UnresolvedArtifactKind.OPEN.value: "loregarden.services.unresolved_ledger",
         UnresolvedArtifactKind.WAIVER.value: "loregarden.services.unresolved_ledger",
@@ -101,6 +102,7 @@ _INSTEAD: Mapping[str, str] = MappingProxyType(
             "loregarden_record_visual_qa_result with a built_surface block for the as-built "
             "amendment of one"
         ),
+        ArtifactKind.VISUAL_QA_RESULT.value: "loregarden_record_visual_qa_result",
         ArtifactKind.HANDOFF.value: "loregarden_write_handoff",
         UnresolvedArtifactKind.OPEN.value: (
             "no tool — the unresolved ledger is written by the stage report it reads"
