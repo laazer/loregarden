@@ -328,12 +328,15 @@ class MergeQueueLoop:
         # otherwise fail the entry before the push that fixed it was ever seen,
         # and a retry would stage the same stale head again (laazer/loregarden#879).
         lease: str | None = None
+        overwrote: str | None = ""
         if author_owns_head(entry):
             lease = self._authors_head(entry)
             if lease is None:
                 return False
-        elif not self._trees_branch_head(entry):
-            return False
+        else:
+            overwrote = self._trees_branch_head(entry)
+            if overwrote is None:
+                return False
         staged = self.cut(entry, message)
         unpushable = self._unpushable(entry, staged)
         if unpushable is not None:
@@ -375,7 +378,7 @@ class MergeQueueLoop:
             testing_started_at=utcnow(),
             checks_json="[]",
             detail=f"staged {staged.sha[:12]} on {entry.base_branch} {staged.base_sha[:12]}; "
-            "waiting for its checks",
+            "waiting for its checks" + (f"; {overwrote}" if overwrote else ""),
         ):
             return self._gone(entry, "after its staged commit was pushed")
         self.report.actions.append(f"PR #{entry.pr_number}: staged {staged.sha[:12]}")
@@ -431,56 +434,51 @@ class MergeQueueLoop:
         self.report.actions.append(f"PR #{entry.pr_number}: withdrawn, the diff is empty")
         return True
 
-    def _trees_branch_head(self, entry: MergeQueueEntry) -> bool:
-        """Report PR-head commits the queue would overwrite; never adopt them.
+    def _trees_branch_head(self, entry: MergeQueueEntry) -> str | None:
+        """What staging overwrites on a tree's PR head ("" for nothing); None when held.
 
-        The integration branch remains authoritative. Compare the current
-        publish head with the last head the queue or publisher owned and leave
-        any head-only commits for the operator to inspect.
+        The integration branch is the candidate. A tip that moved while the
+        entry waited is adopted and staged next cycle (lg-carry-product-3349).
+        Commits only the PR head has are reported, never adopted, and never a
+        reason to wait: nothing that removes them runs while the entry is held,
+        so holding on them stops every entry behind it too.
         """
         comparison = compare_tree_publish_head(self.repo_root, entry)
-        if comparison.error and not comparison.source_tip:
-            self._hold(
-                entry,
-                MergeQueueState.STAGING,
-                when="while its branch could not be read",
-                state=MergeQueueState.QUEUED,
-                attempts=entry.attempts + 1,
-                detail=comparison.error,
-            )
-            return False
         if comparison.error:
             self._hold(
                 entry,
                 MergeQueueState.STAGING,
-                when="while its publish head history could not be read",
+                when="while its branch and PR head could not be read",
                 state=MergeQueueState.QUEUED,
                 attempts=entry.attempts + 1,
                 detail=comparison.error,
             )
-            return False
-        if not comparison.warning:
-            return True
-        detail = f"{comparison.warning}; keeping {entry.source_branch} authoritative and retrying staging"
-        if comparison.source_moved:
-            detail += f"; {entry.source_branch} moved to {comparison.source_tip[:12]}"
-        expected_state = (
-            MergeQueueState.STAGING if entry.state is MergeQueueState.STAGING else entry.state
+            return None
+        tip = comparison.source_tip
+        if tip != entry.head_sha:
+            if transition(
+                self.session,
+                entry,
+                MergeQueueState.STAGING,
+                state=MergeQueueState.QUEUED,
+                wait=MergeQueueWait.NONE,
+                head_sha=tip,
+                detail=f"{entry.source_branch} moved to {tip[:12]} while it waited; "
+                "staging that instead",
+            ):
+                self.report.actions.append(f"PR #{entry.pr_number}: adopted {tip[:12]}")
+            else:
+                self._gone(entry, "while adopting its branch's tip")
+            return None
+        if not comparison.overwrites:
+            return ""
+        note = (
+            f"overwrites commits only {entry.pr_head_branch} had, "
+            f"{entry.source_branch} being authoritative: {comparison.overwrites}"
         )
-        if transition(
-            self.session,
-            entry,
-            expected_state,
-            state=MergeQueueState.QUEUED,
-            wait=MergeQueueWait.NONE,
-            head_sha=comparison.source_tip if comparison.source_moved else entry.head_sha,
-            detail=detail,
-        ):
-            logger.info("Merge queue: PR #%s found unowned publish-head commits", entry.pr_number)
-            self.report.actions.append(f"PR #{entry.pr_number}: {comparison.warning}")
-        else:
-            self._gone(entry, "while adopting its branch's tip")
-        return False
+        logger.warning("Merge queue: staging PR #%s %s", entry.pr_number, note)
+        self.report.actions.append(f"PR #{entry.pr_number}: staging {note}")
+        return note
 
     def _authors_head(self, entry: MergeQueueEntry) -> str | None:
         """What the PR head holds now, when it is safe to push over; None when it is not.

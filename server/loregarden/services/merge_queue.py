@@ -283,6 +283,7 @@ def enqueue(
         )
     duplicate = _live_with_head(session, workspace.id, candidate.head_sha)
     if duplicate is not None:
+        _record_republished_head(session, duplicate, candidate)
         return Admission(
             MergeQueueAdmission.DUPLICATE_HEAD,
             f"{candidate.head_sha[:12]} is already queued as PR #{duplicate.pr_number} "
@@ -293,6 +294,29 @@ def enqueue(
     if same_pr is not None and same_pr.state is not MergeQueueState.MERGING:
         return _take_new_head(session, same_pr, candidate)
     return _insert(session, ticket, workspace, candidate)
+
+
+def _record_republished_head(
+    session: Session, entry: MergeQueueEntry, candidate: Candidate
+) -> None:
+    """Record the PR head a republish of work already queued just pushed.
+
+    The queue adopts a tree's new tip before the publisher reaches it, so the
+    publish arrives as a duplicate having still moved the PR head. Unrecorded,
+    that cut reads as somebody else's commit when the entry stages.
+
+    Only while it waits: once staged, the recorded head is the one whose checks
+    stand in for the base's rules (`gating_head`), and a fresh cut has none yet.
+    """
+    head = candidate.pr_head_sha
+    if entry.pr_number != candidate.pr_number or not head or head == entry.admitted_head_sha:
+        return
+    if not transition(session, entry, MergeQueueState.QUEUED, admitted_head_sha=head):
+        logger.warning(
+            "Merge queue: PR #%s is no longer waiting, so its republished head %s was not recorded",
+            entry.pr_number,
+            head[:12],
+        )
 
 
 def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidate) -> Admission:
