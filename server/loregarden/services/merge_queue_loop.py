@@ -139,6 +139,7 @@ from loregarden.services.merge_queue_github import (
 from loregarden.services.merge_queue_landed_tickets import close_landed_tickets, named_tickets
 from loregarden.services.merge_queue_pull_heads import (
     author_owns_head,
+    compare_tree_publish_head,
     drop_pull_pin,
     fetch_branch_head,
 )
@@ -431,44 +432,52 @@ class MergeQueueLoop:
         return True
 
     def _trees_branch_head(self, entry: MergeQueueEntry) -> bool:
-        """True when ``entry.head_sha`` is still its branch's tip; False when it is not (held).
+        """Report PR-head commits the queue would overwrite; never adopt them.
 
-        A tree entry's candidate is its integration branch, and `head_sha` was
-        read when it was admitted. The branch keeps moving while the entry
-        waits: a CI repair commits a fix onto it, and a republish folds more of
-        the tree in. Staging the admitted sha would cut that work away and test
-        a tip the branch no longer has, so the fix lands red however many times
-        it is pushed (lg-carry-product-3349). The tip is re-read here and
-        adopted, the way an author's push is for a PR admitted by number.
+        The integration branch remains authoritative. Compare the current
+        publish head with the last head the queue or publisher owned and leave
+        any head-only commits for the operator to inspect.
         """
-        tip = branch_tip(self.repo_root, entry.source_branch)
-        if not tip:
+        comparison = compare_tree_publish_head(self.repo_root, entry)
+        if comparison.error and not comparison.source_tip:
             self._hold(
                 entry,
                 MergeQueueState.STAGING,
                 when="while its branch could not be read",
                 state=MergeQueueState.QUEUED,
                 attempts=entry.attempts + 1,
-                detail=f"{entry.source_branch} has no tip in {self.repo_root}, "
-                "so what to stage could not be read",
+                detail=comparison.error,
             )
             return False
-        if tip == entry.head_sha:
+        if comparison.error:
+            self._hold(
+                entry,
+                MergeQueueState.STAGING,
+                when="while its publish head history could not be read",
+                state=MergeQueueState.QUEUED,
+                attempts=entry.attempts + 1,
+                detail=comparison.error,
+            )
+            return False
+        if not comparison.warning:
             return True
+        detail = f"{comparison.warning}; keeping {entry.source_branch} authoritative and retrying staging"
+        if comparison.source_moved:
+            detail += f"; {entry.source_branch} moved to {comparison.source_tip[:12]}"
+        expected_state = (
+            MergeQueueState.STAGING if entry.state is MergeQueueState.STAGING else entry.state
+        )
         if transition(
             self.session,
             entry,
-            MergeQueueState.STAGING,
+            expected_state,
             state=MergeQueueState.QUEUED,
             wait=MergeQueueWait.NONE,
-            head_sha=tip,
-            detail=f"{entry.source_branch} moved to {tip[:12]} while it waited; "
-            "staging that instead",
+            head_sha=comparison.source_tip if comparison.source_moved else entry.head_sha,
+            detail=detail,
         ):
-            logger.info(
-                "Merge queue: PR #%s adopted %s's tip %s", entry.pr_number, entry.source_branch, tip
-            )
-            self.report.actions.append(f"PR #{entry.pr_number}: adopted {tip[:12]}")
+            logger.info("Merge queue: PR #%s found unowned publish-head commits", entry.pr_number)
+            self.report.actions.append(f"PR #{entry.pr_number}: {comparison.warning}")
         else:
             self._gone(entry, "while adopting its branch's tip")
         return False
@@ -899,7 +908,7 @@ class MergeQueueLoop:
             return self._confirm_merged(entry)
         base_sha, failure = fetch_base(self.repo_root, entry.base_branch)
         if not failure and base_sha != entry.staged_base_sha:
-            if not self._relabel(entry, MergeQueueState.MERGING, MergeQueueState.TESTING):
+            if not _relabel(self.session, entry, MergeQueueState.MERGING, MergeQueueState.TESTING):
                 return self._gone(entry, "after GitHub refused the merge")
             return self._restage(entry, f"GitHub refused the merge as the base moved: {why}")
         if not error.judged:
@@ -1044,7 +1053,7 @@ class MergeQueueLoop:
             )
         if pr.state is PullRequestState.MERGED:
             return self._confirm_merged(entry)
-        if not self._relabel(entry, MergeQueueState.MERGING, MergeQueueState.TESTING):
+        if not _relabel(self.session, entry, MergeQueueState.MERGING, MergeQueueState.TESTING):
             return self._gone(entry, "while resuming its merge")
         return self._wait(entry)
 
@@ -1071,7 +1080,7 @@ class MergeQueueLoop:
 
     def _closed_outside(self, entry: MergeQueueEntry, pr: StagedPullRequest) -> bool:
         if pr.state is PullRequestState.MERGED and pr.merge_tree == entry.staged_tree:
-            if not self._relabel(entry, MergeQueueState.TESTING, MergeQueueState.MERGING):
+            if not _relabel(self.session, entry, MergeQueueState.TESTING, MergeQueueState.MERGING):
                 return self._gone(entry, "after it merged outside the queue")
             return self._confirm_merged(entry)
         return self._stop(
@@ -1201,14 +1210,6 @@ class MergeQueueLoop:
             return self._gone(entry, when)
         return False
 
-    def _relabel(
-        self, entry: MergeQueueEntry, expected: MergeQueueState, state: MergeQueueState
-    ) -> bool:
-        moved = transition(self.session, entry, expected, state=state)
-        if moved:
-            self.session.refresh(entry)
-        return moved
-
     def _gone(self, entry: MergeQueueEntry, when: str) -> bool:
         """The named outcome for an entry someone else moved: withdrawn, re-pointed, retried."""
         self.session.expire_all()
@@ -1222,18 +1223,13 @@ class MergeQueueLoop:
 # -- git and GitHub helpers ---------------------------------------------------
 
 
-def branch_tip(repo_root: Path, branch: str) -> str:
-    """``branch``'s local tip in ``repo_root``; "" when it has none."""
-    tip = run_git(
-        ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if tip.returncode != 0:
-        return ""
-    return tip.stdout.strip()
+def _relabel(
+    session: Session, entry: MergeQueueEntry, expected: MergeQueueState, state: MergeQueueState
+) -> bool:
+    moved = transition(session, entry, expected, state=state)
+    if moved:
+        session.refresh(entry)
+    return moved
 
 
 def tree_of(repo_root: Path, commit: str) -> str:

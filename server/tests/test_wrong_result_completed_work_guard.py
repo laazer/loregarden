@@ -34,6 +34,8 @@ from __future__ import annotations
 import ast
 from datetime import timedelta
 
+_DOCSTRING_NODES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
 import pytest
 from loregarden.models.domain import Ticket, TicketState
 from loregarden.models.domain.enums import utcnow
@@ -189,7 +191,7 @@ def _code_of(text: str) -> str:
     docstrings = {
         node.body[0].value
         for node in ast.walk(tree)
-        if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        if isinstance(node, _DOCSTRING_NODES)
         and node.body
         and isinstance(node.body[0], ast.Expr)
         and isinstance(node.body[0].value, ast.Constant)

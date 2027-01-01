@@ -26,6 +26,8 @@ import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 from pathlib import Path
 
 import pytest
@@ -112,7 +114,7 @@ def _calls_by_name() -> dict[str, frozenset[str]]:
         tree = ast.parse(path.read_text(), filename=str(path))
         relative = path.relative_to(SERVER).as_posix()
         for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            if not isinstance(fn, _FUNCTION_NODES):
                 continue
             for node in ast.walk(fn):
                 callee = node.func if isinstance(node, ast.Call) else None

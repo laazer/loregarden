@@ -23,6 +23,18 @@ source "$SCRIPT_DIR/push-base.sh"
 
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# Reap this repository's abandoned temps, then refuse a volume that cannot hold
+# one suite. Runs here so the refusal happens before the capacity lease.
+refuse_short_scratch() {
+  # shellcheck source=pytest-temp-reap.sh
+  source "$SCRIPT_DIR/pytest-temp-reap.sh"
+  reap_scratch_temps "${TMPDIR:-/tmp}"
+  if ! bash "$SCRIPT_DIR/server_python.sh" "$SCRIPT_DIR/scratch_space.py" check \
+    --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
+    exit 69
+  fi
+}
+
 # Whether the tests this push runs include one that needs client/node_modules.
 # Those say so through server/tests/toolchain.py. Asks the selector server-tests.sh
 # asks; whenever that run would be the full suite, the answer is yes.
@@ -82,8 +94,11 @@ EOF
 
 case "${1:-}" in
   server-tests)
-    refuse_full_suite
+    # Missing venv is still resolve_server_runner's exit 1. The scratch check
+    # runs through server_python and would otherwise answer 69 first.
     resolve_server_runner
+    refuse_short_scratch
+    refuse_full_suite
     if [ -x "$ROOT/client/node_modules/.bin/jest" ]; then
       exit 0 # installed: no need to spend the selection finding out
     fi
@@ -92,6 +107,7 @@ case "${1:-}" in
     fi
     ;;
   client-tests)
+    refuse_short_scratch
     require_client_toolchain
     ;;
   *)

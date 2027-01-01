@@ -38,6 +38,8 @@ import io
 import tokenize
 from collections.abc import Iterator
 
+_DOCSTRING_NODES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.models.domain import StartHoldCode, Ticket, TicketState
 from loregarden.services.initiative_done_ledger import done_ledger
@@ -119,7 +121,7 @@ def _comment_runs(source: str) -> Iterator[tuple[int, str]]:
 def _doc_blocks(source: str) -> Iterator[tuple[int, str]]:
     """Every docstring paragraph and comment run in one module's source."""
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        if not isinstance(node, _DOCSTRING_NODES):
             continue
         doc = ast.get_docstring(node)
         if doc:

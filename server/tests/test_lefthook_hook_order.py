@@ -15,12 +15,12 @@ from __future__ import annotations
 import pytest
 import yaml
 from loregarden.testing.lefthook_config import hook_jobs
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 # A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
 pytestmark = pytest.mark.registry
 
-LEFTHOOK = REPO_ROOT / "lefthook.yml"
+LEFTHOOK = OWN_CHECKOUT_ROOT / "lefthook.yml"
 
 
 def _hook(name: str) -> dict:
@@ -66,19 +66,22 @@ def test_pre_push_refuses_an_unsigned_commit_before_the_suites_run():
     assert [job["name"] for job in section["jobs"]] == [
         "signed-commits",
         "server-prerequisites",
-        "client-prerequisites",
         "server-tests",
+        "client-prerequisites",
         "client-tests",
     ]
 
 
 def test_nothing_reserves_capacity_before_the_prerequisites_have_passed():
-    jobs = list(hook_jobs(LEFTHOOK, "pre-push").values())
-    reserving = [i for i, job in enumerate(jobs) if "capacity-run.sh" in job["run"]]
-    checks = [i for i, job in enumerate(jobs) if "push-prerequisites.sh" in job["run"]]
-
-    assert len(reserving) == len(checks) == 2
-    assert max(checks) < min(reserving)
+    jobs = list(hook_jobs(LEFTHOOK, "pre-push").items())
+    names = [name for name, _job in jobs]
+    for suite in ("server", "client"):
+        check = names.index(f"{suite}-prerequisites")
+        tests = names.index(f"{suite}-tests")
+        assert check < tests
+        assert "push-prerequisites.sh" in jobs[check][1]["run"]
+        assert "capacity-run.sh" not in jobs[check][1]["run"]
+        assert "capacity-run.sh" in jobs[tests][1]["run"]
 
 
 @pytest.mark.parametrize("suite", ["server", "client"])

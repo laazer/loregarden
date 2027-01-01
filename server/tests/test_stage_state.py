@@ -7,6 +7,8 @@ import json
 from itertools import product
 from pathlib import Path
 
+_AUGMENTED_ASSIGN_NODES = (ast.AugAssign, ast.AnnAssign)
+
 import pytest
 from loregarden.models.domain import StageStatus, Ticket, WorkflowInstance
 from loregarden.services import stage_state
@@ -171,7 +173,7 @@ def stages_json_offences(source: str, relative: str = "") -> list[tuple[int, str
         targets: list[ast.expr] = []
         if isinstance(node, ast.Assign):
             targets = node.targets
-        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+        elif isinstance(node, _AUGMENTED_ASSIGN_NODES):
             targets = [node.target]
         for target in targets:
             if isinstance(target, ast.Attribute) and target.attr == "stages_json":

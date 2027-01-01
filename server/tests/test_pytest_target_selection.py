@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.source_ast import trees_reused_by
 
 #: One worker for the whole module: `_real_repo_selection` walks this repository's import graph, a module fixture
@@ -23,7 +23,7 @@ from tests.source_ast import trees_reused_by
 #: (CI, server-tests.sh, Taskfile); without it the mark is inert.
 pytestmark = pytest.mark.xdist_group("test_pytest_target_selection")
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _SELECTOR = _ROOT / ".lefthook" / "scripts" / "select_pytest_targets.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
 
@@ -936,6 +936,69 @@ def test_a_budget_wider_than_the_selection_changes_nothing(git_repo: Path):
     assert result.returncode == selector.EXIT_SELECTED, result.stderr
     assert result.stdout.split() == _run_cli(git_repo, "HEAD~1").stdout.split()
     assert result.stderr == ""
+
+
+def test_threshold_document_change_is_pinned_before_the_budget():
+    """AC1: a generated-block change cannot be truncated out of the push.
+
+    Mutation killer: removing the structural pin, or applying it after slicing,
+    leaves the threshold test at its old rank and lets a 40-file push miss it.
+    """
+    selected = [_ROOT / f"server/tests/test_near_{index}.py" for index in range(40)]
+    selected.append(_ROOT / "server/tests/test_threshold_docs.py")
+
+    kept = selector._budgeted(
+        _ROOT,
+        selected,
+        40,
+        None,
+        ["server/loregarden/services/thresholds/registry.py"],
+    )
+
+    assert kept[0].relative_to(_ROOT).as_posix() == "server/tests/test_threshold_docs.py"
+    assert len(kept) == 40
+    assert sum(path.name == "test_threshold_docs.py" for path in kept) == 1
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "server/loregarden/services/thresholds/registry.py",
+        "server/loregarden/services/thresholds/render.py",
+        "scripts/generate_threshold_docs.py",
+        "docs/thresholds.md",
+    ],
+)
+def test_each_threshold_block_source_triggers_the_same_pin(changed_path):
+    """AC2: registry, renderer, generator, and generated source paths share one rule.
+
+    Mutation killer: protecting only the registry or only the generator leaves
+    one SOURCE_DOCS route able to bypass the test.
+    """
+    selected = [_ROOT / "server/tests/test_other.py", _ROOT / "server/tests/test_threshold_docs.py"]
+
+    kept = selector._budgeted(_ROOT, selected, 1, None, [changed_path])
+
+    assert [path.name for path in kept] == ["test_threshold_docs.py"]
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "agent_context/agents/common_assets/test_selection_v1.md",
+        "agent_context/agents/common_assets/ux_surfaces_v1.md",
+        "agent_context/agents/common_assets/motion_v1.md",
+    ],
+)
+def test_each_source_doc_with_a_managed_block_triggers_the_pin(changed_path):
+    """Every SOURCE_DOCS row carrying a managed block must reach its test."""
+    selected = [_ROOT / "server/tests/test_other.py", _ROOT / "server/tests/test_threshold_docs.py"]
+
+    kept = selector._budgeted(_ROOT, selected, 1, None, [changed_path])
+
+    assert [path.name for path in kept] == ["test_threshold_docs.py"]
 
 
 def test_an_unmappable_path_runs_what_the_rest_of_the_diff_reaches(git_repo: Path):

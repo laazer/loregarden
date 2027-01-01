@@ -1,7 +1,9 @@
 import os
+import shutil
 import stat
 import sys
 import textwrap
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -25,6 +27,7 @@ from loregarden.services.gates.gate_runner import (
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.target_branch import target_branch_name
 from sqlmodel import Session
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +99,43 @@ def test_run_transition_gates_executes_script(session, tmp_path):
     )
     assert result.ok, result.message
     assert result.outcome == "passed"
+
+
+def test_stale_generated_document_refuses_before_transition_commands(session, tmp_path):
+    """AC4: stale-doc refusal is pre-command and carries recovery detail.
+
+    Mutation killer: placing the check after configured commands lets a gate
+    mutate or publish before the refusal is returned.
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    source = Path(OWN_CHECKOUT_ROOT) / "docs/thresholds.md"
+    current = source.read_text(encoding="utf-8")
+    target = docs / "thresholds.md"
+    target.write_text(current.replace("registered rows", "hand edited rows", 1), encoding="utf-8")
+    marker = tmp_path / "command-ran"
+    script = tmp_path / "scripts" / "generate_threshold_docs.py"
+    script.parent.mkdir()
+    shutil.copy2(Path(OWN_CHECKOUT_ROOT) / "scripts/generate_threshold_docs.py", script)
+    shutil.copy2(
+        Path(OWN_CHECKOUT_ROOT) / "scripts/managed_block.py", script.parent / "managed_block.py"
+    )
+    (tmp_path / "server").symlink_to(Path(OWN_CHECKOUT_ROOT) / "server", target_is_directory=True)
+
+    ws = Workspace(slug="demo", name="Demo", repo_path=str(tmp_path))
+    ticket = Ticket(id="tid", external_id="M57-stale", workspace_id="ws", title="Test")
+    profile = OrchestrationProfile(
+        slug="demo", gates=GatesConfig(enabled=True, commands=[f"touch {marker}"])
+    )
+
+    result = run_transition_gates(
+        session, profile, ws, ticket, from_stage="spec", to_stage="test-design"
+    )
+
+    assert not result.ok
+    assert "docs/thresholds.md" in result.message
+    assert "scripts/generate_threshold_docs.py" in result.message
+    assert not marker.exists()
 
 
 def _write_transition_script(tmp_path, body: str):

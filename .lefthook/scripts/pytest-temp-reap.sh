@@ -18,39 +18,27 @@
 # Never fails its caller: a root we cannot remove costs disk, and a reaper that
 # raises costs the push.
 
+_scratch_reaper() {
+  local scripts py
+  scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  py="$scripts/scratch_reaper.py"
+  if [ -f "$scripts/server_python.sh" ]; then
+    bash "$scripts/server_python.sh" "$py" "$@"
+    return $?
+  fi
+  python3 "$py" "$@"
+}
+
 # reap_pytest_temp_roots <temp-dir> — remove abandoned loregarden-pytest-* roots.
 reap_pytest_temp_roots() {
   local tmp_root="${1:-${TMPDIR:-/tmp}}"
   local stale_after="${LOREGARDEN_PYTEST_TEMP_STALE_MINUTES:-30}"
-  local root owner reaped=0 bytes=0 size
   if ! [[ "$stale_after" =~ ^[0-9]+$ ]]; then
     echo "pre-push: WARNING: LOREGARDEN_PYTEST_TEMP_STALE_MINUTES must be a non-negative integer, got '$stale_after'; using 30" >&2
-    stale_after=30
   fi
   [ -d "$tmp_root" ] || return 0
-  for root in "$tmp_root"/loregarden-pytest-*; do
-    [ -d "$root" ] || continue
-    owner=""
-    [ -f "$root/owner.pid" ] && owner="$(cat "$root/owner.pid" 2>/dev/null || true)"
-    if [ -n "$owner" ]; then
-      # A live owner is a run in progress: leave it alone.
-      kill -0 "$owner" 2>/dev/null && continue
-    elif [ -z "$(find "$root" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ]; then
-      # Unstamped and recent: it may belong to a run that has not stamped yet.
-      continue
-    fi
-    size="$(du -sk "$root" 2>/dev/null | cut -f1)"
-    [ -n "$size" ] || size=0
-    if rm -rf "$root" 2>/dev/null; then
-      reaped=$((reaped + 1))
-      bytes=$((bytes + size))
-    else
-      echo "pre-push: WARNING: could not remove abandoned pytest temp root $root" >&2
-    fi
-  done
-  if [ "$reaped" -gt 0 ]; then
-    echo "pre-push: reaped $reaped abandoned pytest temp root(s), $((bytes / 1024)) MiB, under $tmp_root"
-  fi
+  _scratch_reaper pytest-roots "$tmp_root" ||
+    echo "pre-push: WARNING: scratch reaper failed on pytest roots under $tmp_root" >&2
   return 0
 }
 
@@ -79,70 +67,26 @@ stamp_pytest_temp_root() {
 # reap_default_pytest_basetemps <temp-dir> — remove finished pytest-of-*/pytest-N roots.
 reap_default_pytest_basetemps() {
   local tmp_root="${1:-${TMPDIR:-/tmp}}"
-  local stale_after="${LOREGARDEN_PYTEST_TEMP_STALE_MINUTES:-30}"
-  local parent root owner reaped=0 bytes=0 size
-  [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=30
   [ -d "$tmp_root" ] || return 0
-  for parent in "$tmp_root"/pytest-of-*; do
-    [ -d "$parent" ] || continue
-    for root in "$parent"/pytest-[0-9]*; do
-      [ -d "$root" ] || continue
-      # pytest writes its pid to `.lock` and removes it on exit, so a live pid
-      # there is a run in progress whatever its age. The root's own mtime stops
-      # moving once the workers start: a full suite past the limit lost its tree
-      # to another checkout's push, 5,617 errors (2026-12-26). `pytest-current`
-      # cannot stand in for this, since it names only the newest of several runs.
-      owner=""
-      [ -f "$root/.lock" ] && owner="$(cat "$root/.lock" 2>/dev/null || true)"
-      [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null && continue
-      # No lock yet, or its run is dead: recent may still be starting.
-      [ -z "$(find "$root" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ] && continue
-      size="$(du -sk "$root" 2>/dev/null | cut -f1)"
-      [ -n "$size" ] || size=0
-      if rm -rf "$root" 2>/dev/null; then
-        reaped=$((reaped + 1))
-        bytes=$((bytes + size))
-      else
-        echo "pre-push: WARNING: could not remove finished pytest basetemp $root" >&2
-      fi
-    done
-  done
-  if [ "$reaped" -gt 0 ]; then
-    echo "pre-push: reaped $reaped finished pytest basetemp(s), $((bytes / 1024)) MiB, under $tmp_root"
-  fi
+  _scratch_reaper default-basetemps "$tmp_root" ||
+    echo "pre-push: WARNING: scratch reaper failed on pytest basetemps under $tmp_root" >&2
   return 0
 }
 
 # reap_jest_transform_caches <temp-dir> — drop stale jest transform caches.
 reap_jest_transform_caches() {
   local tmp_root="${1:-${TMPDIR:-/tmp}}"
-  local stale_after="${LOREGARDEN_JEST_CACHE_STALE_MINUTES:-1440}"
-  local cache reaped=0 bytes=0 size
-  [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=1440
-  [ -d "$tmp_root/jest_dx" ] || return 0
-  for cache in "$tmp_root"/jest_dx/jest-transform-cache-*; do
-    [ -d "$cache" ] || continue
-    [ -z "$(find "$cache" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ] && continue
-    size="$(du -sk "$cache" 2>/dev/null | cut -f1)"
-    [ -n "$size" ] || size=0
-    if rm -rf "$cache" 2>/dev/null; then
-      reaped=$((reaped + 1))
-      bytes=$((bytes + size))
-    else
-      echo "pre-push: WARNING: could not remove stale jest transform cache $cache" >&2
-    fi
-  done
-  if [ "$reaped" -gt 0 ]; then
-    echo "pre-push: reaped $reaped stale jest transform cache(s), $((bytes / 1024)) MiB, under $tmp_root"
-  fi
+  [ -d "$tmp_root" ] || return 0
+  _scratch_reaper jest-caches "$tmp_root" ||
+    echo "pre-push: WARNING: scratch reaper failed on jest caches under $tmp_root" >&2
   return 0
 }
 
 # reap_scratch_temps <temp-dir> — every root on the volume a finished run left.
 reap_scratch_temps() {
   local tmp_root="${1:-${TMPDIR:-/tmp}}"
-  reap_pytest_temp_roots "$tmp_root"
-  reap_default_pytest_basetemps "$tmp_root"
-  reap_jest_transform_caches "$tmp_root"
+  [ -d "$tmp_root" ] || return 0
+  _scratch_reaper reap "$tmp_root" ||
+    echo "pre-push: WARNING: scratch reaper failed under $tmp_root" >&2
   return 0
 }

@@ -17,6 +17,8 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tools import execute_tool
@@ -301,7 +303,7 @@ def test_asking_over_mcp_requires_saying_what_the_default_changes(db_session, ti
 def _enclosing_functions(tree: ast.AST) -> dict[ast.AST, str]:
     owner: dict[ast.AST, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(node, _FUNCTION_NODES):
             for child in ast.walk(node):
                 owner.setdefault(child, node.name)
     return owner

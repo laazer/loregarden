@@ -26,6 +26,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+_SCOPE_NODES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
 from loregarden.models.domain import StageStatus
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "loregarden"
@@ -227,7 +229,7 @@ def writers_in(root: Path) -> dict[str, int]:
 
 def _collect(tree: ast.AST, path: str, found: dict[str, int], scope: tuple[str, ...] = ()) -> None:
     for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(node, _SCOPE_NODES):
             _collect(node, path, found, (*scope, node.name))
             continue
         if isinstance(node, ast.Assign) and _clears_blocking_issues(node):

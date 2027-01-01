@@ -40,6 +40,8 @@ import tokenize
 from io import StringIO
 from pathlib import Path
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.models.domain import IntegrationBranchMove, Workspace
 from loregarden.services import integration_branch_moves
@@ -602,7 +604,7 @@ def _orphaned_private_helpers(module: str) -> list[str]:
     unreferenced = frozenset(
         node.name
         for node in tree.body
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        if isinstance(node, _FUNCTION_NODES)
         and node.name.startswith("_")
         and not node.name.startswith("__")
         and node.name not in used
@@ -649,8 +651,7 @@ def test_land_ticket_defines_neither_git_nor_words():
     defined = [
         node.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and node.name in {"_git", "_words"}
+        if isinstance(node, _FUNCTION_NODES) and node.name in {"_git", "_words"}
     ]
     assert defined == [], (
         f"land_ticket.py still defines {defined}: orphaned by this refactor means deleted "

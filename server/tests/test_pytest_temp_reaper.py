@@ -23,6 +23,11 @@ from pathlib import Path
 
 from _pytest.pathlib import get_lock_path
 from tests.repo_paths import OWN_CHECKOUT_ROOT
+from tests.test_scratch_prefix_completeness import (
+    production_scratch_prefixes,
+    reaper_registry_text,
+    unreachable_prefixes,
+)
 
 REAPER = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "pytest-temp-reap.sh"
 
@@ -168,3 +173,15 @@ def test_a_stale_jest_transform_cache_is_dropped_and_a_fresh_one_is_kept(tmp_pat
     assert not stale.exists()
     assert fresh.exists()
     assert "reaped 1 stale jest transform cache" in result.stdout
+
+
+def test_every_production_scratch_prefix_is_reaped() -> None:
+    """AC2 prevention: a new production prefix the registry cannot reach fails here.
+
+    Spec ce3454a6 names this test. The census is production creators, not a
+    live TMPDIR walk and not server/tests fixtures.
+    """
+    missing = unreachable_prefixes(production_scratch_prefixes(), reaper_registry_text())
+    assert missing == [], (
+        "reaper registry cannot reach production scratch prefix(es): " + ", ".join(missing)
+    )

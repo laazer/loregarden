@@ -33,6 +33,9 @@ COPIED = (
     "native-git.sh",
     "ensure-node.sh",
     "server_python.sh",
+    "pytest-temp-reap.sh",
+    "scratch_reaper.py",
+    "scratch_space.py",
 )
 INSTALL = "cd client && npm ci"
 NEEDS_CLIENT = "from tests.toolchain import require_client_modules\n"

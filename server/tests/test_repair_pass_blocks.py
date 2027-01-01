@@ -25,6 +25,8 @@ import ast
 from pathlib import Path
 from uuid import uuid4
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.models.domain import (
     BlockKind,
@@ -305,7 +307,7 @@ def _calls_of(tree: ast.Module, callee: str) -> list[str]:
     """The enclosing function of each call to ``callee`` in one module."""
     found: list[str] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        if not isinstance(node, _FUNCTION_NODES):
             continue
         for inner in ast.walk(node):
             if not isinstance(inner, ast.Call):

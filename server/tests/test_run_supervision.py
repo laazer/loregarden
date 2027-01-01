@@ -26,6 +26,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+_WITH_NODES = (ast.With, ast.AsyncWith)
+
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType
 from loregarden.services.runs import run_service
@@ -168,7 +170,7 @@ def _direct_capacity_entries(path: Path) -> list[int]:
     """Lines where a `with` enters run capacity itself, not via `supervised`."""
     lines = []
     for node in ast.walk(parse_path(path)):
-        if not isinstance(node, ast.With | ast.AsyncWith):  # py-org: allow-isinstance
+        if not isinstance(node, _WITH_NODES):  # py-org: allow-isinstance
             continue
         for item in node.items:
             call = item.context_expr

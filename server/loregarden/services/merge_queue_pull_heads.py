@@ -13,6 +13,7 @@ stays reachable after the queue pushes its staged commit over the branch.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import MergeQueueEntry
@@ -20,6 +21,81 @@ from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.git.remote_base import fetch_commit
 
 PIN_PREFIX = "refs/loregarden/merge-queue/pr-"
+
+
+@dataclass(frozen=True)
+class TreeHeadComparison:
+    """Result of comparing a tree PR head with the queue's owned history."""
+
+    source_tip: str
+    warning: str = ""
+    error: str = ""
+    source_moved: bool = False
+
+
+def compare_tree_publish_head(repo_root: Path, entry: MergeQueueEntry) -> TreeHeadComparison:
+    """Find unowned commits on a tree publish head without adopting them."""
+    source_tip = branch_tip(repo_root, entry.source_branch)
+    if not source_tip:
+        return TreeHeadComparison(
+            source_tip="",
+            error=(
+                f"{entry.source_branch} has no tip in {repo_root}, "
+                "so the publish head could not be read"
+            ),
+        )
+    tip = branch_tip(repo_root, entry.pr_head_branch) or (
+        entry.pushed_sha or entry.admitted_head_sha or entry.head_sha
+    )
+    owned = entry.pushed_sha or entry.admitted_head_sha or entry.head_sha
+    if tip == owned and source_tip == entry.head_sha:
+        return TreeHeadComparison(source_tip=source_tip)
+    commits = run_git(
+        ["log", "--reverse", "--format=%H%x09%s", f"{owned}..{tip}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if commits.returncode != 0:
+        return TreeHeadComparison(
+            source_tip=source_tip,
+            error=(
+                f"could not compare {entry.pr_head_branch} with {owned[:12]}: "
+                f"{(commits.stderr or commits.stdout).strip()}"
+            ),
+        )
+    owned_shas = {entry.head_sha, entry.admitted_head_sha, entry.pushed_sha}
+    dropped = [
+        f"{sha[:12]} {subject}"
+        for line in commits.stdout.splitlines()
+        if (parts := line.split("\t", 1))
+        and len(parts) == 2
+        and (sha := parts[0]) not in owned_shas
+        for subject in [parts[1]]
+    ]
+    warning = (
+        "publish head has commits staging would overwrite: " + "; ".join(dropped)
+        if dropped
+        else "publish head differs only by the recorded queue/publish squash"
+    )
+    return TreeHeadComparison(
+        source_tip=source_tip,
+        warning=warning,
+        source_moved=source_tip != entry.head_sha,
+    )
+
+
+def branch_tip(repo_root: Path, branch: str) -> str:
+    """``branch``'s local tip in ``repo_root``; ``""`` when it has none."""
+    tip = run_git(
+        ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return tip.stdout.strip() if tip.returncode == 0 else ""
 
 
 def author_owns_head(entry: MergeQueueEntry) -> bool:

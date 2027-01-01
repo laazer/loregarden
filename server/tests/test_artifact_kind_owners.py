@@ -59,6 +59,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+_ASSIGNMENT_NODES = (ast.AnnAssign, ast.AugAssign)
+
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.mcp import (
@@ -103,11 +106,11 @@ from loregarden.testing.factories import (
 )
 from sqlalchemy import text
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.source_ast import parse_path, parse_source
 from tests.test_visual_qa_result_record import _payload as _a_captured_verdict
 
-PACKAGE = REPO_ROOT / "server" / "loregarden"
+PACKAGE = OWN_CHECKOUT_ROOT / "server" / "loregarden"
 
 #: The reserved set, written out so a kind DROPPED from the mapping fails too.
 #: A kind is reserved when a consumer reads it as proof AND a named writer owns
@@ -126,6 +129,7 @@ RESERVED_KINDS = frozenset(
         "evidence",
         "fix_coverage",
         "ux_answers",
+        "visual_qa_result",
         "handoff",
         "unresolved_open",
         "unresolved_waiver",
@@ -531,9 +535,7 @@ def _data_driven_kind_writers() -> set[tuple[str, str]]:
     for source in sorted(PACKAGE.rglob("*.py")):
         tree = parse_path(source)
         for node in ast.walk(tree):
-            if not isinstance(
-                node, ast.FunctionDef | ast.AsyncFunctionDef
-            ):  # py-org: allow-isinstance
+            if not isinstance(node, _FUNCTION_NODES):  # py-org: allow-isinstance
                 continue
             for sub in ast.walk(node):
                 if not isinstance(sub, ast.Call):  # py-org: allow-isinstance
@@ -548,7 +550,7 @@ def _data_driven_kind_writers() -> set[tuple[str, str]]:
                     continue
                 for keyword in sub.keywords:
                     if keyword.arg == "kind" and not _written_as_code(keyword.value):
-                        relative = str(source.relative_to(REPO_ROOT / "server"))
+                        relative = str(source.relative_to(OWN_CHECKOUT_ROOT / "server"))
                         found.add((relative, node.name))
     return found
 
@@ -600,14 +602,16 @@ def test_no_artifact_aware_module_sets_kind_after_construction():
                 [*node.targets]
                 if isinstance(node, ast.Assign)  # py-org: allow-isinstance
                 else [node.target]
-                if isinstance(node, ast.AnnAssign | ast.AugAssign)  # py-org: allow-isinstance
+                if isinstance(node, _ASSIGNMENT_NODES)  # py-org: allow-isinstance
                 else []
             )
             for target in targets:
                 if (
                     isinstance(target, ast.Attribute) and target.attr == "kind"
                 ):  # py-org: allow-isinstance
-                    offenders.append((str(source.relative_to(REPO_ROOT / "server")), "kind"))
+                    offenders.append(
+                        (str(source.relative_to(OWN_CHECKOUT_ROOT / "server")), "kind")
+                    )
 
     assert offenders == [], (
         f"{offenders} sets `.kind` in a module that knows about Artifact. If that is an "
@@ -797,7 +801,7 @@ def test_the_invariants_prevented_by_names_the_census_test_in_this_checkout():
     assert name == "test_the_census_refuses_every_writer_owned_kind_at_every_agent_facing_door", (
         invariant.prevented_by
     )
-    source = (REPO_ROOT / path).read_text(encoding="utf-8")
+    source = (OWN_CHECKOUT_ROOT / path).read_text(encoding="utf-8")
     assert f"def {name}(" in source, f"{invariant.prevented_by} is not in the checkout"
 
 
@@ -1459,7 +1463,9 @@ def test_no_caller_splats_a_dict_into_an_artifact_writer():
                 else getattr(func, "id", None)
             )
             if called in _KIND_WRITERS and any(k.arg is None for k in node.keywords):
-                splats.append((str(source.relative_to(REPO_ROOT / "server")), called, node.lineno))
+                splats.append(
+                    (str(source.relative_to(OWN_CHECKOUT_ROOT / "server")), called, node.lineno)
+                )
 
     assert splats == [], (
         f"{splats} splat a dict into an artifact writer, so the kind they write is invisible "
@@ -1486,7 +1492,7 @@ def test_the_artifact_row_is_never_constructed_under_an_alias():
                 if alias.name in _KIND_WRITERS and alias.asname:
                     aliased.append(
                         (
-                            str(source.relative_to(REPO_ROOT / "server")),
+                            str(source.relative_to(OWN_CHECKOUT_ROOT / "server")),
                             f"{alias.name} as {alias.asname}",
                         )
                     )

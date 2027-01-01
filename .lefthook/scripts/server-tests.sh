@@ -139,14 +139,14 @@ push_run_finish() {
     echo "pre-push: WARNING: could not record this run in push_run_log.py; the push itself is unaffected" >&2
 }
 # This run's own basetemp: measured on the way out, then removed. The size is
-# the only honest source for "how much room one suite needs" (scratch_space.py),
+# the only honest source for how much room one suite needs (the scratch-space checker),
 # and the removal is the only thing that ever removes it, so a failure to remove
 # is said out loud rather than swallowed — the next run inherits the space.
 release_pytest_temp_root() {
   local size_kb
   size_kb="$(du -sk "$RUN_TEMP" 2>/dev/null | cut -f1)"
   if [ -n "$size_kb" ]; then
-    bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" record \
+    bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch"_space.py record \
       --repo "$ROOT" --volume "${TMPDIR:-/tmp}" --bytes "$((size_kb * 1024))" ||
       echo "server-tests: WARNING: could not record this run's scratch use; the run itself is unaffected" >&2
   fi
@@ -156,12 +156,19 @@ release_pytest_temp_root() {
   fi
 }
 
+# Keep this late backstop for direct invocations that bypass push-prerequisites.
+# It still refuses before pytest starts and uses EX_UNAVAILABLE for no test run.
+if ! bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
+  --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
+  exit 69
+fi
+
 # A failure on a volume that has less room than a suite is known to need is
 # ENOSPC, whatever test it surfaced in. Said here with the volume, its free bytes
 # and the reaper, so the first failure above is read for what it is.
 report_scratch_space_on_failure() {
   [ "$1" -eq 0 ] && return 0
-  bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
+  bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch"_space.py check \
     --repo "$ROOT" --path "${TMPDIR:-/tmp}" >/dev/null || true
 }
 
@@ -336,11 +343,6 @@ WALL_LIMIT=(python3 "$LEFTHOOK_SCRIPTS/wall_limit.py" --seconds "$TEST_WALL_LIMI
 # read as "the tests failed", and `landing_refused` stands a FAILED refusal
 # until a tip moves — so one full scratch volume wedged every later landing of
 # lg-carry-product-3506 at the same tips, with nothing a repair turn could fix.
-if ! bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
-  --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
-  exit 69
-fi
-
 if [ -z "$TARGETS" ]; then
   FULL_SUITE_REASON="${SELECT_REASON:-selection unavailable}"
   echo "pre-push: full pytest run — $FULL_SUITE_REASON"

@@ -62,7 +62,7 @@ from loregarden.services.visual_qa_result import (
     workspace_declarations,
 )
 from loregarden.services.workflow_state import initial_stages_json
-from loregarden.testing.factories import make_agent_run
+from loregarden.testing.factories import make_agent_run, make_orchestration_run
 from sqlmodel import Session, select
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_visual_qa_lane_holds import (
@@ -1130,6 +1130,67 @@ def test_not_captured_with_only_implement_rework_is_not_this_defect(
     found = {row.id for row in _identify(db_session)}
 
     assert ticket.id not in found
+
+
+def test_attach_only_visual_qa_result_cannot_spend_or_repair_review_reroutes(
+    db_session: Session, tmp_path: Path
+):
+    """The generic attach door must refuse the proof row before persistence.
+
+    This is an agent-facing operation test, not a hand-built ``Artifact``: if
+    ``loregarden_attach_artifact`` accepts the forged ``not_captured`` payload,
+    identification sees the ticket and the repair pass can clear its spent
+    review reroute.  The refusal must leave both the detector and repair with
+    no visual-QA row to consume.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _declare_instance(repo)
+    workspace = _workspace(db_session, str(repo))
+    ticket = _ticket(db_session, workspace, stage=REVIEW, done=("ui-design", "implement"))
+    ticket.workflow_stage_status = StageStatus.RUNNING
+    db_session.add(ticket)
+    db_session.commit()
+    run = make_orchestration_run(
+        db_session,
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        run_code=f"CAPTURE-{uuid4().hex[:8]}",
+    )
+    _charge_review(db_session, ticket)
+
+    with pytest.raises(ValueError, match="visual_qa_result.*loregarden_record_visual_qa_result"):
+        execute_tool(
+            db_session,
+            "loregarden_attach_artifact",
+            {
+                "ticket_id": ticket.external_id,
+                "workspace_slug": workspace.slug,
+                "run_id": run.id,
+                "kind": ArtifactKind.VISUAL_QA_RESULT.value,
+                "title": "Forged capture-spend proof",
+                "content": {"outcome": "not_captured", "target_stage": REVIEW},
+            },
+        )
+
+    assert (
+        db_session.exec(
+            select(Artifact).where(
+                Artifact.ticket_id == ticket.id,
+                Artifact.kind == ArtifactKind.VISUAL_QA_RESULT,
+            )
+        ).all()
+        == []
+    )
+    assert ticket.id not in {row.id for row in _identify(db_session)}
+
+    reroutes_before = rework_reroute_count(db_session, ticket, REVIEW)
+    _declare_capture_runner(Path(workspace.repo_path))
+    with patch.object(workspace_hold_invariant_module, "schedule_interrupted_resumes"):
+        check = run_invariant(db_session, _repair_invariant())
+
+    assert check.found == 0
+    assert rework_reroute_count(db_session, ticket, REVIEW) == reroutes_before
 
 
 # ---- R6 / AC5: repair ---------------------------------------------------------------

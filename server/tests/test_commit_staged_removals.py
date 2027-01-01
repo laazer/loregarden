@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
 
+_ASSIGN_NODES = (ast.Assign, ast.AnnAssign)
+_SEQUENCE_NODES = (ast.Tuple, ast.List)
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
 from loregarden.services import own_tree_files
@@ -159,13 +163,13 @@ def _constant_sequence(name: str, module: ast.Module) -> list[ast.expr] | None:
     sitting right after it.
     """
     for node in module.body:
-        if not isinstance(node, ast.Assign | ast.AnnAssign):
+        if not isinstance(node, _ASSIGN_NODES):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         if not any(isinstance(target, ast.Name) and target.id == name for target in targets):
             continue
         value = node.value
-        if isinstance(value, ast.Tuple | ast.List):
+        if isinstance(value, _SEQUENCE_NODES):
             return list(value.elts)
     return None
 
@@ -607,7 +611,7 @@ def _index(tree: ast.Module) -> _TreeIndex:
         node, chain = stack.pop()
         for child in ast.iter_child_nodes(node):
             inner = chain
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            if isinstance(child, _FUNCTION_NODES):
                 index.functions.append(child)
                 inner = (*chain, child)
                 index.calls.setdefault(id(child), [])

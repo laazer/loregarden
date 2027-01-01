@@ -54,7 +54,8 @@ from loregarden.services.symbol_map import refresh as refresh_module
 from loregarden.services.symbol_map.checkout_identity import identify
 from sqlmodel import Session, create_engine, select
 from tests.db_templates import copy_database
-from tests.repo_paths import REPO_ROOT
+from tests.package_tree_lock import shared as package_tree_shared
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.symbol_map_repos import file_rows
 
 #: One worker for the whole module: `cold_map` builds the symbol map of this whole checkout, a module fixture
@@ -131,12 +132,17 @@ def _new_workspace(session: Session, slug: str) -> Workspace:
 def _map_once(
     root: Path, schema_template: Path, tree: Path, operation: Callable[[Session, str, Path], R]
 ) -> tuple[MappedDatabase, R]:
-    """Run ``operation`` over ``tree`` in a fresh database under ``root``, measuring around it."""
+    """Run ``operation`` over ``tree`` in a fresh database under ``root``, measuring around it.
+
+    Holds the package-tree lock shared: `test_package_tree_drift.py` rewrites live
+    source files from another worker, and one caught between the two porcelain
+    reads looks like something this operation wrote.
+    """
     database = root / "mapped.db"
     copy_database(schema_template, database)
     engine = create_engine(f"sqlite:///{database}")
     try:
-        with Session(engine) as session:
+        with package_tree_shared(), Session(engine) as session:
             workspace_id = _new_workspace(session, "this-checkout").id
             porcelain_before = _porcelain(tree)
             bytes_before = _database_bytes(session)
@@ -178,7 +184,7 @@ def _restore(mapped: MappedDatabase, engine) -> Session:
 #: nothing about the branch under test. A test that asserts against its own
 #: branch's source must locate that source the one way no environment can
 #: override.
-THIS_CHECKOUT = REPO_ROOT
+THIS_CHECKOUT = OWN_CHECKOUT_ROOT
 
 
 def _this_checkout() -> Path:

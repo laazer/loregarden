@@ -40,6 +40,8 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -712,6 +714,67 @@ def _drain(process: subprocess.Popen[bytes]) -> bytes:
     return output or b""
 
 
+def _scratch_tmp() -> Path:
+    return Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+
+
+def _scratch_preflight(repo_root: Path) -> VerifyOutcome | None:
+    """Reap this repository's abandoned temps, then refuse a short volume.
+
+    Runs before `throwaway_tree` and before the capacity lease. Exit 69 from
+    this check is `GateOutcome.UNAVAILABLE`, the same mapping a suite command
+    already uses for that code.
+    """
+    tmp = _scratch_tmp()
+    scripts = Path(__file__).resolve().parents[3] / ".lefthook" / "scripts"
+    reaper = scripts / "reap-pytest-temps.sh"
+    checker = scripts / "scratch_space.py"
+    if reaper.is_file():
+        reaped = subprocess.run(  # noqa: S603 — a fixed script in this repository
+            [str(reaper), str(tmp)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        if reaped.returncode != 0:
+            logger.warning(
+                "land verification: scratch reaper failed on %s: %s",
+                tmp,
+                (reaped.stderr or reaped.stdout).strip(),
+            )
+    else:
+        logger.warning("land verification: no scratch reaper at %s", reaper)
+    if not checker.is_file():
+        logger.warning("land verification: no scratch space check at %s", checker)
+        return None
+    checked = subprocess.run(  # noqa: S603 — a fixed script in this repository
+        [
+            sys.executable,
+            str(checker),
+            "check",
+            "--repo",
+            str(repo_root),
+            "--path",
+            str(tmp),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if checked.returncode == 0:
+        return None
+    text = (checked.stderr or checked.stdout).strip()
+    return VerifyOutcome(
+        ok=False,
+        outcome=GateOutcome.UNAVAILABLE,
+        exit_code=GATE_EX_UNAVAILABLE,
+        output=text,
+        detail=text,
+    )
+
+
 def _verify_candidate(
     session: Session,
     ticket: Ticket,
@@ -736,6 +799,9 @@ def _verify_candidate(
     removes the checkout leaves the lock free, and the reconcile pass reclaims
     the checkout and its registration by it (lg-workflow-integrity-3252).
     """
+    refused = _scratch_preflight(repo_root)
+    if refused is not None:
+        return _refusal(refused, lead=lead)
     # Prepared inside `_verify_in`, under the lease the suite holds, not here.
     with throwaway_tree(
         repo_root,

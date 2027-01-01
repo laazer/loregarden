@@ -15,6 +15,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+_ASSIGN_NODES = (ast.Assign, ast.AugAssign, ast.AnnAssign)
+
 import pytest
 from loregarden.db.block_text_guard import strip_on_insert, strip_on_update
 from loregarden.models.domain import (
@@ -317,7 +319,7 @@ _FIELD = "blocking_issues"
 
 def _writes_the_field(tree: ast.Module) -> bool:
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
+        if isinstance(node, _ASSIGN_NODES):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(isinstance(t, ast.Attribute) and t.attr == _FIELD for t in targets):
                 return True

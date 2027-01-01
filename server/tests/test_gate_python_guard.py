@@ -28,12 +28,15 @@ import sys
 from pathlib import Path
 
 import pytest
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+_LOOP_NODES = (ast.For, ast.While)
 import yaml
 from loregarden.models.domain import GateOutcome
 from loregarden.services.gates import gate_runner
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_REPO_ROOT = REPO_ROOT
+_REPO_ROOT = OWN_CHECKOUT_ROOT
 _SCRIPTS = _REPO_ROOT / ".lefthook" / "scripts"
 
 #: The scripts an orchestration profile or lefthook runs directly, each of which
@@ -319,9 +322,7 @@ def _own_tree() -> ast.Module:
 
 def _own_function(name: str) -> ast.FunctionDef:
     return next(
-        node
-        for node in _own_tree().body
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name
+        node for node in _own_tree().body if isinstance(node, _FUNCTION_NODES) and node.name == name
     )
 
 
@@ -339,7 +340,7 @@ def test_the_old_interpreter_case_launches_one_interpreter_and_one_script() -> N
     """C2a. No loop in the body: one case is one interpreter x one entry point."""
     function = _own_function(_OLD_INTERPRETER_TEST)
 
-    loops = [node for node in ast.walk(function) if isinstance(node, ast.For | ast.While)]
+    loops = [node for node in ast.walk(function) if isinstance(node, _LOOP_NODES)]
     assert loops == [], (
         "a loop in the body makes one case pay N launches against one timeout; "
         "move the interpreter into the parametrization instead"

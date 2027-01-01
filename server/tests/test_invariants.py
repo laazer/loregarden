@@ -18,6 +18,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 from unittest.mock import patch
 
 import pytest
@@ -107,7 +109,7 @@ def _test_functions(path: Path) -> set[str]:
     return {
         node.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)  # py-org: allow-isinstance
+        if isinstance(node, _FUNCTION_NODES)  # py-org: allow-isinstance
         and node.name.startswith("test_")
     }
 

@@ -125,7 +125,10 @@ def _check(repo: Path, path: Path, as_json: bool) -> int:
             f"needed up to {_mib(verdict['need_bytes'])} over {verdict['measured_runs']} "
             f"measured run(s). This is ENOSPC on the scratch volume, not a test defect: "
             f"a suite that fills it dies inside whichever test was writing. "
-            f"Reap abandoned run temps with {REAPER}, or free space on {path}.",
+            f"Abandoned temps this repository owns were already reaped. "
+            "Free space on {path}, then retry. Hand reaper: .lefthook/scripts/reap-pytest-temps.sh".format(
+                path=path
+            ),
             file=sys.stderr,
         )
     return 0 if ok else 1

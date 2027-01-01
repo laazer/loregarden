@@ -39,6 +39,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 import pytest
 from loregarden.cli import main as cli_main
 from loregarden.cli import mcp_tools
@@ -683,7 +685,7 @@ def test_run_tool_is_the_only_cli_path_that_executes_a_tool() -> None:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for function in ast.walk(tree):
             if not isinstance(  # py-org: allow-isinstance - ast node walking
-                function, ast.FunctionDef | ast.AsyncFunctionDef
+                function, _FUNCTION_NODES
             ):
                 continue
             if _calls_named(function, "execute_tool"):
@@ -701,7 +703,7 @@ def test_the_guard_is_called_from_run_tool() -> None:
         function.name
         for function in ast.walk(tree)
         if isinstance(  # py-org: allow-isinstance - ast node walking
-            function, ast.FunctionDef | ast.AsyncFunctionDef
+            function, _FUNCTION_NODES
         )
         and _calls_named(function, "refuse_primary_checkout_write")
     ]
