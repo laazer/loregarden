@@ -94,6 +94,7 @@ from loregarden.services.integration_merge_budget import (
     refused_turns,
     turn_report,
 )
+from loregarden.services.merge_turn_providers import run_on_available_provider
 from loregarden.services.organization_gate_service import (
     CheckerResult,
     OrganizationScope,
@@ -518,7 +519,7 @@ def _attempt(run: AgentRun, branch: str, turn: Callable[[], str]) -> AgentTurn:
         # The CLI exited non-zero: a usage limit or auth refusal never reached the merge.
         detail = str(exc)
         logger.warning("Merge turn %s for %s did not finish: %s", run.run_code, branch, detail)
-        # The CLI's own words, not a hint: `harness_retry_at` reads a reset time from them.
+        # The CLI's own words, not a hint: the card and `classify_refusal` read them.
         return AgentTurn(error=detail, never_ran=_cli_refused(detail))
 
 
@@ -724,31 +725,39 @@ def _run_agent(
     if not agent:
         raise ValueError(f"Unknown integration merge agent: {REPAIR_AGENT_ID}")
     budget = resolve_agent_timeout(agent, INTEGRATION_MERGE_CLI_PROFILE.timeout_env)
-    return run_cli_agent_turn(
-        INTEGRATION_MERGE_CLI_PROFILE,
-        workspace=workspace,
-        prompt=merge_brief(
-            root,
-            branch=branch,
-            base=base,
-            tips=tips,
-            files=files,
-            refused=refused,
-            about=about,
-            failing=failing,
-            budget_seconds=budget,
-            merging=bool(rev(tree, "MERGE_HEAD")),
+    prompt = merge_brief(
+        root,
+        branch=branch,
+        base=base,
+        tips=tips,
+        files=files,
+        refused=refused,
+        about=about,
+        failing=failing,
+        budget_seconds=budget,
+        merging=bool(rev(tree, "MERGE_HEAD")),
+    )
+    # Streamed into the run's log as it arrives: a turn killed by its timeout
+    # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
+    log = bootstrap_run_log(run)
+    return run_on_available_provider(
+        session,
+        workspace,
+        run,
+        lambda pinned, adapter: run_cli_agent_turn(
+            INTEGRATION_MERGE_CLI_PROFILE,
+            workspace=pinned,
+            prompt=prompt,
+            run_id=run.id,
+            workspace_slug=workspace.slug or "",
+            workspace_root=tree,
+            thinking_sink=log,
+            # Fires at every exit, which is the point: the runs worth pricing are the
+            # ones that timed out or were refused, and those are exactly the rows the
+            # two lg-milestone-that-1216 turns left blank.
+            usage_sink=usage_sink,
+            adapter=adapter,
         ),
-        run_id=run.id,
-        workspace_slug=workspace.slug or "",
-        workspace_root=tree,
-        # Streamed into the run's log as it arrives: a turn killed by its timeout
-        # still shows what it did (both turns on lg-milestone-that-1216 left nothing).
-        thinking_sink=bootstrap_run_log(run),
-        # Fires at every exit, which is the point: the runs worth pricing are the
-        # ones that timed out or were refused, and those are exactly the rows the
-        # two lg-milestone-that-1216 turns left blank.
-        usage_sink=usage_sink,
     )
 
 

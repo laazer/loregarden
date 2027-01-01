@@ -7,6 +7,7 @@ were spent within a minute without an agent ever seeing the conflict.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -19,7 +20,8 @@ from loregarden.models.domain import (
     BlockKind,
     RunStatus,
 )
-from loregarden.services import integration_merge_agent
+from loregarden.models.domain.provider_fallback_enums import ProviderUnavailableCause
+from loregarden.services import integration_merge_agent, provider_fallback
 from loregarden.services.cli_agent_runner import CliTurnTimeout
 from loregarden.services.integration_merge_budget import (
     HARNESS_RETRY_BASE,
@@ -28,6 +30,7 @@ from loregarden.services.integration_merge_budget import (
     harness_retry_at,
     refused_turns,
 )
+from loregarden.services.provider_unavailability import mark_unavailable
 from loregarden.services.target_branch import IntegrationConflictError
 from sqlmodel import select
 from tests.integration_merge_tree import BRANCH, Tree, build_merge_tree
@@ -263,15 +266,56 @@ def test_a_turn_that_tried_resets_the_backoff(tree: Tree):
     assert _retry_at(tree) == T0 + timedelta(hours=3) + HARNESS_RETRY_BASE
 
 
-def test_a_usage_limit_that_names_its_reset_is_waited_out(tree: Tree):
-    resets = T0 + timedelta(days=2)
-    _failed_run(
-        tree,
-        BlockKind.HARNESS,
-        T0,
-        stderr=f"the merge turn failed (Claude AI usage limit reached|{resets.timestamp():.0f})",
+def _out(tree: Tree, adapter: str, until: datetime | None) -> None:
+    mark_unavailable(
+        tree.session,
+        workspace_id=tree.workspace.id,
+        adapter=adapter,
+        cause=ProviderUnavailableCause.USAGE_LIMIT,
+        reset_at=until,
+        detail="usage limit",
     )
-    assert _retry_at(tree) == resets
+
+
+def _chain(tree: Tree, *adapters: str) -> None:
+    tree.workspace.cli_adapter = "claude"
+    tree.workspace.cli_fallback_chain_json = json.dumps([{"adapter": a} for a in adapters])
+    tree.session.add(tree.workspace)
+    tree.session.commit()
+
+
+@pytest.fixture
+def chain_applies(monkeypatch):
+    """The suite's env pin forces one provider, which the chain never overrides."""
+    monkeypatch.delenv("LOREGARDEN_CLI_ADAPTER", raising=False)
+    monkeypatch.setattr(provider_fallback, "adapter_available", lambda _adapter: True)
+
+
+def test_the_wait_is_for_the_first_provider_to_return(tree: Tree, chain_applies):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    _chain(tree, "cursor")
+    _failed_run(tree, BlockKind.HARNESS, now)
+    _out(tree, "claude", now + timedelta(hours=5))
+    _out(tree, "cursor", now + timedelta(days=20))
+    assert _retry_at(tree) == now + timedelta(hours=5)
+
+
+def test_a_provider_that_can_take_the_turn_ends_the_wait(tree: Tree, chain_applies):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    _failed_run(tree, BlockKind.HARNESS, now, stderr=CURSOR_QUOTA)
+    _chain(tree)
+    _out(tree, "claude", now + timedelta(days=20))
+    assert _retry_at(tree) == now + timedelta(days=20)
+    _chain(tree, "codex")
+    assert _retry_at(tree) == now + HARNESS_RETRY_BASE
+
+
+def test_providers_out_with_no_return_time_keep_the_backoff(tree: Tree, chain_applies):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    _chain(tree)
+    _failed_run(tree, BlockKind.HARNESS, now)
+    _out(tree, "claude", None)
+    assert _retry_at(tree) == now + HARNESS_RETRY_BASE
 
 
 def test_a_harness_failure_with_no_time_on_it_sets_no_retry(tree: Tree):
