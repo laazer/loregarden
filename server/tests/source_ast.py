@@ -34,12 +34,14 @@ import ast
 import gc
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
 import loregarden
 import pytest
+from tests.package_tree_lock import shared as package_tree_shared
 
 #: The package every census of `package_trees` reads.
 PACKAGE = Path(loregarden.__file__).resolve().parent
@@ -47,6 +49,32 @@ PACKAGE = Path(loregarden.__file__).resolve().parent
 #: Every tree this worker has parsed, by its source text. A dict rather than a
 #: `functools.cache`, so `reusing_trees` can look a text up without parsing it.
 _TREES: dict[str, ast.Module] = {}
+
+#: Path → source text captured when `package_trees` parsed. None until that
+#: fixture runs, so a worker that never requested it does not check drift.
+_SNAPSHOT: dict[Path, str] | None = None
+
+#: Repo root: `PACKAGE` is `{repo}/server/loregarden`.
+_REPO_ROOT = PACKAGE.parent.parent
+
+_REWRITE_CENSUS = "{path}: the source text changed after session setup"
+_ADD_CENSUS = "{path}: added after session setup"
+_REMOVE_CENSUS = "{path}: removed after session setup"
+
+
+@dataclass(frozen=True)
+class PackageDrift:
+    """Live `server/loregarden/**/*.py` versus the snapshot taken at parse."""
+
+    changed: tuple[str, ...]
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+
+    def empty(self) -> bool:
+        return not (self.changed or self.added or self.removed)
+
+    def path_count(self) -> int:
+        return len(self.changed) + len(self.added) + len(self.removed)
 
 
 def _parse(source: str) -> ast.Module:
@@ -118,7 +146,55 @@ def parse_path(path: Path) -> ast.Module:
     return parse_source(path.read_text(encoding="utf-8"), str(path))
 
 
+def repo_relative_posix(path: Path) -> str:
+    """Repo-relative POSIX path under `server/loregarden/`."""
+    return path.resolve().relative_to(_REPO_ROOT).as_posix()
+
+
+def compare_live_package_to_snapshot() -> PackageDrift | None:
+    """Drift of the live package against the parse snapshot, or None if unparsed.
+
+    mtime-only is not drift: a path whose text still matches is unchanged.
+    """
+    snapshot = _SNAPSHOT
+    if snapshot is None:
+        return None
+    with package_tree_shared():
+        held = {path.resolve(): text for path, text in snapshot.items()}
+        live_paths = {path.resolve() for path in PACKAGE.rglob("*.py")}
+        held_paths = set(held)
+        changed: list[str] = []
+        for path in sorted(live_paths & held_paths):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                changed.append(repo_relative_posix(path))
+                continue
+            if text != held[path]:
+                changed.append(repo_relative_posix(path))
+        added = tuple(repo_relative_posix(path) for path in sorted(live_paths - held_paths))
+        removed = tuple(repo_relative_posix(path) for path in sorted(held_paths - live_paths))
+        return PackageDrift(tuple(changed), added, removed)
+
+
+def census_drift_message(drift: PackageDrift) -> str:
+    """Census assertion: rewrite lines, then added, then removed."""
+    lines = [_REWRITE_CENSUS.format(path=path) for path in drift.changed]
+    lines.extend(_ADD_CENSUS.format(path=path) for path in drift.added)
+    lines.extend(_REMOVE_CENSUS.format(path=path) for path in drift.removed)
+    return "\n".join(lines)
+
+
 @pytest.fixture(name="package_trees", scope="session")
 def _package_trees() -> dict[Path, ast.Module]:
     """Every module of the package, parsed into the shared cache before any census runs."""
-    return {path: parse_path(path) for path in sorted(PACKAGE.rglob("*.py"))}
+    global _SNAPSHOT
+    snapshot: dict[Path, str] = {}
+    trees: dict[Path, ast.Module] = {}
+    with package_tree_shared():
+        for path in sorted(PACKAGE.rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            snapshot[path] = text
+            trees[path] = parse_source(text, str(path))
+    _SNAPSHOT = snapshot
+    return trees

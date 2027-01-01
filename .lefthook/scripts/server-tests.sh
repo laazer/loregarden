@@ -89,6 +89,9 @@ stamp_pytest_temp_root "$RUN_TEMP"
 # report COULD NOT RUN for a suite that ran.
 BASETEMP="$RUN_TEMP/pytest"
 mkdir -p "$BASETEMP"
+# Sidecar the pytest plugin writes when server/loregarden moved under the run.
+# Read on EXIT before this temp root is removed.
+export LOREGARDEN_PACKAGE_DRIFT_FILE="$RUN_TEMP/package-tree-drift.json"
 # A push's time budget: what the whole run (lint, selection, pytest) should take
 # under the file budget in push-base.sh. Reported at the end of every push run,
 # never enforced: a slow push under load is the ledger's problem, not a defect.
@@ -162,7 +165,67 @@ report_scratch_space_on_failure() {
     --repo "$ROOT" --path "${TMPDIR:-/tmp}" >/dev/null || true
 }
 
-trap 'rc=$?; progress_finish "$rc"; push_run_finish "$rc"; report_scratch_space_on_failure "$rc"; release_pytest_temp_root' EXIT
+# PACKAGE-TREE-MOVED from the sidecar, not from pytest text. Missing or empty
+# is a stable tree; unreadable is a WARNING, never swallowed.
+report_package_tree_drift() {
+  local sidecar="${LOREGARDEN_PACKAGE_DRIFT_FILE:-}"
+  if [ -z "$sidecar" ] || [ ! -e "$sidecar" ]; then
+    return 0
+  fi
+  if [ ! -r "$sidecar" ]; then
+    echo "server-tests: WARNING: could not read the package-tree drift sidecar ${sidecar}; the pytest failure above is unread for drift" >&2
+    return 0
+  fi
+  local report=""
+  if command -v jq >/dev/null 2>&1; then
+    if ! report="$(jq -r '
+      (.changed // []) as $changed
+      | (.added // []) as $added
+      | (.removed // []) as $removed
+      | ($changed + $added + $removed) as $paths
+      | if ($paths | length) == 0 then empty
+        else
+          "PACKAGE-TREE-MOVED: \($paths | length) server/loregarden path(s) changed while pytest ran.",
+          ($changed[] | "  changed: \(.)"),
+          ($added[] | "  added: \(.)"),
+          ($removed[] | "  removed: \(.)"),
+          "This red is the tree moving rather than a code defect. Retry git push on a stable checkout."
+        end
+    ' "$sidecar")"; then
+      echo "server-tests: WARNING: could not read the package-tree drift sidecar ${sidecar}; the pytest failure above is unread for drift" >&2
+      return 0
+    fi
+  elif ! report="$(python3 -c '
+import json, sys
+path = sys.argv[1]
+try:
+    payload = json.load(open(path, encoding="utf-8"))
+except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    sys.exit(2)
+changed = list(payload.get("changed") or [])
+added = list(payload.get("added") or [])
+removed = list(payload.get("removed") or [])
+paths = changed + added + removed
+if not paths:
+    sys.exit(0)
+print(f"PACKAGE-TREE-MOVED: {len(paths)} server/loregarden path(s) changed while pytest ran.")
+for path_name in changed:
+    print(f"  changed: {path_name}")
+for path_name in added:
+    print(f"  added: {path_name}")
+for path_name in removed:
+    print(f"  removed: {path_name}")
+print("This red is the tree moving rather than a code defect. Retry git push on a stable checkout.")
+' "$sidecar")"; then
+    echo "server-tests: WARNING: could not read the package-tree drift sidecar ${sidecar}; the pytest failure above is unread for drift" >&2
+    return 0
+  fi
+  if [ -n "$report" ]; then
+    printf '%s\n' "$report" >&2
+  fi
+}
+
+trap 'rc=$?; progress_finish "$rc"; report_package_tree_drift; push_run_finish "$rc"; report_scratch_space_on_failure "$rc"; release_pytest_temp_root' EXIT
 STEPS=5
 [ -n "$LINT_ONLY" ] && STEPS=3
 progress_begin "server-tests" "$STEPS"
