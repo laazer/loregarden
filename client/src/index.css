@@ -3837,6 +3837,24 @@ button.send-leaf:hover:not(:disabled) {
   text-align: right;
 }
 
+.usage-sign-in {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--bd);
+}
+
+.usage-sign-in > form {
+  width: 100%;
+}
+
+.usage-sign-in-problem {
+  margin: 0;
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
 .usage-meter-list {
   display: flex;
   flex-direction: column;

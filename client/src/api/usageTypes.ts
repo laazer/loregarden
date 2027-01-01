@@ -30,6 +30,8 @@ export interface UsageProviderSnapshot {
   plan: string | null;
   logged_in: boolean;
   error: string | null;
+  /** Signing in with `claude auth login` would bring live usage back. Only Claude sets it. */
+  needs_login: boolean;
   meters: UsageMeter[];
   breakdown: UsageBreakdownItem[];
   from_cache: boolean;

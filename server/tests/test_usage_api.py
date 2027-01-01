@@ -18,6 +18,7 @@ from loregarden.services import (
     usage_service,
     usage_snapshot_cache,
 )
+from loregarden.services.usage_http_errors import format_usage_http_error
 from tests import source_ast
 
 
@@ -209,8 +210,7 @@ def test_claude_login_diagnosis_distinguishes_logged_out_from_unreadable():
     ):
         message = usage_service._claude_login_diagnosis()
 
-    assert "logged out" in message.lower()
-    assert "claude /login" in message
+    assert message == "Claude Code is logged out."
 
 
 def test_claude_login_diagnosis_reports_unreadable_keychain():
@@ -453,7 +453,7 @@ def test_format_usage_http_error_for_claude_rate_limit():
         },
         request=httpx.Request("GET", usage_service.CLAUDE_USAGE_URL),
     )
-    message = usage_service._format_usage_http_error("claude", response)
+    message = format_usage_http_error("claude", response)
     assert "Claude usage API rate limited" in message
     assert "Rate limited" in message
     assert "3 min" in message
@@ -464,8 +464,8 @@ def test_format_usage_http_error_for_claude_unauthorized():
         401,
         request=httpx.Request("GET", usage_service.CLAUDE_USAGE_URL),
     )
-    message = usage_service._format_usage_http_error("claude", response)
-    assert message == "Claude session expired — run `claude` to re-authenticate."
+    message = format_usage_http_error("claude", response)
+    assert message == "Claude session expired. Sign in again."
 
 
 def test_format_usage_http_error_for_claude_unauthorized_without_refresh_token():
@@ -476,9 +476,9 @@ def test_format_usage_http_error_for_claude_unauthorized_without_refresh_token()
         401,
         request=httpx.Request("GET", usage_service.CLAUDE_USAGE_URL),
     )
-    message = usage_service._format_usage_http_error("claude", response, has_refresh_token=False)
+    message = format_usage_http_error("claude", response, has_refresh_token=False)
     assert "claude:setup-token" in message
-    assert "run `claude` to re-authenticate" not in message
+    assert "Sign in again" not in message
     assert len(message) < 100
 
 
@@ -490,7 +490,7 @@ def test_format_usage_http_error_for_claude_forbidden_without_refresh_token_expl
         403,
         request=httpx.Request("GET", usage_service.CLAUDE_USAGE_URL),
     )
-    message = usage_service._format_usage_http_error("claude", response, has_refresh_token=False)
+    message = format_usage_http_error("claude", response, has_refresh_token=False)
     assert "scoped to inference only" in message
     assert "regenerate" not in message.lower()
     assert len(message) < 100
@@ -503,7 +503,7 @@ def test_format_usage_http_error_for_claude_forbidden_with_refresh_token_is_gene
         403,
         request=httpx.Request("GET", usage_service.CLAUDE_USAGE_URL),
     )
-    message = usage_service._format_usage_http_error("claude", response, has_refresh_token=True)
+    message = format_usage_http_error("claude", response, has_refresh_token=True)
     assert message == "Claude usage request failed (HTTP 403)."
 
 
@@ -523,7 +523,7 @@ def test_fetch_claude_usage_points_at_cached_token_regen_on_401_without_refresh(
 
     assert result.logged_in is True
     assert "claude:setup-token" in result.error
-    assert "run `claude` to re-authenticate" not in result.error
+    assert "Sign in again" not in result.error
 
 
 def test_fetch_claude_usage_retries_after_unauthorized(monkeypatch):
@@ -578,7 +578,8 @@ def test_fetch_claude_usage_reports_plain_not_logged_in_when_keychain_item_absen
     result = usage_service._fetch_claude_usage(_FakeHttpClient())
 
     assert result.logged_in is False
-    assert result.error == "Not logged in. Run `claude` to authenticate."
+    assert result.error == "Not signed in to Claude."
+    assert result.needs_login is True
 
 
 def test_fetch_claude_usage_reports_keychain_access_issue_when_item_unreadable(monkeypatch):
@@ -592,7 +593,7 @@ def test_fetch_claude_usage_reports_keychain_access_issue_when_item_unreadable(m
 
     assert result.logged_in is False
     assert "Keychain unreadable" in result.error
-    assert "re-authenticate" not in result.error
+    assert result.needs_login is False  # a new login lands in the same unreadable item
     assert len(result.error) < 100
 
 

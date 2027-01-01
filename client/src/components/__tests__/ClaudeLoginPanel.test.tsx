@@ -10,6 +10,8 @@ jest.mock('../../api/claudeLoginApi', () => ({
   claudeLoginApi: { read: jest.fn(), start: jest.fn(), submitCode: jest.fn(), cancel: jest.fn() },
 }));
 
+jest.mock('../../api/client', () => ({ api: { usage: jest.fn().mockResolvedValue({}) } }));
+
 const api = claudeLoginApi as jest.Mocked<typeof claudeLoginApi>;
 
 function response(over: {

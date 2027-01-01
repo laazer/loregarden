@@ -10,6 +10,7 @@ function provider(overrides: Partial<UsageProviderSnapshot>): UsageProviderSnaps
     plan: null,
     logged_in: true,
     error: null,
+    needs_login: false,
     meters: [],
     breakdown: [],
     from_cache: false,
