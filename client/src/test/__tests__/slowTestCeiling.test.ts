@@ -51,6 +51,7 @@ describe("overCeilingError", () => {
 interface JestAssertion {
   title: string;
   status: string;
+  duration?: number | null;
   failureMessages: string[];
 }
 
@@ -62,8 +63,9 @@ const FIXTURE_TEST = `
 import { slowTest } from ${JSON.stringify(SLOW_TEST)};
 
 const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+const waitPastCeiling = () => new Promise((resolve) => setTimeout(resolve, 80));
 
-test("fast", () => {});
+test("fast", waitPastCeiling);
 test("slow and unmarked", wait);
 slowTest("it waits on purpose", "slow and marked", wait);
 slowTest("   ", "marked with a blank reason", () => {});
@@ -101,6 +103,18 @@ module.exports = class extends Base {
     this.ceilingMs = 50;
     this.loadFactor = () => 1;
     this.inherited = new Set(["fixture.test.ts::slow and inherited", "inheritedFile.test.ts"]);
+  }
+  handleTestEvent(event) {
+    // Pin only the stalled pass case. Other tests still judge wall clock.
+    const pin = event.name === "test_done" && event.test.name === "fast";
+    if (!pin) return super.handleTestEvent(event);
+    const saved = event.test.duration;
+    event.test.duration = 1;
+    try {
+      super.handleTestEvent(event);
+    } finally {
+      event.test.duration = saved;
+    }
   }
 };
 `,
@@ -180,6 +194,11 @@ describe("the jest environment, in a CI run", () => {
     expect(results.get("slow and inherited")?.status).toBe("passed");
   });
 
+  it("reports the stalled fast test's restored duration over 50ms", () => {
+    // AC4: an empty body stays under 50; a pin that never restores leaves duration at 1.
+    expect(results.get("fast")?.duration).toBeGreaterThan(50);
+  });
+
   it("passes every test in a file the ratchet lists whole", () => {
     expect(results.get("slow in an inherited file")?.status).toBe("passed");
   });
@@ -205,5 +224,25 @@ describe("the jest environment, off CI", () => {
 
   it("still fails a blank reason", () => {
     expect(run.results.get("marked with a blank reason")?.status).toBe("failed");
+  });
+});
+
+describe("the fixture still pins the racing ceiling", () => {
+  const source = readFileSync(path.join(__dirname, "slowTestCeiling.test.ts"), "utf8");
+  const fixture = source.slice(
+    source.indexOf("function runFixture"),
+    source.indexOf('describe("the jest environment, in a CI run"'),
+  );
+
+  it("keeps ceilingMs at 50 and loadFactor pinned to 1", () => {
+    // A wider ceiling or an unpinned loadFactor would let a stalled fast body pass
+    // without judging the duration the environment actually reads.
+    expect(fixture).toContain("this.ceilingMs = 50");
+    expect(fixture).toContain("this.loadFactor = () => 1");
+  });
+
+  it("calls runFixture exactly twice: once on CI and once off CI", () => {
+    // Definition plus two call sites. A third spawn is the control the spec refused.
+    expect(source.match(/runFixture\(/g)).toHaveLength(3);
   });
 });

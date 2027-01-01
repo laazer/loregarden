@@ -38,6 +38,7 @@ from tests.factories import make_agent_run
 from tests.test_visual_qa_lane_holds import (
     OTHER_LANES,
     REVIEW,
+    _declare_capture_runner,
     _declare_runner,
     _human_action_cards,
     _lane_verdict,
@@ -98,6 +99,7 @@ def test_a_refused_launch_holds_the_visual_lane_as_an_environment_fault(
     db_session: Session, ticket: Ticket, raises: Exception
 ):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     reply = _launch(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID, raises=raises)
     assert reply["ok"] is False, reply
     _record_not_captured(db_session, ticket, DID_NOT_START)
@@ -116,6 +118,7 @@ def test_the_review_stage_is_held_and_no_round_is_charged(db_session: Session, t
     Moved here from `test_open_defect_repros.py`, where it was the strict-xfail repro.
     """
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket)
     _record_not_captured(db_session, ticket, DID_NOT_START)
 
@@ -132,6 +135,7 @@ def test_the_review_stage_is_held_and_no_round_is_charged(db_session: Session, t
 
 def test_the_fault_stays_scoped_to_the_visual_lane(db_session: Session, ticket: Ticket):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket)
     _record_not_captured(db_session, ticket, DID_NOT_START)
 
@@ -151,12 +155,14 @@ def _still_reworked(session: Session, ticket: Ticket) -> None:
 
 def test_no_launch_record_is_still_rework(db_session: Session, ticket: Ticket):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _still_reworked(db_session, ticket)
 
 
 def test_a_launch_that_came_up_is_still_rework(db_session: Session, ticket: Ticket):
     """The instance started (and may have crashed on the ticket's own code)."""
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     assert _launch(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID, raises=None)["ok"]
     _still_reworked(db_session, ticket)
 
@@ -165,6 +171,7 @@ def test_a_refusal_followed_by_a_launch_that_came_up_is_still_rework(
     db_session: Session, ticket: Ticket
 ):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket)
     _launch(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID, raises=None)
     _still_reworked(db_session, ticket)
@@ -173,6 +180,7 @@ def test_a_refusal_followed_by_a_launch_that_came_up_is_still_rework(
 def test_a_refusal_the_lane_caused_is_still_rework(db_session: Session, ticket: Ticket):
     """A template the lane misnamed is its own mistake, not the machine's."""
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     reply = _launch(
         db_session, ticket, agent_id=VISUAL_QA_AGENT_ID, raises=UnknownTemplateError("tinker/x")
     )
@@ -184,12 +192,14 @@ def test_another_stages_refused_launch_does_not_excuse_the_lane(
     db_session: Session, ticket: Ticket
 ):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket, agent_id="verifier")
     _still_reworked(db_session, ticket)
 
 
 def test_an_earlier_rounds_refusal_does_not_excuse_this_round(db_session: Session, ticket: Ticket):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket)
     _record_not_captured(db_session, ticket, DID_NOT_START)
     # The next round: the lane records not_captured again without launching.
@@ -218,6 +228,7 @@ def test_every_launch_by_a_tickets_run_is_recorded_and_a_runless_one_is_not(
 
 def test_an_unreadable_launch_record_is_rework_not_a_pass(db_session: Session, ticket: Ticket):
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _refused(db_session, ticket)
     record = db_session.exec(
         select(Artifact).where(Artifact.kind == ArtifactKind.INSTANCE_LAUNCH)

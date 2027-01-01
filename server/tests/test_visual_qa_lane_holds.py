@@ -346,6 +346,21 @@ def _declare_runner(session: Session, ticket: Ticket) -> None:
     )
 
 
+def _declare_capture_runner(session: Session, ticket: Ticket) -> None:
+    """Commit the visual-qa capture runner the lane photographs with."""
+    workspace = session.get(Workspace, ticket.workspace_id)
+    repo = Path(workspace.repo_path)
+    client = repo / "client"
+    (client / "scripts").mkdir(parents=True, exist_ok=True)
+    (client / "package.json").write_text(
+        json.dumps({"scripts": {"visual-qa": "node scripts/visual-qa.mjs"}}),
+        encoding="utf-8",
+    )
+    (client / "scripts" / "visual-qa.mjs").write_text(
+        "console.log('visual-qa')\n", encoding="utf-8"
+    )
+
+
 def _undeclare_instance(session: Session, ticket: Ticket) -> None:
     """Take tinkercg's only instance template away, so the lane has nothing to drive."""
     workspace = session.get(Workspace, ticket.workspace_id)
@@ -387,6 +402,7 @@ def test_a_not_captured_where_the_workspace_declares_an_instance_stays_a_rework_
     runner blocked lg-work-model-2925 and two others for a file the lane never
     launches.
     """
+    _declare_capture_runner(db_session, ticket)
     if runner:
         _declare_runner(db_session, ticket)
     _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
@@ -507,6 +523,7 @@ def test_a_non_capture_the_workspace_could_have_captured_is_still_sent_back(
 ):
     """AC3: today's behaviour for any other non-capture — the lane's held pass
     reruns the review stage, and that round is counted."""
+    _declare_capture_runner(db_session, ticket)
     _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
 
     ok, _ = _reconcile_review(db_session, ticket, _members(db_session, ticket))
@@ -976,6 +993,7 @@ def test_a_not_captured_record_owes_no_amendment(db_session: Session, ticket: Ti
     """
     _record_a_surface(db_session, ticket)
     _declare_runner(db_session, ticket)
+    _declare_capture_runner(db_session, ticket)
     _record_not_captured(db_session, ticket, [".loregarden/review.yaml"])
 
     held = _lane_held(db_session, ticket)

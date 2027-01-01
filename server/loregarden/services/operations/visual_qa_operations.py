@@ -23,7 +23,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.ux_answers import BuiltSurface, amend_with_built_surface
-from loregarden.services.visual_qa_result import VisualQaResult
+from loregarden.services.visual_qa_result import VisualQaResult, stamp_capture_declaration
 from pydantic import ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 from sqlmodel import Session
@@ -100,11 +100,12 @@ def _record(session: Session, call: Call, _caller: Caller) -> dict[str, Any]:
             raise ValueError(
                 f"Visual QA result for {ticket.external_id} not recorded: {reasons}"
             ) from exc
+    stamped = stamp_capture_declaration(session, ticket, call)
     artifact = svc.attach_artifact(
         ticket,
         kind=ArtifactKind.VISUAL_QA_RESULT,
         title="Visual QA result",
-        content=call.model_dump(mode="json", include=set(_RECORD_FIELDS)),
+        content=stamped.model_dump(mode="json", include=set(_RECORD_FIELDS)),
     )
     return {"ok": True, "artifact_id": artifact.id, "ticket": ticket.external_id}
 

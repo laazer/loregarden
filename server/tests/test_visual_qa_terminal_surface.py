@@ -200,10 +200,11 @@ def _make_ticket(
 ) -> Ticket:
     """A ticket parked on a visual-review stage declaring ``surface``.
 
-    The workspace DECLARES a launchable instance template, as loregarden does
-    (`server` and `client`). That is load-bearing for AC1: with nothing declared
-    a non-capture is already an environment fault, and every assertion about the
-    fall-through would pass for the wrong reason.
+    The workspace DECLARES a launchable instance template and the capture
+    runner, as loregarden does (`server`, `client`, and `scripts.visual-qa`).
+    That is load-bearing for AC1: with either half missing a non-capture is
+    already an environment fault, and every assertion about the fall-through
+    would pass for the wrong reason.
     """
     declared = Path(repo_path) / ".loregarden"
     declared.mkdir(exist_ok=True)
@@ -218,6 +219,15 @@ def _make_ticket(
             """
         ),
         encoding="utf-8",
+    )
+    client = Path(repo_path) / "client"
+    (client / "scripts").mkdir(parents=True, exist_ok=True)
+    (client / "package.json").write_text(
+        json.dumps({"scripts": {"visual-qa": "node scripts/visual-qa.mjs"}}),
+        encoding="utf-8",
+    )
+    (client / "scripts" / "visual-qa.mjs").write_text(
+        "console.log('visual-qa')\n", encoding="utf-8"
     )
     stages = _stages(surface)
     template = WorkflowTemplate(

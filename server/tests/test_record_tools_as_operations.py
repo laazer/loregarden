@@ -478,7 +478,11 @@ def test_the_stored_visual_row_carries_no_call_field_and_reads_back(
     content = _stored(db_session, ticket, ArtifactKind.VISUAL_QA_RESULT)
     assert "ticket_id" not in content
     assert "built_surface" not in content
-    assert latest_visual_qa_result(db_session, ticket) == VisualQaResult.model_validate(payload)
+    stored = latest_visual_qa_result(db_session, ticket)
+    expected = VisualQaResult.model_validate(payload)
+    assert stored is not None
+    assert stored.capture_declared_when_recorded is not None
+    assert stored.model_copy(update={"capture_declared_when_recorded": None}) == expected
 
 
 def test_the_stored_ux_row_carries_no_call_field_and_reads_back(

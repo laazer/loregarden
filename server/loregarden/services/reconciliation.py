@@ -185,6 +185,7 @@ from loregarden.services.invariant_registry import (
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
     SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
+    SPENT_REVIEW_REROUTES_ON_A_MISSING_CAPTURE_RUNNER,
     STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
@@ -802,6 +803,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # nothing re-asks once the file lands, so it is resumed here
     # (lg-intervention-guards-3027). Not at startup: it may fetch the base.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # Review reroutes spent while the workspace could not photograph: once the
+    # runner is declared, the budget comes back and a blocked ticket resumes
+    # (lg-carry-product-3491).
+    _invariant(SPENT_REVIEW_REROUTES_ON_A_MISSING_CAPTURE_RUNNER),
     # A stage dispatched again into a missing repo path: the hold above it should
     # have refused it (lg-workflow-integrity-3261). Report-only.
     _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),

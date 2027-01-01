@@ -103,6 +103,7 @@ from loregarden.services.review_kit import capture_exists, is_capture_id
 from loregarden.services.studio_routing import ticket_stage_definition
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import latest_ux_answers
+from loregarden.services.workspace_capture_runner import capture_declaration
 from loregarden.services.workspace_instance_templates import (
     SEPARATOR,
     TEMPLATE_FILE,
@@ -471,6 +472,10 @@ class VisualQaResult(_Record):
     exit code, and the byte count on stdout and on stderr. Required there, where
     no capture_id is owed because this block is the evidence; refused on every
     other surface, where no command was run."""
+    capture_declared_when_recorded: bool | None = None
+    """Server-written: whether this ticket's tree declared a capture runner when
+    the result was recorded. The lane omits it; a later repair reads it so a
+    package.json mtime change is not mistaken for the runner appearing."""
 
     @property
     def captured(self) -> bool:
@@ -728,12 +733,14 @@ def workspace_declarations(
 ) -> tuple[list[str], list[str]]:
     """What ``workspace`` declares for a visual review of ``ticket``, and what it is missing.
 
-    The lane drives an instance, so the one thing it can be missing is a
+    The lane drives an instance and photographs it, so it can be missing a
     launchable instance template (`.loregarden/instances.yaml`, a stored
-    template, or code for loregarden's own), read from the ticket's own tree
-    first. With no ticket it is read from the primary checkout only, which is
-    what the doctor asks about a workspace. Returned as (declared, missing) so
-    the lane's hold can say what to commit rather than "no record".
+    template, or code for loregarden's own) or the capture runner
+    (`client/package.json` or root `package.json` `scripts.visual-qa` plus the
+    entry file that script names), read from the ticket's own tree first. With
+    no ticket it is read from the primary checkout only, which is what the
+    doctor asks about a workspace. Returned as (declared, missing) so the
+    lane's hold can say what to commit rather than "no record".
 
     `.loregarden/review.yaml` is listed when declared and never owed. It is the
     runner behind the Review page's launch button (`review_launcher`), started
@@ -750,9 +757,28 @@ def workspace_declarations(
         declared.append(f"{TEMPLATE_FILE} ({', '.join(sorted(names))})")
     else:
         missing.append(str(TEMPLATE_FILE))
+    capture = capture_declaration(session, workspace, ticket)
+    if capture.is_declared:
+        declared.append(capture.declared)
+    else:
+        missing.append(capture.missing)
     if readable_config(workspace) is not None:
         declared.append(str(CONFIG_FILE))
     return declared, missing
+
+
+def stamp_capture_declaration(
+    session: Session, ticket: Ticket, result: VisualQaResult
+) -> VisualQaResult:
+    """Write whether capture was declared on ``ticket``'s tree at record time.
+
+    Repair of a spent review budget reads this stamp. A later package.json
+    mtime change is not the runner appearing, and an unstamped historical row
+    still falls back to dating the declaration.
+    """
+    workspace = workspace_for_ticket(session, ticket)
+    declared = workspace is not None and capture_declaration(session, workspace, ticket).is_declared
+    return result.model_copy(update={"capture_declared_when_recorded": declared})
 
 
 def resolves_for_workspace(
@@ -978,10 +1004,21 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
     files = ", ".join(missing)
     return (
         f"{ticket.external_id}'s visual QA lane recorded not_captured: {workspace.slug} is "
-        f"missing {files}, so there is nothing to launch for a visual review. Commit {files} "
-        f"to {workspace.slug}'s repository, then resume the review stage. Re-running the lane "
-        "cannot add them, so this is not sent back for rework."
+        f"missing {files}, so there is {_nothing_to(missing)} for a visual review. "
+        f"Commit {files} to {workspace.slug}'s repository, then resume the review stage. "
+        "Re-running the lane cannot add them, so this is not sent back for rework."
     )
+
+
+def _nothing_to(missing: list[str]) -> str:
+    """Launch, photograph, or both, from which declaration half is absent."""
+    template_missing = str(TEMPLATE_FILE) in missing
+    runner_missing = any(item != str(TEMPLATE_FILE) for item in missing)
+    if template_missing and runner_missing:
+        return "nothing to launch or photograph"
+    if runner_missing:
+        return "nothing to photograph"
+    return "nothing to launch"
 
 
 def _launch_refused(session: Session, ticket: Ticket) -> str:

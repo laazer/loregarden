@@ -1,10 +1,11 @@
 """Behavioral tests for pre-dispatch instruction-chain gating and disclosure (R7-R8).
 
-Spec: artifact 79d992b3 (lg-carry-product-3423).
+Spec: artifact 79d992b3 (lg-carry-product-3423); census a752ae70 (lg-carry-product-3503).
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -22,7 +23,8 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.instruction_chain.record import recorded_instruction_chain
-from loregarden.services.worktree_snapshot import read_tree
+from loregarden.services.instruction_chain.resolve import InstructionChain
+from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, make_repo
 
@@ -167,7 +169,10 @@ def test_uncontrolled_ancestor_does_not_park_and_is_recorded(db_session: Session
     chain = recorded_instruction_chain(run)
     assert chain is not None
     assert chain.verdict == "PASS"
-    assert any(Path(f.path).resolve() == ancestor.resolve() for f in chain.files)
+    entry = next(f for f in chain.files if Path(f.path).resolve() == ancestor.resolve())
+    assert entry.classification == "uncontrolled"
+    assert entry.scope == "above_checkout"
+    assert entry.reason.strip()
 
 
 def test_missing_repo_root_parks_with_zero_examined_dirs(db_session: Session, dispatch_ctx):
@@ -188,6 +193,156 @@ def test_missing_repo_root_parks_with_zero_examined_dirs(db_session: Session, di
     assert chain.verdict == "FAIL"
     assert chain.examined_dirs == []
     assert chain.error
+    assert "does not exist" in chain.error
+
+
+def _recorded_chain(db_session: Session, run: AgentRun) -> InstructionChain:
+    db_session.refresh(run)
+    chain = recorded_instruction_chain(run)
+    assert chain is not None
+    return chain
+
+
+def _assert_cannot_run_park(db_session: Session, run: AgentRun, parked) -> InstructionChain:
+    assert parked is not None
+    assert parked.status is RunStatus.CANCELLED
+    chain = _recorded_chain(db_session, run)
+    assert chain.verdict == "FAIL"
+    assert chain.error
+    assert chain.examined_dirs == []
+    return chain
+
+
+def test_home_settings_are_recorded_uncontrolled_and_do_not_park(
+    db_session: Session, dispatch_ctx, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R3/R7 C5/C14: Dispatch records home settings and MCP as uncontrolled and does not park.
+
+    park_unless_fit_to_run injects neither home nor env, so Path.home is patched
+    and CLAUDE_CONFIG_DIR / CODEX_HOME are cleared.
+    """
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    fake_home = tmp_path / "fake_home"
+    (fake_home / ".claude").mkdir(parents=True)
+    settings = fake_home / ".claude" / "settings.json"
+    settings.write_text("{}\n", encoding="utf-8")
+    claude_mcp = fake_home / ".claude.json"
+    claude_mcp.write_text("{}\n", encoding="utf-8")
+    run = make_run(code="r-ic-home")
+
+    with mock.patch("pathlib.Path.home", return_value=fake_home):
+        parked = executor._record_and_check_boundary(
+            run, ticket, workspace, repo_root=repo, before=read_tree(repo)
+        )
+
+    assert parked is None
+    chain = _recorded_chain(db_session, run)
+    assert chain.verdict == "PASS"
+    by_path = {Path(f.path).resolve(): f for f in chain.files}
+    settings_entry = by_path[settings.resolve()]
+    assert settings_entry.classification == "uncontrolled"
+    assert settings_entry.scope == "home"
+    # Live PASS records store this exact reason for ~/.claude/settings.json.
+    assert settings_entry.reason == "home file outside checkout"
+    mcp_entry = by_path[claude_mcp.resolve()]
+    assert mcp_entry.classification == "uncontrolled"
+    assert mcp_entry.harnesses == []
+    assert mcp_entry.reason == "present, not read by claude (--strict-mcp-config)"
+
+
+def test_file_as_repo_root_parks_with_fail_record(db_session: Session, dispatch_ctx):
+    """R5 A2: A regular file as repo_root records FAIL and parks. Doctor may also fail."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    not_a_dir = repo.parent / "not-a-checkout"
+    not_a_dir.write_text("file\n", encoding="utf-8")
+    run = make_run(code="r-ic-filecwd")
+
+    parked = executor._record_and_check_boundary(
+        run, ticket, workspace, repo_root=not_a_dir, before=read_tree(repo)
+    )
+
+    chain = _assert_cannot_run_park(db_session, run, parked)
+    assert "not a directory" in chain.error
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory regardless")
+def test_unreadable_repo_root_parks_with_fail_record(db_session: Session, dispatch_ctx):
+    """R5 A3: An unreadable repo_root records FAIL, examined_dirs=[], and parks."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    unread = repo.parent / "unread-checkout"
+    unread.mkdir()
+    os.chmod(unread, 0o000)
+    run = make_run(code="r-ic-unread")
+    try:
+        parked = executor._record_and_check_boundary(
+            run, ticket, workspace, repo_root=unread, before=read_tree(repo)
+        )
+    finally:
+        os.chmod(unread, 0o700)
+
+    chain = _assert_cannot_run_park(db_session, run, parked)
+    assert "unreadable" in chain.error
+
+
+def test_git_cannot_answer_parks_with_instruction_chain_prefix(db_session: Session, dispatch_ctx):
+    """R5 A4: dirty_paths=None on a checkout that contains CLAUDE.md records FAIL and parks.
+
+    The live git repo is healthy, so doctor passes and the STAGE_PARK impact
+    carries the instruction-chain prefix. An empty checkout would never call
+    tracked() and is out of scope.
+    """
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    run = make_run(code="r-ic-gitfail")
+    before = TreeSnapshot(
+        repo_root=repo,
+        head_sha="",
+        branch="",
+        dirty_paths=None,
+        unreadable_reason="git status unreadable",
+    )
+
+    parked = executor._record_and_check_boundary(
+        run, ticket, workspace, repo_root=repo, before=before
+    )
+
+    _assert_cannot_run_park(db_session, run, parked)
+    approval = db_session.exec(
+        select(Approval).where(
+            Approval.ticket_id == ticket.id,
+            Approval.stage_key == run.stage_key,
+            Approval.kind == ApprovalKind.STAGE_PARK,
+        )
+    ).first()
+    assert approval is not None
+    assert EXPECTED_PREFIX in (approval.impact or "")
+    assert "FAIL" in (approval.impact or "")
+
+
+def test_cwd_with_no_git_does_not_park_and_records_uncontrolled(
+    db_session: Session, dispatch_ctx, tmp_path: Path
+):
+    """R5 A6: A cwd with no .git is not an error: files uncontrolled, verdict PASS, no park."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    plain = tmp_path / "no_git_dir"
+    plain.mkdir()
+    doc = plain / "CLAUDE.md"
+    doc.write_text("# orphan\n", encoding="utf-8")
+    run = make_run(code="r-ic-nogit")
+
+    parked = executor._record_and_check_boundary(
+        run, ticket, workspace, repo_root=plain, before=read_tree(plain)
+    )
+
+    assert parked is None
+    chain = _recorded_chain(db_session, run)
+    assert chain.verdict == "PASS"
+    assert not chain.error
+    assert chain.checkout_root is None
+    entry = next(f for f in chain.files if Path(f.path).resolve() == doc.resolve())
+    assert entry.classification == "uncontrolled"
+    assert entry.reason == "no checkout found"
 
 
 def test_maybe_warn_instruction_chain_opens_with_prefix_and_filters_by_adapter(
