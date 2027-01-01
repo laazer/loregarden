@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
     AgentRun,
@@ -153,6 +154,31 @@ def test_an_operator_may_record_either(db_session, ticket):
         )["settled_by"]
         == "operator"
     )
+
+
+@pytest.mark.parametrize("names_a_target", [False, True])
+def test_a_criterion_is_not_waived_by_hand(db_session, ticket, names_a_target):
+    """It used to be read as delegated: given to a named target, or refused for lacking one."""
+    other = make_workspace_ticket(db_session, "ct-other")
+    target = {"target_ticket_id": other.id} if names_a_target else {}
+    with pytest.raises(ValueError, match="not settled waived by hand"):
+        _settle(
+            db_session,
+            None,
+            ticket_id=ticket.id,
+            criterion=CRITERION,
+            disposition="waived",
+            **target,
+        )
+    db_session.refresh(other)
+    assert CRITERION not in load_criteria(other.acceptance_criteria_json)
+    assert unsettled(db_session, ticket) == [CRITERION]
+
+
+def test_the_tool_offers_only_what_a_caller_may_record():
+    (tool,) = CRITERION_TOOL_DEFINITIONS
+    offered = tool["inputSchema"]["properties"]["disposition"]["enum"]
+    assert offered == ["met", "delegated", "person"]
 
 
 @pytest.fixture(name="blobert_ticket")
