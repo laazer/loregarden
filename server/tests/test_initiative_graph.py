@@ -366,20 +366,21 @@ def test_pace_sets_duration_when_it_is_slower_than_agent_time(db_session, worksp
     assert node.duration_days == pytest.approx(3.0)
 
 
-def test_the_critical_path_runs_through_the_ticket_whose_slot_it_took(db_session, workspaces):
-    """With one slot, the second ticket waited for the first to finish, so both are critical."""
+def test_waiting_for_a_slot_does_not_make_a_ticket_critical(db_session, workspaces):
+    """The path is a chain of prerequisites: with one slot, `queued` only took its turn."""
     here, there = workspaces
     initiative = _initiative(db_session)
     m = _milestone(db_session, here, "M", initiative)
-    first = _item(db_session, here, m, "first", lane="a")
-    second = _item(db_session, there, m, "second", lane="b")  # another lane: still contends
-    _Estimator.per_ticket = {first.id: 2 * DAY, second.id: DAY}
+    first = _item(db_session, here, m, "first")
+    last = _item(db_session, there, m, "last")
+    _edge(db_session, last, first)
+    queued = _item(db_session, here, m, "queued")
     set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=1), actor="t")
 
     view = plan_view(db_session, initiative.id, now=NOW)
 
-    assert _node(view, second).start == NOW + timedelta(days=2)
-    assert view.critical_path == [first.id, second.id]
+    assert view.critical_path == [first.id, last.id]
+    assert not _node(view, queued).critical
 
 
 def test_pace_is_one_agents_rate_so_running_more_at_once_helps(db_session, workspaces):
@@ -521,6 +522,97 @@ def test_autopilot_fills_its_slots_critical_path_first(db_session, workspaces, q
     ).all()
     assert {e.ticket_id for e in events} == set(order)
     assert all(c.kwargs["auto_approve"] is True for c in lanes.add_to_lane.call_args_list)
+
+
+def _three_phases(session: Session, workspace: Workspace) -> tuple[Ticket, list[Ticket]]:
+    """An initiative and its milestones in plan order: slice, bugs, platform."""
+    initiative = _initiative(session)
+    phases = [_milestone(session, workspace, t, initiative) for t in ("Slice", "Bugs", "Platform")]
+    update_plan(
+        session,
+        initiative.id,
+        InitiativePlanUpdate(
+            targets=[
+                ScheduleTargetInput(ticket_id=m.id, plan_order=i) for i, m in enumerate(phases)
+            ]
+        ),
+        actor="t",
+    )
+    return initiative, phases
+
+
+def _start_two(session: Session, initiative: Ticket, lanes: MagicMock) -> list[str]:
+    set_autopilot(session, initiative.id, AutopilotUpdate(enabled=True, max_parallel=2), actor="t")
+    run_autopilot(session, initiative.id, now=NOW)
+    return _queued(lanes)
+
+
+@pytest.mark.parametrize("under_a_parent", [False, True])
+def test_a_prerequisite_takes_the_rank_of_the_milestone_it_unblocks(
+    db_session, workspaces, queue, under_a_parent
+):
+    """The slice waits on platform work, so that goes ahead of the bugs between them.
+
+    `long-bug` is the critical path, so the second slot is the one phase decides.
+    """
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative, (slice_, bugs, platform) = _three_phases(db_session, here)
+    wanted = _item(db_session, here, slice_, "slice-work")
+    middle = _item(db_session, here, platform, "middle")
+    first = _item(db_session, here, platform, "platform-first")
+    _edge(db_session, wanted, middle)
+    if under_a_parent:
+        first.parent_ticket_id = middle.id
+        db_session.add(first)
+        db_session.commit()
+        # The parent itself waits, so only its child is there to start.
+        gate = _item(db_session, here, platform, "gate", tags=(NEEDS_PERSON_TAG,))
+        _edge(db_session, middle, gate)
+    else:
+        _edge(db_session, middle, first)
+    long_bug = _item(db_session, here, bugs, "long-bug")
+    _item(db_session, here, bugs, "a-bug")
+    _Estimator.per_ticket = {long_bug.id: 30 * DAY}
+
+    assert _start_two(db_session, initiative, lanes) == [long_bug.id, first.id]
+
+
+def test_a_prerequisite_the_milestone_proceeds_without_keeps_its_own_rank(
+    db_session, workspaces, queue
+):
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative, (slice_, bugs, platform) = _three_phases(db_session, here)
+    wanted = _item(db_session, here, slice_, "slice-work")
+    deferred = _item(db_session, here, platform, "deferred")
+    deferred.deferred_at = NOW
+    db_session.add(deferred)
+    _edge(db_session, wanted, deferred)
+    long_bug = _item(db_session, here, bugs, "long-bug")
+    _Estimator.per_ticket = {long_bug.id: 30 * DAY}
+
+    assert _start_two(db_session, initiative, lanes) == [long_bug.id, wanted.id]
+    assert not {n.id for n in plan_view(db_session, initiative.id, now=NOW).nodes if n.critical} & {
+        deferred.id,
+        wanted.id,
+    }
+
+
+def test_an_outside_prerequisite_is_forecast_by_the_milestone_it_unblocks(db_session, workspaces):
+    """Outside work runs one at a time per workspace, so the order decides the dates."""
+    here, there = workspaces
+    initiative, (slice_, bugs, _platform) = _three_phases(db_session, here)
+    elsewhere = _milestone(db_session, there, "Elsewhere", _initiative(db_session))
+    for_bugs = _item(db_session, there, elsewhere, "a-for-bugs")
+    for_slice = _item(db_session, there, elsewhere, "b-for-slice")
+    _edge(db_session, _item(db_session, here, bugs, "bug"), for_bugs)
+    _edge(db_session, _item(db_session, here, slice_, "slice-work"), for_slice)
+
+    view = plan_view(db_session, initiative.id, now=NOW)
+
+    assert _node(view, for_slice).start == NOW
+    assert _node(view, for_bugs).start == NOW + timedelta(days=1)
 
 
 def test_a_ticket_and_its_parent_are_never_started_together(db_session, workspaces, queue):

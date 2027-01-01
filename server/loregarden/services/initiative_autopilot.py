@@ -178,7 +178,8 @@ def _candidates(
             )
         ),
         # The critical path first — only work there brings the end date in —
-        # then earlier phases, then whatever the schedule starts soonest.
+        # then earlier phases (a prerequisite takes the earliest one waiting on
+        # it, `initiative_graph._inherit_phases`), then whatever the schedule starts soonest.
         key=lambda n: (
             not n.critical,
             n.phase,

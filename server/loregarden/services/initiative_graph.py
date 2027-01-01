@@ -14,8 +14,13 @@ module turns that into answers:
   Lanes come from a ``<prefix>-lane-<name>`` tag (e.g.
   ``tcg-lane-model-render``), or the workspace when untagged; they group the
   plan for reading and do not limit how much of it runs.
-* **the critical path** — traced back from the last finish through whichever
-  constraint set each start: a prerequisite, or waiting for a free slot.
+* **the critical path** — the longest chain of open work joined by "waits for"
+  edges. Waiting for a free slot is not a link in it: that chain ran through
+  whatever the forecast happened to queue, and the autopilot, which starts
+  critical work first, then started a late phase's tickets for being queued.
+* **a phase** per ticket — its milestone's place in the plan's order, or the
+  place of the earliest milestone waiting on it when that is earlier
+  (`_inherit_phases`).
 
 Durations blend the two measurements `initiative_forecast` describes: the
 workspace's pace (resolved work items per day, shared across its lanes) and the
@@ -77,7 +82,6 @@ _LANE_TAG = re.compile(r"^(?:[a-z0-9]+-)?lane-(?P<lane>[a-z0-9][a-z0-9-]*)$")
 _CONTAINERS = frozenset({WorkItemType.INITIATIVE, WorkItemType.MILESTONE})
 _PERSON_BLOCKS = frozenset({BlockKind.DECISION, BlockKind.HUMAN_ACTION, BlockKind.ANSWERS})
 _DAY = 86_400.0
-_TOLERANCE = timedelta(seconds=1)
 
 #: Milestones with no plan row sort after every planned one.
 _UNPLANNED_ORDER = 1_000_000
@@ -88,8 +92,6 @@ class _Slot:
     """Room for one ticket during the schedule's simulation."""
 
     free_at: datetime
-    #: The ticket last scheduled into it, which the next one follows.
-    holder: str | None = None
 
 
 #: The slot pool the initiative's own tickets share. An outside prerequisite is
@@ -122,10 +124,9 @@ class PlanNode:
     step: int = 1
     critical: bool = False
     external: bool = False
-    #: Its milestone's position in the plan's order (phase); lower goes first.
+    #: The position in the plan's order of its milestone, or of the earliest one
+    #: waiting on it (`_inherit_phases`); lower goes first.
     phase: int = _UNPLANNED_ORDER
-    #: The open ticket whose finish freed the slot this one starts in.
-    follows: str | None = None
     #: Why this leaf will not be dispatched (`services.runnable_readiness`), or
     #: None when nothing holds it. Derived once per graph build so `_candidates`
     #: — which takes no session — can drop a held leaf rather than advertise it
@@ -218,6 +219,42 @@ def _blend(
     return None, ForecastBasis.NONE
 
 
+def _gated_by(nodes: dict[str, PlanNode], node: PlanNode) -> list[PlanNode]:
+    """The open tickets that cannot start until this one finishes."""
+    dependents = (nodes[d] for d in node.dependents)
+    return [n for n in dependents if n.status != NodeStatus.DONE and node.id in n.waiting_on]
+
+
+def _inherit_phases(nodes: dict[str, PlanNode]) -> None:
+    """Give a prerequisite the phase of the earliest milestone waiting on it.
+
+    Ranked by its own milestone, a prerequisite filed under a late one sat
+    behind every milestone in between while the first milestone waited on it: on
+    2027-01-01 the plan's slice waited on two `lor-what-new-59` tickets ranked
+    after all of `lg-carry-product-817`. Applies through the whole chain, to
+    prerequisites outside the plan, and to the children of a prerequisite that
+    is a parent, since those are the work that finishes it.
+    """
+    children: dict[str, list[PlanNode]] = defaultdict(list)
+    for node in nodes.values():
+        if node.ticket.parent_ticket_id in nodes:
+            children[node.ticket.parent_ticket_id].append(node)
+    # Earliest phase first, so the first to reach a ticket is the earliest one
+    # waiting on it and each ticket is settled once, cycles included.
+    settled: set[str] = set()
+    for root in sorted(nodes.values(), key=lambda n: n.phase):
+        phase = root.phase
+        stack = [] if root.status == NodeStatus.DONE else [root]
+        while stack:
+            node = stack.pop()
+            if node.id in settled or node.status == NodeStatus.DONE:
+                continue
+            settled.add(node.id)
+            node.phase = phase
+            stack.extend(nodes[d] for d in node.waiting_on)
+            stack.extend(children[node.id])
+
+
 def _finished_by(node: PlanNode, clock: datetime) -> bool:
     return node.finish is not None and node.finish <= clock
 
@@ -255,6 +292,7 @@ class PlanGraphBuilder:
         order = {m.id: i for i, m in enumerate(plan_sequence(milestones, targets))}
         for node in nodes.values():
             node.phase = order.get(node.milestone_id or "", _UNPLANNED_ORDER)
+        _inherit_phases(nodes)
         self._schedule(nodes, order, cyclic)
         critical = self._critical_path(nodes)
         lanes = sorted({n.lane for n in nodes.values()})
@@ -366,7 +404,7 @@ class PlanGraphBuilder:
             node = nodes[nid]
             own = 0.0 if node.status == NodeStatus.DONE else (node.duration_days or 0.0)
             node.rank = own + max(
-                (nodes[c].rank for c in node.dependents if c not in cyclic), default=0.0
+                (n.rank for n in _gated_by(nodes, node) if n.id not in cyclic), default=0.0
             )
         return cyclic
 
@@ -431,8 +469,7 @@ class PlanGraphBuilder:
             for slot, node in zip(free, sorted(candidates, key=_priority), strict=False):
                 node.start = clock
                 node.finish = clock + timedelta(days=node.duration_days or 0.0)
-                node.follows = slot.holder
-                slot.free_at, slot.holder = node.finish, node.id
+                slot.free_at = node.finish
                 pending.discard(node.id)
                 started = True
         return started
@@ -469,33 +506,18 @@ class PlanGraphBuilder:
                         queue.append(child)
         return out
 
-    def _critical_path(self, nodes: dict[str, PlanNode]) -> list[str]:
-        open_nodes = [
-            n for n in nodes.values() if n.status != NodeStatus.DONE and n.finish is not None
-        ]
-        if not open_nodes:
-            return []
+    @staticmethod
+    def _critical_path(nodes: dict[str, PlanNode]) -> list[str]:
+        """The longest chain of open work, first to last, by prerequisites alone."""
+        # No finish means no measurement prices it, or it is caught in a cycle.
+        ahead = [n for n in nodes.values() if n.status != NodeStatus.DONE and n.finish is not None]
         chain: list[str] = []
-        node: PlanNode | None = max(open_nodes, key=lambda n: n.finish or self.now)
-        while node is not None and node.id not in chain:
+        while ahead:
+            node = min(ahead, key=lambda n: (-n.rank, n.phase, n.ticket.external_id))
             node.critical = True
             chain.append(node.id)
-            # Whatever finished last before this started is what held it back:
-            # an open prerequisite, or the ticket whose slot it took.
-            candidates = [
-                nodes[d]
-                for d in node.deps
-                if nodes[d].status != NodeStatus.DONE and nodes[d].finish is not None
-            ]
-            if node.follows is not None:
-                candidates.append(nodes[node.follows])
-            gate = max(candidates, key=lambda n: n.finish or self.now, default=None)
-            started = node.start or self.now
-            held_back = (
-                gate is not None and gate.finish is not None and gate.finish >= started - _TOLERANCE
-            )
-            node = gate if held_back else None
-        return list(reversed(chain))
+            ahead = [n for n in _gated_by(nodes, node) if n.finish is not None]
+        return chain
 
 
 @dataclass(frozen=True)
