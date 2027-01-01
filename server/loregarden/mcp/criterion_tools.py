@@ -44,6 +44,14 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.person_gate import ticket_person_gate
 from loregarden.services.workflow_service import resolve_ticket_stages
 
+#: What a caller may record. `waived` is not here: only a close that says where the
+#: work was delivered writes it (`ticket_state_service.choose`).
+SETTLEABLE = (
+    CriterionDisposition.MET,
+    CriterionDisposition.DELEGATED,
+    CriterionDisposition.PERSON,
+)
+
 CRITERION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.SETTLE_CRITERION,
@@ -67,7 +75,7 @@ CRITERION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 ),
                 "criterion": string_prop("The criterion, word for word as the ticket stores it."),
                 "disposition": enum_string_prop(
-                    "How it is answered for.", [d.value for d in CriterionDisposition]
+                    "How it is answered for.", [d.value for d in SETTLEABLE]
                 ),
                 "tests": string_list_prop("met: the tests that prove it, as 'path::name'."),
                 "evidence_artifact_id": string_prop(
@@ -183,6 +191,12 @@ def settle_criterion_tool(
     callbacks = OrchestrationCallbackService(session)
     ticket = callbacks.resolve_ticket(ticket_id=arguments["ticket_id"])
     disposition = CriterionDisposition(arguments["disposition"])
+    if disposition not in SETTLEABLE:
+        raise ValueError(
+            f"A criterion is not settled {disposition.value} by hand: only a close that delivered the "
+            "work elsewhere records that. Settle it met, delegated or person, or close the ticket "
+            "wont_do and say why in its description."
+        )
     settled_by = _settler(session, ticket, disposition, orchestrated=orchestrated, run_id=run_id)
     criterion = (arguments.get("criterion") or "").strip()
     reason = arguments.get("reason") or ""
