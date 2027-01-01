@@ -1,12 +1,13 @@
 """Behavioral tests for instruction-file chain resolution and persistence (R1-R6).
 
-Spec: artifact 79d992b3 (lg-carry-product-3423).
+Spec: artifact 79d992b3 (lg-carry-product-3423); census a752ae70 (lg-carry-product-3503).
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
@@ -17,6 +18,7 @@ from loregarden.services.instruction_chain.record import (
 )
 from loregarden.services.instruction_chain.resolve import (
     InstructionChain,
+    InstructionFileEntry,
     make_git_tracker,
     resolve_instruction_chain,
 )
@@ -27,6 +29,30 @@ from tests.worktree_helpers import git, make_repo
 
 def _all_tracked(_path: Path) -> str:
     return "tracked"
+
+
+def _by_resolved(chain: InstructionChain) -> dict[Path, InstructionFileEntry]:
+    return {Path(entry.path).resolve(): entry for entry in chain.files}
+
+
+def _assert_uncontrolled(
+    by_path: dict[Path, InstructionFileEntry],
+    path: Path,
+    *,
+    scope: str,
+    harness: str | None = None,
+    reason: str | None = None,
+) -> None:
+    resolved = path.resolve()
+    assert resolved in by_path, f"expected {path} on the chain"
+    entry = by_path[resolved]
+    assert entry.classification == "uncontrolled", entry.reason
+    assert entry.scope == scope
+    assert entry.reason.strip()
+    if reason is not None:
+        assert entry.reason == reason
+    if harness is not None:
+        assert harness in entry.harnesses
 
 
 # ---------------------------------------------------------------------------
@@ -230,25 +256,212 @@ def test_home_and_ambient_mcp_sources_are_uncontrolled_and_claude_excludes_user_
     assert "cursor" in by_path[cursor_mcp.resolve()].harnesses
 
 
+_HOME_OUTSIDE = "home file outside checkout"
+_ABOVE_OUTSIDE = "above_checkout file outside checkout"
+_STRICT_MCP = "present, not read by claude (--strict-mcp-config)"
+_HOME_REACH_PATTERNS = frozenset(
+    {
+        ".claude/CLAUDE.md",
+        ".claude/settings.json",
+        "AGENTS.md",
+        ".codex/AGENTS.md",
+        ".codex/AGENTS.override.md",
+        ".cursor/rules/*.mdc",
+        ".cursor/mcp.json",
+    }
+)
+
+
+def test_r3_census_default_outside_sources_are_uncontrolled_and_pass(tmp_path: Path):
+    """R3 C1–C3/C5/C7/C8/C10/C12–C14: every default outside-checkout source is uncontrolled.
+
+    Live PASS records store `scope=home`, `classification=uncontrolled`,
+    `reason='home file outside checkout'` for ~/.claude/settings.json and the
+    other default home files, and `reason='present, not read by claude
+    (--strict-mcp-config)'` with empty harnesses for ~/.claude.json. Near miss
+    from those same records: checkout `.claude/CLAUDE.md` is `scope=checkout` /
+    `controlled` / `tracked and unmodified inside checkout`. Live records
+    currently hold no above_checkout, managed_policy, or AGENTS.override.md row.
+    """
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".codex").mkdir(parents=True)
+    (home / ".cursor" / "rules").mkdir(parents=True)
+
+    ancestor_claude = tmp_path / "CLAUDE.md"
+    ancestor_claude.write_text("# ancestor\n", encoding="utf-8")
+    ancestor_local = tmp_path / "CLAUDE.local.md"
+    ancestor_local.write_text("# ancestor local\n", encoding="utf-8")
+    planted = {
+        home / ".claude" / "CLAUDE.md": ("home", "claude", _HOME_OUTSIDE),
+        home / ".claude" / "settings.json": ("home", "claude", _HOME_OUTSIDE),
+        home / "AGENTS.md": ("home", "cursor", _HOME_OUTSIDE),
+        home / ".codex" / "AGENTS.md": ("home", "codex", _HOME_OUTSIDE),
+        home / ".codex" / "AGENTS.override.md": ("home", "codex", _HOME_OUTSIDE),
+        home / ".cursor" / "rules" / "entry.mdc": ("home", "cursor", _HOME_OUTSIDE),
+        home / ".cursor" / "mcp.json": ("home", "cursor", _HOME_OUTSIDE),
+        home / ".claude.json": ("home", None, _STRICT_MCP),
+        ancestor_claude: ("above_checkout", "claude", _ABOVE_OUTSIDE),
+        ancestor_local: ("above_checkout", "claude", _ABOVE_OUTSIDE),
+    }
+    for path in planted:
+        path.write_text("{}\n" if path.suffix == ".json" else "# planted\n", encoding="utf-8")
+
+    repo = make_repo(tmp_path / "project")
+    checkout_claude = repo / ".claude" / "CLAUDE.md"
+    checkout_claude.parent.mkdir()
+    checkout_claude.write_text("# checkout\n", encoding="utf-8")
+    git(repo, "add", ".claude/CLAUDE.md")
+    git(repo, "commit", "-m", "checkout claude")
+
+    chain = resolve_instruction_chain(repo, home=home, env={}, tracked=_all_tracked)
+
+    assert chain.verdict == "PASS"
+    assert not chain.error
+    by_path = _by_resolved(chain)
+    for path, (scope, harness, reason) in planted.items():
+        _assert_uncontrolled(by_path, path, scope=scope, harness=harness, reason=reason)
+    claude_mcp = by_path[(home / ".claude.json").resolve()]
+    assert claude_mcp.harnesses == []
+    assert "claude" not in by_path[(home / ".cursor" / "mcp.json").resolve()].harnesses
+    checkout_entry = by_path[checkout_claude.resolve()]
+    assert checkout_entry.scope == "checkout"
+    assert checkout_entry.classification == "controlled"
+    assert checkout_entry.reason == "tracked and unmodified inside checkout"
+    reach_home = {row.pattern for row in HARNESS_REACH if row.scope == "home"}
+    assert reach_home == _HOME_REACH_PATTERNS
+    reach_ancestors = {row.pattern for row in HARNESS_REACH if row.scope == "every_ancestor"}
+    assert reach_ancestors == {"CLAUDE.md", "CLAUDE.local.md"}
+
+
+_DARWIN_POLICY = Path("/Library/Application Support/ClaudeCode/CLAUDE.md")
+_LINUX_POLICY = Path("/etc/claude-code/CLAUDE.md")
+
+
+def _force_policy_is_file(forced: Path):
+    real_is_file = Path.is_file
+    forced_resolved = forced.resolve()
+
+    def _is_file(self: Path) -> bool:
+        if self == forced or self.resolve() == forced_resolved:
+            return True
+        return real_is_file(self)
+
+    return _is_file
+
+
+@pytest.mark.parametrize(
+    ("platform", "forced", "other"),
+    [
+        ("darwin", _DARWIN_POLICY, _LINUX_POLICY),
+        ("linux", _LINUX_POLICY, _DARWIN_POLICY),
+    ],
+)
+def test_managed_policy_forced_present_is_uncontrolled_and_passes(
+    tmp_path: Path, platform: str, forced: Path, other: Path
+):
+    """R3 C15/C16: a forced managed-policy path is uncontrolled; the other OS path is absent.
+
+    This host has neither policy file. The test forces `is_file` rather than
+    reading the live host. On darwin the linux path is stored resolved
+    (`/private/etc/claude-code/CLAUDE.md`).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = make_repo(tmp_path / "repo")
+
+    with patch.object(Path, "is_file", _force_policy_is_file(forced)):
+        chain = resolve_instruction_chain(
+            repo, home=home, env={}, tracked=_all_tracked, platform=platform
+        )
+
+    assert chain.verdict == "PASS"
+    assert not chain.error
+    by_path = _by_resolved(chain)
+    _assert_uncontrolled(
+        by_path,
+        forced,
+        scope="managed_policy",
+        harness="claude",
+        reason="managed_policy file outside checkout",
+    )
+    assert other.resolve() not in by_path
+    # Spec a752ae70: the record stores the resolved path, which on this darwin
+    # host is /private/etc/claude-code/CLAUDE.md for the linux policy file.
+    # `_by_resolved` would still match an unresolved stored path.
+    stored = next(f for f in chain.files if Path(f.path).resolve() == forced.resolve())
+    assert stored.path == str(forced.resolve())
+    # The is_file mock must not make every missing path look present.
+    assert (repo / "CLAUDE.md").resolve() not in by_path
+
+
+def _hide_policy_is_file():
+    real_is_file = Path.is_file
+    hidden = {_DARWIN_POLICY.resolve(), _LINUX_POLICY.resolve()}
+
+    def _is_file(self: Path) -> bool:
+        if self.resolve() in hidden:
+            return False
+        return real_is_file(self)
+
+    return _is_file
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_managed_policy_absent_is_not_listed(tmp_path: Path, platform: str):
+    """R3 C15/C16 break-pass: a policy path that is not a file is not listed.
+
+    The forced-present test still passes if the resolver lists the platform
+    path without consulting is_file. Hide both policy paths so this does not
+    depend on the live host.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = make_repo(tmp_path / "repo")
+
+    with patch.object(Path, "is_file", _hide_policy_is_file()):
+        chain = resolve_instruction_chain(
+            repo, home=home, env={}, tracked=_all_tracked, platform=platform
+        )
+
+    assert chain.verdict == "PASS"
+    assert not chain.error
+    by_path = _by_resolved(chain)
+    assert _DARWIN_POLICY.resolve() not in by_path
+    assert _LINUX_POLICY.resolve() not in by_path
+
+
 def test_env_overrides_redirect_claude_config_dir_and_codex_home(tmp_path: Path):
-    """R3 (break-pass): CLAUDE_CONFIG_DIR and CODEX_HOME override default home dirs."""
+    """R3 C4/C6/C9/C11: env overrides list custom paths as uncontrolled and omit defaults.
+
+    Listing alone would still pass if a custom file were classified stray or
+    controlled; AC1 requires uncontrolled and verdict PASS.
+    """
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     (home / ".codex").mkdir(parents=True)
     default_claude = home / ".claude" / "CLAUDE.md"
     default_claude.write_text("# default\n", encoding="utf-8")
+    default_settings = home / ".claude" / "settings.json"
+    default_settings.write_text("{}\n", encoding="utf-8")
     default_codex = home / ".codex" / "AGENTS.md"
     default_codex.write_text("# default\n", encoding="utf-8")
+    default_override = home / ".codex" / "AGENTS.override.md"
+    default_override.write_text("# default override\n", encoding="utf-8")
 
     custom_claude_dir = tmp_path / "custom_claude"
     custom_claude_dir.mkdir()
     custom_claude = custom_claude_dir / "CLAUDE.md"
     custom_claude.write_text("# custom\n", encoding="utf-8")
+    custom_settings = custom_claude_dir / "settings.json"
+    custom_settings.write_text("{}\n", encoding="utf-8")
 
     custom_codex_dir = tmp_path / "custom_codex"
     custom_codex_dir.mkdir()
     custom_codex = custom_codex_dir / "AGENTS.md"
     custom_codex.write_text("# custom\n", encoding="utf-8")
+    custom_override = custom_codex_dir / "AGENTS.override.md"
+    custom_override.write_text("# custom override\n", encoding="utf-8")
 
     repo = make_repo(tmp_path / "repo")
     chain = resolve_instruction_chain(
@@ -261,11 +474,24 @@ def test_env_overrides_redirect_claude_config_dir_and_codex_home(tmp_path: Path)
         tracked=_all_tracked,
     )
 
-    listed = {Path(f.path).resolve() for f in chain.files}
-    assert custom_claude.resolve() in listed
-    assert custom_codex.resolve() in listed
+    assert chain.verdict == "PASS"
+    assert not chain.error
+    by_path = _by_resolved(chain)
+    _assert_uncontrolled(
+        by_path, custom_claude, scope="home", harness="claude", reason=_HOME_OUTSIDE
+    )
+    _assert_uncontrolled(
+        by_path, custom_settings, scope="home", harness="claude", reason=_HOME_OUTSIDE
+    )
+    _assert_uncontrolled(by_path, custom_codex, scope="home", harness="codex", reason=_HOME_OUTSIDE)
+    _assert_uncontrolled(
+        by_path, custom_override, scope="home", harness="codex", reason=_HOME_OUTSIDE
+    )
+    listed = set(by_path)
     assert default_claude.resolve() not in listed
+    assert default_settings.resolve() not in listed
     assert default_codex.resolve() not in listed
+    assert default_override.resolve() not in listed
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +711,7 @@ def test_missing_cwd_returns_error_empty_examined_dirs_and_fail(tmp_path: Path):
     )
     assert chain.verdict == "FAIL"
     assert chain.error
+    assert "does not exist" in chain.error
     assert chain.examined_dirs == []
 
 
@@ -497,6 +724,25 @@ def test_file_as_cwd_returns_error_empty_examined_dirs_and_fail(tmp_path: Path):
     chain = resolve_instruction_chain(not_a_dir, home=home, env={}, tracked=_all_tracked)
     assert chain.verdict == "FAIL"
     assert chain.error
+    assert "not a directory" in chain.error
+    assert chain.examined_dirs == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory regardless")
+def test_unreadable_cwd_returns_error_empty_examined_dirs_and_fail(tmp_path: Path):
+    """R5 A3: Unreadable cwd (os.listdir raises) is FAIL with error and examined_dirs=[]."""
+    home = tmp_path / "home"
+    home.mkdir()
+    unread = tmp_path / "unread"
+    unread.mkdir()
+    os.chmod(unread, 0o000)
+    try:
+        chain = resolve_instruction_chain(unread, home=home, env={}, tracked=_all_tracked)
+    finally:
+        os.chmod(unread, 0o700)
+    assert chain.verdict == "FAIL"
+    assert chain.error
+    assert "unreadable" in chain.error
     assert chain.examined_dirs == []
 
 
@@ -532,6 +778,7 @@ def test_cwd_with_no_git_terminus_is_uncontrolled_and_passes(tmp_path: Path):
     assert chain.verdict == "PASS"
     by_path = {Path(f.path).resolve(): f for f in chain.files}
     assert by_path[doc.resolve()].classification == "uncontrolled"
+    assert by_path[doc.resolve()].reason == "no checkout found"
 
 
 @pytest.mark.parametrize(

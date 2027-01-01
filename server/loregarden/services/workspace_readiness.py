@@ -15,9 +15,10 @@ Three checks:
 - **Gate commands.** Every command the orchestration profile configures can
   start (`doctor_gate_commands`, the same resolver the doctor's
   `gate_commands_resolve` uses).
-- **Visual declarations.** A launchable instance template, which the visual
-  QA lane needs to drive anything (`visual_qa_result.workspace_declarations`;
-  `.loregarden/review.yaml` is the Review page's runner and is not owed).
+- **Visual declarations.** A launchable instance template and the capture
+  runner, which the visual QA lane needs to drive and photograph anything
+  (`visual_qa_result.workspace_declarations`; `.loregarden/review.yaml` is
+  the Review page's launcher and is not owed).
   Owed only when the ticket is owed a capture, and that is decided by the
   design stage's own record (`visual_qa_result._no_user_facing_surface`), not
   before. Asking at intake would hold every backend ticket in every workspace
@@ -195,9 +196,35 @@ def _declaration_gap(
     return ReadinessGap(
         ReadinessCheck.VISUAL_DECLARATIONS,
         f"Workspace {workspace.slug} is missing {files}, so the visual QA lane has "
-        "nothing to launch.",
-        f"Commit {files} to {workspace.slug}'s repository.",
+        f"{_nothing_to(missing)}.",
+        _declaration_fix(workspace.slug, missing),
     )
+
+
+def _nothing_to(missing: list[str]) -> str:
+    template_missing = str(TEMPLATE_FILE) in missing
+    runner_missing = any(item != str(TEMPLATE_FILE) for item in missing)
+    if template_missing and runner_missing:
+        return "nothing to launch or photograph"
+    if runner_missing:
+        return "nothing to photograph"
+    return "nothing to launch"
+
+
+def _declaration_fix(slug: str, missing: list[str]) -> str:
+    runner_missing = any(item != str(TEMPLATE_FILE) for item in missing)
+    template_missing = str(TEMPLATE_FILE) in missing
+    if runner_missing and not template_missing:
+        return (
+            "Commit a visual-qa npm script in client/package.json or package.json, "
+            f"and the entry file that script runs, to {slug}'s repository."
+        )
+    if runner_missing:
+        return (
+            f"Commit {TEMPLATE_FILE} and a visual-qa npm script in client/package.json "
+            f"or package.json, and the entry file that script runs, to {slug}'s repository."
+        )
+    return f"Commit {', '.join(missing)} to {slug}'s repository."
 
 
 #: Files loregarden reads from a workspace's repository, so a branch must be able to commit them.

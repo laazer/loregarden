@@ -103,8 +103,21 @@ def _declare_instance(repo: Path) -> None:
     )
 
 
+def _declare_capture_runner(repo: Path) -> None:
+    client = repo / "client"
+    (client / "scripts").mkdir(parents=True, exist_ok=True)
+    (client / "package.json").write_text(
+        json.dumps({"scripts": {"visual-qa": "node scripts/visual-qa.mjs"}}),
+        encoding="utf-8",
+    )
+    (client / "scripts" / "visual-qa.mjs").write_text(
+        "console.log('visual-qa')\n", encoding="utf-8"
+    )
+
+
 def _declare_both(repo: Path) -> None:
     _declare_instance(repo)
+    _declare_capture_runner(repo)
     (repo / ".loregarden" / "review.yaml").write_text(
         json.dumps({"launch": {"command": ["npm", "run", "dev"]}}), encoding="utf-8"
     )
@@ -338,6 +351,7 @@ def test_an_instance_with_no_review_runner_satisfies_the_visual_check(
     """
     repo = _git_init(tmp_path / "repo")
     _declare_instance(repo)
+    _declare_capture_runner(repo)
     ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
 
     with patch.object(workspace_readiness, "latest_ux_answers") as answers:
@@ -454,6 +468,7 @@ def test_the_doctor_passes_a_workspace_with_an_instance_and_no_review_runner(
 ):
     repo = _git_init(tmp_path / "repo")
     _declare_instance(repo)
+    _declare_capture_runner(repo)
 
     finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
 
@@ -725,6 +740,7 @@ def test_a_hold_whose_gap_closes_is_reported_until_the_ticket_is_resumed(
         assert stale_workspace_holds(db_session) == [], "the gap is real while it stands"
 
         _declare_instance(repo)
+        _declare_capture_runner(repo)
         (violation,) = stale_workspace_holds(db_session)
 
     assert violation.ticket_id == ticket.id
@@ -753,6 +769,7 @@ def _held_then_declared(session: Session, tmp_path: Path) -> Ticket:
     assert _hold(session, ticket) is True
     assert _cards(session, ticket)[0].status is ApprovalStatus.PENDING
     _declare_instance(repo)
+    _declare_capture_runner(repo)
     return ticket
 
 

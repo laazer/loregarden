@@ -6,6 +6,7 @@ changes report outcomes, which a run can only observe from outside itself.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -15,15 +16,49 @@ from pathlib import Path
 
 import pytest
 from tests import slow_test_ceiling
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SERVER = REPO_ROOT / "server"
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: this module is branch-owned. The nested
+# pytest PYTHONPATH and the source pin below must read this checkout's copy,
+# not whichever tree LOREGARDEN_REPO_ROOT names.
+SERVER = OWN_CHECKOUT_ROOT / "server"
 
 FIXTURE_CONFTEST = """
+import pytest
 from tests import slow_test_ceiling
 
 slow_test_ceiling.CEILING_SECONDS = 0.1
 slow_test_ceiling.load_factor = lambda: 1.0
+
+# Pin only test_fast: the plugin times via slow_test_ceiling.time.perf_counter,
+# while pytest junit still records wall clock. Other lookups stay on the real clock.
+_REAL_TIME = slow_test_ceiling.time
+_PIN_FAST = False
+
+
+class _FixtureClock:
+    def perf_counter(self):
+        if _PIN_FAST:
+            return 0.0
+        return _REAL_TIME.perf_counter()
+
+    def __getattr__(self, name):
+        return getattr(_REAL_TIME, name)
+
+
+slow_test_ceiling.time = _FixtureClock()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    # Wrapper, not firstresult: replacing the protocol would skip the default
+    # run and pytest-rerunfailures' warm rerun of a ceiling breach.
+    global _PIN_FAST
+    _PIN_FAST = item.name == "test_fast"
+    try:
+        yield
+    finally:
+        _PIN_FAST = False
 
 
 def pytest_configure(config):
@@ -71,7 +106,7 @@ def function_fixture_requesting_a_slow_module_one(request):
 
 
 def test_fast():
-    pass
+    time.sleep(0.2)
 
 
 def test_slow_and_unmarked():
@@ -320,6 +355,16 @@ def test_what_the_ceiling_passes(enforced, name):
     assert _failure(enforced[name]) is None
 
 
+def test_ci_fast_pass_holds_when_junit_time_is_over_the_ceiling(enforced):
+    """AC5/AC8: the pass is against a stall, not an empty body. Junit time is
+    wall clock of the case already returned; the plugin clock pin must not
+    rewrite it. A first-attempt-only stall leaves that case under 0.10s."""
+    case = enforced["test_fast"]
+
+    assert _failure(case) is None
+    assert float(case.get("time")) > 0.10
+
+
 @pytest.mark.parametrize("name", ["test_marked_with_a_blank_reason", "test_marked_with_no_reason"])
 def test_the_slow_marker_needs_a_non_empty_reason(enforced, name):
     assert "needs a non-empty reason" in (_failure(enforced[name]) or "")
@@ -418,9 +463,27 @@ def test_the_setup_budget_leaves_out_slow_tests_and_modules_under_it(budget_in_c
     assert "test_under.py" not in output
 
 
+@pytest.mark.slow(reason="starts a real pytest whose four 0.2s fixture builds already spend 0.8s")
 def test_off_ci_a_module_over_the_budget_is_reported_and_fails_nothing(tmp_path):
     run = _run_budget(tmp_path, {}, ("-p", "no:xdist"))
 
     assert run.returncode == 0, run.stdout
     assert "modules over the per-module setup budget (reported; CI fails these)" in run.stdout
     assert 0.8 <= _spent_on_test_over(run.stdout) < 1.6
+
+
+def test_the_python_fixture_still_pins_the_racing_ceiling():
+    """AC5/AC7: a wider ceiling, an unpinned load factor, or an extra pytest
+    subprocess would let a stalled test_fast pass without judging 0.10s."""
+    source = (OWN_CHECKOUT_ROOT / "server/tests/test_slow_test_ceiling.py").read_text()
+
+    assert "slow_test_ceiling.CEILING_SECONDS = 0.1" in source
+    assert "slow_test_ceiling.load_factor = lambda: 1.0" in source
+    # CI, mutmut, local, and the no-rerunfailures refusal. A fifth spawn is
+    # the unpinned control the spec refused.
+    run_calls = 0
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Call(func=ast.Name(id="_run")):
+                run_calls += 1
+    assert run_calls == 4
