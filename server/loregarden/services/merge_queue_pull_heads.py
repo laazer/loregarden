@@ -25,33 +25,41 @@ PIN_PREFIX = "refs/loregarden/merge-queue/pr-"
 
 @dataclass(frozen=True)
 class TreeHeadComparison:
-    """Result of comparing a tree PR head with the queue's owned history."""
+    """A tree entry's integration branch and PR head, as staging finds them."""
 
-    source_tip: str
-    warning: str = ""
+    #: The integration branch's tip now; "" when it has none.
+    source_tip: str = ""
+    #: Why the comparison could not be made; "" when it was.
     error: str = ""
-    source_moved: bool = False
+    #: The commits on the PR head that staging replaces and loregarden did not
+    #: put there; "" when there are none.
+    overwrites: str = ""
 
 
 def compare_tree_publish_head(repo_root: Path, entry: MergeQueueEntry) -> TreeHeadComparison:
-    """Find unowned commits on a tree publish head without adopting them."""
+    """Name the commits on a tree's PR head that staging would overwrite, adopting none.
+
+    The head is read from GitHub, the ref the queue pushes to. A local branch of
+    the same name is nobody's record of it: one left behind on 2026-12-13 held
+    #1704, and the five entries behind it, for six hours on 2027-01-01.
+
+    Ours, so never named: the integration branch's own commits, the cuts the
+    queue and the publisher pushed, and the base each cut was made on.
+    """
     source_tip = branch_tip(repo_root, entry.source_branch)
     if not source_tip:
         return TreeHeadComparison(
-            source_tip="",
-            error=(
-                f"{entry.source_branch} has no tip in {repo_root}, "
-                "so the publish head could not be read"
-            ),
+            error=f"{entry.source_branch} has no tip in {repo_root}, "
+            "so what to stage could not be read"
         )
-    tip = branch_tip(repo_root, entry.pr_head_branch) or (
-        entry.pushed_sha or entry.admitted_head_sha or entry.head_sha
-    )
-    owned = entry.pushed_sha or entry.admitted_head_sha or entry.head_sha
-    if tip == owned and source_tip == entry.head_sha:
-        return TreeHeadComparison(source_tip=source_tip)
+    held, failure = fetch_branch_head(repo_root, entry.pr_number, entry.pr_head_branch)
+    if failure:
+        return TreeHeadComparison(source_tip, error=failure)
+    recorded = (entry.head_sha, entry.admitted_head_sha, entry.pushed_sha)
+    ours = [source_tip, f"refs/remotes/origin/{entry.base_branch}", *filter(None, recorded)]
+    # A cut recorded weeks ago may have been pruned here; the others still answer.
     commits = run_git(
-        ["log", "--reverse", "--format=%H%x09%s", f"{owned}..{tip}"],
+        ["log", "--ignore-missing", "--reverse", "--format=%h %s", held, "--not", *ours],
         cwd=str(repo_root),
         check=False,
         capture_output=True,
@@ -59,31 +67,11 @@ def compare_tree_publish_head(repo_root: Path, entry: MergeQueueEntry) -> TreeHe
     )
     if commits.returncode != 0:
         return TreeHeadComparison(
-            source_tip=source_tip,
-            error=(
-                f"could not compare {entry.pr_head_branch} with {owned[:12]}: "
-                f"{(commits.stderr or commits.stdout).strip()}"
-            ),
+            source_tip,
+            error=f"could not compare {entry.pr_head_branch} at {held[:12]} with "
+            f"{entry.source_branch}: {(commits.stderr or commits.stdout).strip()}",
         )
-    owned_shas = {entry.head_sha, entry.admitted_head_sha, entry.pushed_sha}
-    dropped = [
-        f"{sha[:12]} {subject}"
-        for line in commits.stdout.splitlines()
-        if (parts := line.split("\t", 1))
-        and len(parts) == 2
-        and (sha := parts[0]) not in owned_shas
-        for subject in [parts[1]]
-    ]
-    warning = (
-        "publish head has commits staging would overwrite: " + "; ".join(dropped)
-        if dropped
-        else "publish head differs only by the recorded queue/publish squash"
-    )
-    return TreeHeadComparison(
-        source_tip=source_tip,
-        warning=warning,
-        source_moved=source_tip != entry.head_sha,
-    )
+    return TreeHeadComparison(source_tip, overwrites="; ".join(commits.stdout.splitlines()))
 
 
 def branch_tip(repo_root: Path, branch: str) -> str:

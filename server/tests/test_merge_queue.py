@@ -6,6 +6,7 @@ No git and no GitHub here; the loop's behaviour is `test_merge_queue_loop`.
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -112,6 +113,33 @@ def test_no_pull_request_and_duplicate_head_are_distinct_refusals(session, works
     assert duplicate.outcome is MergeQueueAdmission.DUPLICATE_HEAD and not duplicate.admitted
     assert duplicate.entry.id == first.entry.id
     assert len(session.exec(select(MergeQueueEntry)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "pr", "recorded"),
+    [
+        (MergeQueueState.QUEUED, 7, "e" * 40),
+        # Staged: the recorded head is the one its checks are read off.
+        (MergeQueueState.TESTING, 7, "d" * 40),
+        # Another PR carrying the same work says nothing about this PR's head.
+        (MergeQueueState.QUEUED, 8, "d" * 40),
+    ],
+)
+def test_a_republish_of_queued_work_records_the_head_it_pushed(
+    session, workspace, ticket, state, pr, recorded
+):
+    """#1704: its republished cut reached the queue as a duplicate and was never recorded."""
+    first = replace(_candidate("b" * 40, pr=7), pr_head_sha="d" * 40)
+    entry = enqueue(session, ticket, workspace, first).entry
+    entry.state = state
+    session.add(entry)
+    session.commit()
+
+    again = enqueue(session, ticket, workspace, replace(first, pr_number=pr, pr_head_sha="e" * 40))
+
+    session.expire_all()
+    assert again.outcome is MergeQueueAdmission.DUPLICATE_HEAD
+    assert session.get(MergeQueueEntry, entry.id).admitted_head_sha == recorded
 
 
 def test_new_work_on_a_queued_pr_keeps_its_place(session, workspace, ticket):
