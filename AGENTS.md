@@ -237,7 +237,8 @@ A check already refuses these, and says what to do instead: report markdown and 
   That token is inference-scoped; `api.anthropic.com/api/oauth/usage` answers
   `403 OAuth token does not meet scope requirement user:profile`. The Keychain item can also be
   readable yet hold empty `accessToken`/`refreshToken` strings. That is a logged-out session,
-  fixed only by `claude /login` and not by regenerating a token. When neither works, the fallback
+  fixed only by signing in (the Usage modal offers it, or `claude /login`) and not by regenerating a
+  token. When neither works, the fallback
   is the claude.ai session cookie: copy the `sessionKey` cookie value from a logged-in browser into
   `data/.claude-session-key` (bare value, no `sessionKey=` prefix; the file is gitignored), or
   export `CLAUDE_SESSION_KEY`. Set `CLAUDE_ORG_UUID` to pin the organization when the account

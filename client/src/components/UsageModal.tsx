@@ -5,6 +5,7 @@ import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 import { MutedDash } from "./ui/MutedDash";
 import { NothingYet } from "./garden/GardenState";
+import { UsageClaudeSignIn } from "./UsageClaudeSignIn";
 
 interface UsageModalProps {
   open: boolean;
@@ -59,7 +60,7 @@ function ProviderSection({
         <div>
           <div className="state-label">{providerTitle(provider.provider)}</div>
           <h3 className="usage-provider-title">
-            {provider.plan ?? (provider.logged_in ? "Signed in" : "Not signed in")}
+            {provider.plan ?? (provider.logged_in && !provider.needs_login ? "Signed in" : "Not signed in")}
           </h3>
           <div className="usage-provider-model">
             <span className="usage-provider-model-value">
@@ -183,6 +184,12 @@ export function UsageModal({ open, snapshot, isLoading, error, onClose, onRefres
         <p className="usage-modal-error" role="alert">
           {error.message}
         </p>
+      ) : null}
+
+      {/* Above the scrolling report, not in its Claude row: the fix stays in view
+          while the report scrolls, and the report stays free of controls. */}
+      {snapshot?.providers.some((provider) => provider.needs_login) ? (
+        <UsageClaudeSignIn refreshing={isLoading} />
       ) : null}
 
       {snapshot && (snapshot.warnings.length > 0 || snapshot.providers.length > 0) ? (

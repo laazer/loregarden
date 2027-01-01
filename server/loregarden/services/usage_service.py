@@ -28,13 +28,12 @@ from loregarden.services.usage_breakdown import (
     cached_share,
     share_percent,
 )
+from loregarden.services.usage_http_errors import format_usage_http_error
 from loregarden.services.usage_rate_limit import (
     credential_fingerprint,
-    provider_label,
     rate_limit_backoff_error,
     rate_limit_state,
     rate_limit_until,
-    retry_after_seconds,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +104,9 @@ class ProviderUsage:
     # freshness instead of being fetched live (Codex). Distinct from
     # ``cached_at``, which means "a live fetch failed, this is the last good one".
     observed_at: str | None = None
+    # Whether a browser sign-in (`claude auth login`) would bring live usage back,
+    # so the modal offers one instead of matching on the wording of ``error``.
+    needs_login: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -112,6 +114,7 @@ class ProviderUsage:
             "plan": self.plan,
             "logged_in": self.logged_in,
             "error": self.error,
+            "needs_login": self.needs_login,
             "meters": [m.as_dict() for m in self.meters],
             "breakdown": [b.as_dict() for b in self.breakdown],
             "from_cache": self.from_cache,
@@ -330,10 +333,22 @@ def _claude_login_diagnosis() -> str:
     if keychain is not None:
         oauth = keychain.get("claudeAiOauth") or {}
         if not str(oauth.get("accessToken") or "").strip():
-            return "Claude Code session is logged out — run `claude /login`."
+            return "Claude Code is logged out."
     if _claude_keychain_item_exists():
         return "Keychain unreadable by this process (not a login issue) — see AGENTS.md."
-    return "Not logged in. Run `claude` to authenticate."
+    return "Not signed in to Claude."
+
+
+def _claude_needs_login(oauth: dict[str, Any] | None, *, rejected: bool) -> bool:
+    """Whether signing in again would fix usage.
+
+    With a login, only when it was ``rejected``. With a setup token or nothing,
+    always, unless the Keychain holds a login this process cannot read: a new
+    one would be stored in the same unreadable item.
+    """
+    if str((oauth or {}).get("refreshToken") or "").strip():
+        return rejected
+    return _read_claude_keychain_credentials() is not None or not _claude_keychain_item_exists()
 
 
 def _claude_plan_label(oauth: dict[str, Any]) -> str | None:
@@ -608,50 +623,6 @@ def _parse_iso_timestamp(value: Any) -> datetime | None:
         return None
 
 
-def _format_usage_http_error(
-    provider: str, response: httpx.Response, *, has_refresh_token: bool = True
-) -> str:
-    label = provider_label(provider)
-    if response.status_code == 401:
-        if provider == "claude" and not has_refresh_token:
-            # A bare access token (CLAUDE_CODE_OAUTH_TOKEN / cached token file)
-            # has no refresh token, so it can't silently renew — and re-running
-            # `claude` to log in again does nothing for it, since it's a
-            # separate credential from the interactive session's OAuth login.
-            return "Cached token rejected or expired — run `task claude:setup-token` to refresh it."
-        return f"{label} session expired — run `claude` to re-authenticate."
-    if response.status_code == 403:
-        if provider == "claude" and not has_refresh_token:
-            # `claude setup-token` tokens are documented as scoped to inference
-            # only — that's enough for Baxter/CLI-adapter calls but apparently
-            # not for this usage-limits endpoint, which needs the broader scopes
-            # (user:profile etc.) that only an interactive `/login` session gets.
-            # Regenerating the token won't change its scope, so don't suggest that.
-            return (
-                "This token is scoped to inference only — can't read live usage limits (HTTP 403)."
-            )
-        return f"{label} usage request failed (HTTP {response.status_code})."
-    if response.status_code == 429:
-        detail = ""
-        try:
-            body = response.json()
-            error = body.get("error") if isinstance(body, dict) else None
-            if isinstance(error, dict):
-                detail = str(error.get("message") or error.get("type") or "").strip()
-        except (json.JSONDecodeError, ValueError):
-            # silent-ok: the body only decorates the message; the rate-limit error and
-            # its Retry-After hint are returned to the user either way
-            detail = ""
-        retry = retry_after_seconds(response)
-        parts = [f"{label} usage API rate limited"]
-        if detail:
-            parts.append(f"({detail})")
-        if retry is not None:
-            parts.append(f"— retry in ~{retry // 60 or 1} min")
-        return " ".join(parts)
-    return f"{label} usage request failed (HTTP {response.status_code})."
-
-
 def _claude_usage_request(client: httpx.Client, access_token: str) -> httpx.Response:
     return client.get(
         CLAUDE_USAGE_URL,
@@ -676,6 +647,7 @@ def _fetch_claude_usage_oauth(
             provider="claude",
             logged_in=False,
             error=_claude_login_diagnosis(),
+            needs_login=_claude_needs_login(oauth, rejected=False),
             # The breakdown comes from local transcripts, not the API, so it is
             # still available with no credential at all — every other failure
             # branch includes it and this one should too.
@@ -688,7 +660,8 @@ def _fetch_claude_usage_oauth(
             provider="claude",
             plan=_claude_plan_label(oauth),
             logged_in=True,
-            error="Re-login with `claude` to read live usage limits.",
+            error="This login cannot read usage limits. Sign in again.",
+            needs_login=True,
             breakdown=_scan_claude_logs(),
         )
 
@@ -696,11 +669,14 @@ def _fetch_claude_usage_oauth(
     backoff = rate_limit_state(cache_entry, credential)
     access_token = str(oauth.get("accessToken") or "").strip()
     expires_at = _as_number(oauth.get("expiresAt"))
+    refresh_refused = False
     if (
         expires_at is not None
         and expires_at <= datetime.now(tz=timezone.utc).timestamp() * 1000 + 300_000
     ):
-        oauth = _refresh_claude_token(oauth, client)
+        refreshed = _refresh_claude_token(oauth, client)
+        refresh_refused = refreshed is oauth
+        oauth = refreshed
         access_token = str(oauth.get("accessToken") or "").strip()
 
     backoff_until = backoff.active_until()
@@ -710,6 +686,7 @@ def _fetch_claude_usage_oauth(
             plan=_claude_plan_label(oauth),
             logged_in=True,
             error=_with_login_hint(rate_limit_backoff_error("claude", backoff_until), oauth),
+            needs_login=_claude_needs_login(oauth, rejected=refresh_refused),
             breakdown=_scan_claude_logs(),
             rate_limited_until=backoff_until.isoformat(),
             rate_limited_credential=credential,
@@ -736,13 +713,14 @@ def _fetch_claude_usage_oauth(
             plan=_claude_plan_label(oauth),
             logged_in=True,
             error=_with_login_hint(
-                _format_usage_http_error(
+                format_usage_http_error(
                     "claude",
                     response,
                     has_refresh_token=bool(str(oauth.get("refreshToken") or "").strip()),
                 ),
                 oauth,
             ),
+            needs_login=_claude_needs_login(oauth, rejected=response.status_code == 401),
             breakdown=_scan_claude_logs(),
             rate_limited_until=rate_limited_until,
             rate_limit_streak=rate_limit_streak,
@@ -797,6 +775,7 @@ def _claude_usage_from_session_key(
             plan=oauth_result.plan,
             logged_in=oauth_result.logged_in,
             error=exc.message,
+            needs_login=oauth_result.needs_login,
             breakdown=oauth_result.breakdown or _scan_claude_logs(),
             rate_limited_until=oauth_result.rate_limited_until,
             rate_limit_streak=oauth_result.rate_limit_streak,
@@ -839,8 +818,9 @@ def _claude_usage_from_headers(
     Works with the inference-scoped setup token the OAuth route refuses. Returns
     None with no credential at all, leaving the OAuth result's login diagnosis
     in place. A failed probe returns its own error, since once a token exists
-    the probe's failure is the actionable one. Rate-limit bookkeeping is carried
-    over from the OAuth attempt, as in the session-key route.
+    the probe's failure is the actionable one — except a login's rejected token:
+    the OAuth route may have refreshed it in memory, so its verdict stands.
+    Rate-limit bookkeeping is carried over, as in the session-key route.
     """
     oauth = _claude_oauth()
     access_token = str((oauth or {}).get("accessToken") or "").strip()
@@ -858,7 +838,9 @@ def _claude_usage_from_headers(
     try:
         body = claude_header_usage.fetch_usage_body(client, access_token)
     except claude_header_usage.HeaderUsageUnavailable as exc:
-        return ProviderUsage(**carried, error=exc.message)
+        if exc.token_rejected and str((oauth or {}).get("refreshToken") or "").strip():
+            return None
+        return ProviderUsage(**carried, error=exc.message, needs_login=oauth_result.needs_login)
     return ProviderUsage(**carried, meters=_claude_meters_from_body(body))
 
 
@@ -1026,7 +1008,7 @@ def _cursor_usage_http_error(
     return ProviderUsage(
         provider="cursor",
         logged_in=True,
-        error=_format_usage_http_error("cursor", usage_response),
+        error=format_usage_http_error("cursor", usage_response),
         breakdown=_scan_cursor_activity(),
         rate_limited_until=rate_limited_until,
         rate_limit_streak=rate_limit_streak,
@@ -1309,6 +1291,7 @@ def _resolve_provider_with_cache(
             plan=provider.plan or cached_provider.plan,
             logged_in=provider.logged_in,
             error=provider.error,
+            needs_login=provider.needs_login,
             meters=cached_provider.meters,
             breakdown=provider.breakdown or cached_provider.breakdown,
             from_cache=True,

@@ -52,12 +52,14 @@ class HeaderUsageUnavailable(Exception):
     """The probe could not produce usage windows.
 
     ``message`` renders in the usage modal's ~240px provider error slot, so it
-    stays short and names what to do.
+    stays short and names what to do. ``token_rejected`` is a 401: the credential
+    itself was refused, rather than the probe failing.
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, token_rejected: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        self.token_rejected = token_rejected
 
 
 def _probe(client: httpx.Client, access_token: str) -> httpx.Response:
@@ -132,7 +134,8 @@ def fetch_usage_body(client: httpx.Client, access_token: str) -> dict[str, Any]:
         return body
     if response.status_code == 401:
         raise HeaderUsageUnavailable(
-            "Token rejected (HTTP 401) — run `task claude:setup-token` to refresh it."
+            "Token rejected (HTTP 401) — run `task claude:setup-token` to refresh it.",
+            token_rejected=True,
         )
     if response.status_code >= 400:
         raise HeaderUsageUnavailable(f"Usage probe failed (HTTP {response.status_code}).")
