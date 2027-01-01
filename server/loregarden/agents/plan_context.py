@@ -30,7 +30,7 @@ MAX_SYNTHESIS_CHARS = 12000
 #: the stronger reason that it must not inherit the reasoning it is checking —
 #: that exclusion lives with the other verifier starvation in `_build_prompt`,
 #: which knows the stage's type rather than just its key.
-_EXCLUDED_STAGE_KEYS = frozenset({"plan", "plan-synthesis"})
+PLANNING_STAGE_KEYS = frozenset({"plan", "plan-synthesis"})
 #: Upper bound on lanes fed to synthesis. Guards the case where a rework loop
 #: puts an earlier round's plans in the same orchestration run as this one:
 #: artifacts are read newest-first, so the current round wins the budget.
@@ -205,7 +205,7 @@ def build_plan_context(session: Session, ticket: Ticket, stage_key: str) -> str:
     Never raises: a stage that cannot read the plan should proceed on the ticket
     text, exactly as it did before, rather than fail the run.
     """
-    if stage_key in _EXCLUDED_STAGE_KEYS:
+    if stage_key in PLANNING_STAGE_KEYS:
         return ""
     try:
         content = latest_plan(session, ticket)
