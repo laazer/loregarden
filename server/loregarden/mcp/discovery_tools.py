@@ -31,13 +31,14 @@ DISCOVERY_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Decide the scope of a finding an agent run filed against a ticket. Called by that "
             "ticket's spec stage during a scope round, or by an operator. amend: it is the "
-            "ticket's own work; give the criterion it will be held to, and every stage after "
-            "spec reruns. follow_up: real work beyond the criteria that the ticket's parent "
+            "ticket's own work; give the criterion it will be held to, and implement onward reruns. "
+            "Once implement has passed, a spec run may amend only a finding that breaks "
+            "something the ticket answers for, named in `breaks`. follow_up: real work beyond the criteria that the ticket's parent "
             "owns and waits for; give the parent's criterion it is needed for (a parent with "
             "no criteria waits on no finding). defer: real, but not this tree's work; it stays in the "
             "backlog and nothing waits for it. drop: not worth doing; closed wont_do. A reason "
-            "is always required. Findings about the tests, guards or fixtures the ticket "
-            "itself built are its own work: amend. A follow_up moves the finding beside its "
+            "is always required. Before implement has passed, findings about the tests, guards "
+            "or fixtures the ticket itself built are its own work: amend. A follow_up moves the finding beside its "
             "source, under the parent that owns it. revise (operators only) changes a decision "
             "already made; the old one stays on the record."
         ),
@@ -52,6 +53,11 @@ DISCOVERY_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "amend: the acceptance criterion the source ticket will be held to. follow_up: the "
                     "criterion of the source's parent this finding is needed for (its label or "
                     "heading is enough)."
+                ),
+                "breaks": string_prop(
+                    "amend, once implement has passed: what the finding breaks. One of the "
+                    "ticket's criteria (its label or heading is enough), 'security', or "
+                    "'regression'."
                 ),
                 "revise": boolean_prop(
                     "Change a decision already made. Operators only; a spec run decides once."
@@ -125,6 +131,7 @@ def decide_finding_tool(
         reason=arguments.get("reason") or "",
         decided_by=decided_by,
         criterion=arguments.get("criterion") or "",
+        breaks=arguments.get("breaks") or "",
         revise=bool(arguments.get("revise")),
     )
     session.refresh(finding)

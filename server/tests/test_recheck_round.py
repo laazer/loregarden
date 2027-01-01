@@ -20,11 +20,14 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     WorkItemType,
     Workspace,
+    utcnow,
 )
+from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.finding_bar import PriorFinding, recheck_answers, rechecked
 from loregarden.services.orchestrator_decisions import decisions_of
-from loregarden.services.recheck_round import prior_findings
+from loregarden.services.recheck_round import prior_findings, recheck_context_lines
+from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.stages.stage_report import Finding, parse_stage_report
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
@@ -283,7 +286,7 @@ def test_a_recheck_round_naming_its_finding_unresolved_sends_it_back(
     assert _decisions(db_session, review[0], "reject_not_admitted") == []
 
 
-def test_a_lane_that_passed_last_time_reviews_afresh(db_session, monkeypatch, review):
+def test_a_lane_that_passed_last_time_has_no_prior_findings(db_session, monkeypatch, review):
     _first_reject(db_session, monkeypatch, review)
     ticket = review[0]
     passed = db_session.exec(
@@ -441,3 +444,67 @@ def test_run_completion_records_the_recheck(db_session, review):
     [recorded] = _decisions(db_session, ticket, "recheck_recorded")
     assert recorded["rechecks"][0]["status"] == "resolved"
     assert recorded["rechecks"][0]["note"] == "fixed"
+
+
+# ---- a lane that passed is asked about what changed since -------------------
+
+
+def _section(db_session, ticket, run) -> str:
+    return "\n".join(recheck_context_lines(db_session, ticket, run))
+
+
+def test_a_lane_that_passed_is_asked_to_judge_only_the_diff_since(db_session, review):
+    ticket = review[0]
+    _lane_run(db_session, ticket, "r1", _stdout("pass"), start_head_sha="abc1234")
+    _lane_run(
+        db_session,
+        ticket,
+        "i1",
+        stage_key="implement",
+        agent_id="backend_implementer",
+        changed_paths_json='["src/loader.py"]',
+        changed_paths_recorded_at=utcnow(),
+    )
+    later = _lane_run(db_session, ticket, "r2", status=RunStatus.QUEUED)
+
+    section = _section(db_session, ticket, later)
+
+    assert "You passed this work before" in section
+    assert "git diff abc1234.." in section and "`src/loader.py`" in section
+    assert '"rechecks"' not in section and "added or reworded" not in section
+
+
+def test_a_criterion_added_since_the_pass_is_judged_in_full(db_session, review):
+    ticket = review[0]
+    passed = _lane_run(db_session, ticket, "r1", _stdout("pass"), start_head_sha="abc1234")
+    stamp_run_spec(db_session, passed, ticket)
+    ticket.acceptance_criteria_json = serialize_criteria(["AC9 — the footer is kept"])
+    db_session.add(ticket)
+    later = _lane_run(db_session, ticket, "r2", status=RunStatus.QUEUED)
+
+    assert "- AC9 — the footer is kept" in _section(db_session, ticket, later)
+
+
+@pytest.mark.parametrize(
+    ("status", "sha"), [("pass", ""), ("blocked", "abc1234"), ("needs_rework", "abc1234")]
+)
+def test_a_lane_with_no_pass_or_no_commit_to_diff_from_reviews_afresh(
+    db_session, review, status, sha
+):
+    ticket = review[0]
+    findings = [NEW] if status == "needs_rework" else []
+    _lane_run(db_session, ticket, "r1", _stdout(status, findings=findings), start_head_sha=sha)
+    later = _lane_run(db_session, ticket, "r2", status=RunStatus.QUEUED)
+
+    assert "You passed this work before" not in _section(db_session, ticket, later)
+
+
+def test_a_first_run_and_a_stage_that_is_not_a_review_lane_get_no_section(db_session, review):
+    ticket = review[0]
+    first = _lane_run(db_session, ticket, "r1", status=RunStatus.QUEUED)
+    other = {"stage_key": "implement", "agent_id": "backend_implementer"}
+    _lane_run(db_session, ticket, "i1", _stdout("pass"), start_head_sha="abc1234", **other)
+    again = _lane_run(db_session, ticket, "i2", status=RunStatus.QUEUED, **other)
+
+    assert _section(db_session, ticket, first) == ""
+    assert _section(db_session, ticket, again) == ""

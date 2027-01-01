@@ -548,17 +548,17 @@ RETIRED_ROLE_TABLE_NAMES = ("REFRESHES", "_ROLES")
 #: cdaf2e3bf plus `visual_qa_role_under_cap`, `verifier_settles_amended_only`,
 #: `criteria_one_per_class`, `ticket_scoper_rules_merged`, `edited_roles_restored`,
 #: `ticket_premises_and_survey_share`, `review_directive_in_roles`,
-#: `stale_learning_and_debugger_roles`, `real_samples_and_listed_checks` and
-#: `static_qa_into_architecture`: 38 seed-reading modules, 32 of them exporting a role
-#: table, and 32 modules calling
+#: `stale_learning_and_debugger_roles`, `real_samples_and_listed_checks`,
+#: `static_qa_into_architecture` and `late_findings_defer`: 39 seed-reading modules, 33
+#: of them exporting a role table, and 33 modules calling
 #: `refresh_role_from_seed`.
-SEED_READING_MIGRATION_FLOOR = 38
-ROLE_TABLE_MIGRATION_FLOOR = 32
+SEED_READING_MIGRATION_FLOOR = 39
+ROLE_TABLE_MIGRATION_FLOOR = 33
 
 #: How many modules call `refresh_role_from_seed`, measured as above. The
 #: caller set itself is derived by AST below; this is the floor-and-ceiling that
 #: makes a walk matching nothing, or matching a mention, fail.
-REFRESH_CALLER_COUNT = 32
+REFRESH_CALLER_COUNT = 33
 
 #: The module that DEFINES `refresh_role_from_seed`. It names the function on
 #: every line of its own body and must not count itself as a caller.

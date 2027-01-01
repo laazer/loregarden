@@ -19,6 +19,9 @@ finding (`decide_finding`), and its pass is the round's end:
   and verify and review judge it. Before, each of the 45 amending rounds in
   30 days also cost a test-design run.
 
+A built ticket reopens only for a finding that breaks something it answers for
+(`late_findings`). Any other stays filed, and the ticket goes on.
+
 No round opens once the gate has passed. A ticket whose gate stage is done
 has answered for every criterion it is held to, and a finding filed at or
 after the gate is a defect no criterion covers: a new ticket (CLAUDE.md,
@@ -63,6 +66,7 @@ from loregarden.services.finding_triage import (
     refuse_run_follow_up,
 )
 from loregarden.services.hierarchy_service import reparent_ticket
+from loregarden.services.late_findings import LATE_RULE, broken_by, is_built
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.rework_feedback import latest_rework_context, record_rework_feedback
@@ -175,6 +179,17 @@ def brief_line(discovery: TicketDiscovery, filed: Ticket) -> str:
 def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
     findings = undecided_findings_of(session, ticket)
     listed = "\n".join(brief_line(discovery, filed) for discovery, filed in findings)
+    if _is_built(session, ticket):
+        return (
+            f"Scope round before '{target.key}': runs filed {len(findings)} finding(s) against "
+            f"{ticket.external_id}, and its spec decides whether each reopens it.\n\n"
+            f"{listed}\n\n"
+            f"{LATE_RULE}\n\n"
+            "Read each one (loregarden_get_ticket) and decide it with loregarden_decide_finding: "
+            "amend (give the criterion and what it breaks), follow_up (its parent's work; give "
+            "the parent's criterion it is needed for), defer or drop. Report pass when every "
+            "finding is decided."
+        )
     return (
         f"Scope round before '{target.key}': runs filed {len(findings)} finding(s) against "
         f"{ticket.external_id}, and its spec decides whether each is this ticket's work.\n\n"
@@ -242,6 +257,14 @@ def implementing_stage(stages: list[WorkflowStageDef]) -> WorkflowStageDef | Non
     return min(after, key=lambda s: s.order, default=None)
 
 
+def _is_built(session: Session, ticket: Ticket) -> bool:
+    instance = workflow_instance_for(session, ticket.id)
+    if instance is None:
+        return False
+    _, stages = resolve_ticket_stages(session, ticket)
+    return is_built(parse_stage_map(instance, stages), implementing_stage(stages))
+
+
 def _reopen_for_amend(orch: OrchestrationService, source: Ticket) -> None:
     """The implementing stage and all after it back to pending; the others keep their status.
 
@@ -260,6 +283,48 @@ def _reopen_for_amend(orch: OrchestrationService, source: Ticket) -> None:
     orch.session.add_all([source, instance])
 
 
+def _amend(
+    orch: OrchestrationService,
+    discovery: TicketDiscovery,
+    source: Ticket | None,
+    criterion: str,
+    breaks: str,
+    decided_by: str,
+    *,
+    late: bool,
+) -> str:
+    """Hold ``source`` to ``criterion`` and reopen it, or say why not. Returns what it breaks."""
+    if source is None:
+        raise ValueError("the ticket this finding was filed against no longer exists")
+    if not criterion.strip():
+        raise ValueError("amend needs the criterion the source ticket will be held to")
+    session = orch.session
+    _refuse_amend_after_gate(session, source, decided_by)
+    rounds = _amend_rounds(session, discovery.source_ticket_id)
+    if (
+        decided_by.startswith("run:")
+        and rounds >= MAX_AMEND_ROUNDS
+        and not _same_round(session, discovery.source_ticket_id, decided_by)
+    ):
+        raise ValueError(
+            f"{source.external_id} has amended its scope in {rounds} rounds, the most a "
+            "ticket may. Decide this finding follow_up, defer or drop."
+        )
+    broken = f" Breaks {broken_by(source, breaks)}." if late else ""
+    criteria = load_criteria(source.acceptance_criteria_json)
+    orch.update_ticket_manual(
+        source, UpdateTicketRequest(acceptance_criteria=[*criteria, criterion.strip()])
+    )
+    _reopen_for_amend(orch, source)
+    return broken
+
+
+def _ships_with(session: Session, source: Ticket, finding: Ticket) -> str:
+    """Raise a deferred defect in a built ticket's own files, and say so for the record."""
+    _raise_shipped(session, finding)
+    return f" {source.external_id} ships with it, so it is raised to priority 1."
+
+
 def decide_finding(
     session: Session,
     finding: Ticket,
@@ -268,6 +333,7 @@ def decide_finding(
     reason: str,
     decided_by: str,
     criterion: str = "",
+    breaks: str = "",
     revise: bool = False,
 ) -> TicketDiscovery:
     """Record the scope decision on one finding and apply it. Commits.
@@ -275,7 +341,8 @@ def decide_finding(
     ``criterion`` is required for AMEND: it is what the source ticket will be
     held to. FOLLOW_UP requires it too, naming the parent's criterion the
     finding is needed for (`_parent_criterion_served`). ``decided_by`` is ``run:<id>`` for a spec run, which is what
-    `MAX_AMEND_ROUNDS` counts.
+    `MAX_AMEND_ROUNDS` counts. ``breaks`` is what the finding breaks, which a spec
+    run must name to amend a built ticket (`late_findings`).
 
     ``revise`` changes a decision already made: a wrong `follow_up` had no way
     back but closing the finding and filing it again (lg-milestone-that-2604).
@@ -294,6 +361,7 @@ def decide_finding(
     orch = OrchestrationService(session)
     source = session.get(Ticket, discovery.source_ticket_id)
     needed_for = ""
+    late = decided_by.startswith("run:") and source is not None and _is_built(session, source)
     if decision is FindingDecision.FOLLOW_UP:
         refuse_run_follow_up(finding, discovery, decided_by)
         needed_for = _parent_criterion_served(session, finding, source, criterion)
@@ -307,24 +375,7 @@ def decide_finding(
         session.add(finding)
     _refuse_deferring_own_work(session, finding, discovery, source, decision, decided_by)
     if decision is FindingDecision.AMEND:
-        if not criterion.strip():
-            raise ValueError("amend needs the criterion the source ticket will be held to")
-        _refuse_amend_after_gate(session, source, decided_by)
-        rounds = _amend_rounds(session, discovery.source_ticket_id)
-        if (
-            decided_by.startswith("run:")
-            and rounds >= MAX_AMEND_ROUNDS
-            and not _same_round(session, discovery.source_ticket_id, decided_by)
-        ):
-            raise ValueError(
-                f"{source.external_id} has amended its scope in {rounds} rounds, the most a "
-                "ticket may. Decide this finding follow_up, defer or drop."
-            )
-        criteria = load_criteria(source.acceptance_criteria_json)
-        orch.update_ticket_manual(
-            source, UpdateTicketRequest(acceptance_criteria=[*criteria, criterion.strip()])
-        )
-        _reopen_for_amend(orch, source)
+        needed_for = _amend(orch, discovery, source, criterion, breaks, decided_by, late=late)
     if decision in (FindingDecision.AMEND, FindingDecision.DROP):
         orch.update_ticket_manual(finding, UpdateTicketRequest(state=TicketState.WONT_DO))
         finding.blocking_issues = (
@@ -333,6 +384,8 @@ def decide_finding(
             else f"Dropped by scope decision — {reason}"
         )
         session.add(finding)
+    if late and decision is FindingDecision.DEFER and own_work_paths(discovery):
+        needed_for = _ships_with(session, source, finding)
     discovery.decision = decision
     discovery.decided_at = utcnow()
     discovery.decided_by = decided_by
@@ -357,12 +410,21 @@ def _source_gate_passed(session: Session, source: Ticket) -> bool:
 
 
 def _amend_open(session: Session, source: Ticket, decided_by: str) -> bool:
-    """Whether a spec run deciding now could still amend: before the gate, within the round cap."""
-    if _source_gate_passed(session, source):
+    """Whether a spec run deciding now could amend for the asking.
+
+    Not once the ticket is built or signed, and not past the round cap.
+    """
+    if _is_built(session, source) or _source_gate_passed(session, source):
         return False
     return _amend_rounds(session, source.id) < MAX_AMEND_ROUNDS or _same_round(
         session, source.id, decided_by
     )
+
+
+def _raise_shipped(session: Session, finding: Ticket) -> None:
+    """Priority 1 for a defect its source ticket ships with."""
+    if finding.priority > 1:
+        OrchestrationService(session).update_ticket_manual(finding, UpdateTicketRequest(priority=1))
 
 
 def own_work_paths(discovery: TicketDiscovery) -> list[str]:
@@ -381,8 +443,8 @@ def _refuse_deferring_own_work(
     """A spec run may not defer a defect in its own ticket's work while it can still amend it.
 
     Deferring one shipped the ticket with a defect its spec had been told about:
-    62 of the 160 own-work findings filed by 2026-12-17 were deferred. Past the
-    gate or the amend cap there is no amend to choose, so defer stands; an
+    62 of the 160 own-work findings filed by 2026-12-17 were deferred. Once the ticket
+    is built, or past the gate or the amend cap, defer stands (`late_findings`); an
     operator may always defer.
     """
     if decision is not FindingDecision.DEFER or source is None:
@@ -597,10 +659,7 @@ def defer_after_gate(session: Session, ticket: Ticket, target: WorkflowStageDef)
         )
         if paths:
             own_work.append(filed.external_id)
-            if filed.priority > 1:
-                OrchestrationService(session).update_ticket_manual(
-                    filed, UpdateTicketRequest(priority=1)
-                )
+            _raise_shipped(session, filed)
     record_orchestrator_decision(
         session,
         ticket,
