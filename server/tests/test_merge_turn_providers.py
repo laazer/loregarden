@@ -22,6 +22,7 @@ from loregarden.services import (
     cli_agent_runner,
     integration_merge_agent,
     provider_fallback,
+    provider_limit_release,
     provider_unavailability,
 )
 from loregarden.services.cli_agent_runner import CliTurnTimeout
@@ -120,6 +121,17 @@ def test_a_limit_moves_the_same_turn_to_the_next_provider(tree: Tree):
     assert run.fallback_cause is ProviderUnavailableCause.USAGE_LIMIT
     assert set(live_unavailability(tree.session, tree.workspace.id)) == {"claude"}
     assert _tried_markers(tree) == []
+
+
+def test_a_turns_limit_holds_every_workspace_and_its_own_success_does_not_lift_it(tree: Tree):
+    """The run that met Claude's limit succeeded on Cursor: no evidence that Claude works."""
+    _merge(tree, Clis(claude=_refusing(), cursor=None))
+
+    with mock.patch.object(
+        provider_limit_release, "read_usage_snapshot", return_value={"providers": []}
+    ):
+        assert provider_limit_release.release_recovered_limits(tree.session) == []
+    assert set(live_unavailability(tree.session, "another-workspace")) == {"claude"}
 
 
 def test_a_provider_already_known_to_be_out_is_not_asked(tree: Tree):

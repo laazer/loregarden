@@ -37,8 +37,11 @@ class ProviderUnavailability(SQLModel, table=True):
     recorded_at: datetime = Field(default_factory=utcnow)
     #: The run that found it out; "" when a person marked it.
     recorded_run_id: str = ""
-    #: Set by a person's clear; a cleared row no longer applies.
+    #: Set by a person's clear, or by `provider_limit_release` when the provider is
+    #: seen working again; a cleared row no longer applies.
     cleared_at: datetime | None = None
+    #: Who cleared it. Kept with ``cleared_at`` None on a limit refused again soon
+    #: after such a release, so it is not released on the same evidence twice.
     cleared_by: str = ""
 
 

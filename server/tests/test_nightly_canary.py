@@ -1325,6 +1325,9 @@ def test_a_usage_limit_outlasting_the_night_is_not_retried_and_is_one_finding_ac
     dispatch = _Dispatch()
     for ws in (workspace, other):
         run = nightly_canary.start_canary(db_session, ws, NIGHT, dispatch=dispatch)
+        # The night's own clock: its deadline is what the reset is compared with.
+        run.started_at = IN_WINDOW - timedelta(minutes=30)
+        db_session.add(run)
         feature = db_session.get(Ticket, run.canary_ticket_id)
         _stop_on(
             db_session,

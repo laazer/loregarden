@@ -33,11 +33,16 @@ matches on more than prose:
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loregarden.models.domain import RunStatus
+from loregarden.services.runs.run_errors import terminal_error
+
+logger = logging.getLogger(__name__)
 
 #: Phrases that only appear when a plan/quota window is exhausted.
 #:
@@ -206,6 +211,9 @@ _CLOCK_RESET = re.compile(
     r"(?P<when>(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[AaPp]\.?[Mm]\.?)?)",
 )
 
+# The zone Claude prints after a reset: "resets 3:40pm (America/New_York)".
+_ZONE_SUFFIX = re.compile(r"\s*\((?P<zone>[A-Za-z_]+(?:/[A-Za-z_+\-0-9]+)*)\)")
+
 _MONTHS = {
     "jan": 1,
     "feb": 2,
@@ -333,13 +341,19 @@ def _absolute_reset(text: str, now: datetime) -> tuple[datetime | None, str] | N
         )
     except ValueError:
         return None
-    # No zone in the provider's text — keep it naive-as-local in the wording and
-    # do not invent an offset.
-    return None, moment.strftime("%b %d, %Y %I:%M %p").replace(" 0", " ")
+    # Codex's weekly window. It names no zone and prints this machine's, like its
+    # bare clock times (`_clock_reset`).
+    wording = moment.strftime("%b %d, %Y %I:%M %p").replace(" 0", " ")
+    return _in_zone(moment, _stated_zone(text, match.end())), wording
 
 
 def _date_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
-    """A month/day reset with no year, which is how Claude writes a weekly one."""
+    """A month/day reset with no year, which is how Claude writes a weekly one.
+
+    "resets Dec 17 at 5pm (America/New_York)": the zone is stated, and the year is
+    the one that puts the date nearest ``now``. A date with no clock time keeps no
+    instant, because the hour would be a guess.
+    """
     match = _DATE_RESET.search(text)
     if not match or match.group("month")[:3].lower() not in _MONTHS:
         return None
@@ -347,9 +361,50 @@ def _date_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
     if match.group("hour"):
         minute = f":{match.group('minute')}" if match.group("minute") else ""
         when = f"{when} at {match.group('hour')}{minute}{match.group('ampm') or ''}"
-    # Deliberately no instant: without a year or a zone, resolving one would be a
-    # guess, and a wrong instant is worse than none for a window an operator waits on.
-    return None, when
+    if not match.group("ampm"):
+        return None, when
+    return _nearest_date(match, now, _stated_zone(text, match.end())), when
+
+
+def _stated_zone(text: str, end: int) -> ZoneInfo | None:
+    """The zone in parentheses right after a reset, or None for this machine's own."""
+    match = _ZONE_SUFFIX.match(text, end)
+    if not match:
+        return None
+    try:
+        return ZoneInfo(match.group("zone"))
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning(
+            "Usage-limit reset names unknown zone %r; reading it in this machine's zone",
+            match.group("zone"),
+        )
+        return None
+
+
+def _in_zone(wall_clock: datetime, zone: ZoneInfo | None) -> datetime:
+    """A naive wall-clock time as a UTC instant, read in ``zone`` or this machine's."""
+    # A naive datetime's `astimezone` reads it as local time with that day's offset.
+    placed = wall_clock.replace(tzinfo=zone) if zone else wall_clock
+    return placed.astimezone(timezone.utc)
+
+
+def _nearest_date(match: re.Match[str], now: datetime, zone: ZoneInfo | None) -> datetime | None:
+    """The stated month, day and time in whichever year puts it nearest ``now``."""
+    aware = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    moments: list[datetime] = []
+    for year in (aware.year - 1, aware.year, aware.year + 1):
+        try:
+            wall_clock = datetime(
+                year,
+                _MONTHS[match.group("month")[:3].lower()],
+                int(match.group("day")),
+                _to_24h(int(match.group("hour")), match.group("ampm")),
+                int(match.group("minute") or 0),
+            )
+        except ValueError:
+            continue  # Feb 29 outside a leap year, or a day the month does not have
+        moments.append(_in_zone(wall_clock, zone))
+    return min(moments, key=lambda moment: abs(moment - aware)) if moments else None
 
 
 def _numeric_date_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
@@ -424,20 +479,20 @@ def _clock_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None
     wording = " ".join(match.group("when").split())
     if not (match.group("ampm") or match.group("minute")):
         return None, wording
-    return _next_local(now, hour, minute), wording
+    return _next_clock_time(now, hour, minute, _stated_zone(text, match.end())), wording
 
 
-def _next_local(now: datetime, hour: int, minute: int) -> datetime:
-    """The first instant after ``now`` at which local wall-clock time reads hour:minute."""
+def _next_clock_time(now: datetime, hour: int, minute: int, zone: ZoneInfo | None) -> datetime:
+    """The first instant after ``now`` at which the clock in ``zone`` reads hour:minute."""
     # Stored timestamps are naive UTC; read one as UTC, never as local time.
     aware = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
-    local_now = aware.astimezone().replace(tzinfo=None)
+    local_now = aware.astimezone(zone).replace(tzinfo=None)
     candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if candidate <= local_now:
         candidate += timedelta(days=1)
-    # A naive datetime's `astimezone` reads it as local time with that day's offset,
-    # so a reset across a daylight-saving change still lands on the stated clock time.
-    return candidate.astimezone(timezone.utc)
+    # Placed by that day's offset, so a reset across a daylight-saving change still
+    # lands on the stated clock time.
+    return _in_zone(candidate, zone)
 
 
 #: Most specific wording first — a message carrying a full date should not be
@@ -644,6 +699,11 @@ def run_usage_limit(
         from_stderr = detect_usage_limit(stderr, now=now)
         if from_stderr:
             return from_stderr
+    # The CLI's own closing sentence before the whole transcript: same refusal, but
+    # the quote is the provider's words and the window it names is readable.
+    closing = detect_usage_limit(terminal_error(stdout), now=now)
+    if closing:
+        return closing
     limit = detect_usage_limit(stdout, now=now)
     if limit and limit.reset_text:
         return limit
