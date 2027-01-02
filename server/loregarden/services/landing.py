@@ -158,6 +158,7 @@ def _land_unless_blocked(
             tree_delivery.landed(session, ticket, workspace)
         return True
 
+    _note_a_concurrent_landing(ticket, result)
     _arm_record_owners(session, ticket, workspace, result)
     refusal = None
     offer = _repair_offer(result)
@@ -183,6 +184,18 @@ def _land_unless_blocked(
             )
     _block(session, ticket, instance, stages, stage_key, _block_message(result, refusal))
     return False
+
+
+def _note_a_concurrent_landing(ticket: Ticket, result: LandResult) -> None:
+    """Log who is landing this ticket, for a refusal that another landing caused.
+
+    Said in the log as well as on the card: a person watching the server while
+    two landings of one ticket are in flight should not have to open the ticket
+    to learn which process is holding it (lg-carry-product-3534).
+    """
+    if result.landing_held is None:
+        return
+    logger.warning("%s did not land: %s", ticket.external_id or ticket.id, result.detail)
 
 
 def _arm_record_owners(

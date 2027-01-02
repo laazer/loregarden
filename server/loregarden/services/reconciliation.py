@@ -216,6 +216,7 @@ from loregarden.services.invariant_registry import (
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
+from loregarden.services.landing_claim_reentry import QUEUED_LANDINGS_HOLD_THEIR_CLAIM
 from loregarden.services.landing_repairs import settle_landing_holds
 from loregarden.services.merge_queue_author_grace import report_unanswered_author_stops
 from loregarden.services.network_wait_resume import resume_network_waits
@@ -654,6 +655,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only, and not at startup: a pair is live only while both suites
     # run, so a boot-time reading says nothing about a race that has ended.
     _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES),
+    # Beside the duplicate-push detector: the same question asked of the landing
+    # above the publish, where the heavy slot and the 30-minute suite are spent
+    # (lg-carry-product-3534).
+    _invariant(QUEUED_LANDINGS_HOLD_THEIR_CLAIM),
     # Beside it, and the same shape one layer up: a landing whose publish ref
     # moved past the sha it leased is verifying a tree that can never be the PR
     # head (lg-milestone-that-3350). Not at startup — every claim row a boot
