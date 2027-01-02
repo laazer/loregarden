@@ -95,6 +95,7 @@ from loregarden.services.land_verify_checkout_invariant import (
     ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
 )
 from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
+from loregarden.services.landing_claim_reentry import QUEUED_LANDINGS_HOLD_THEIR_CLAIM
 from loregarden.services.landing_invariants import (
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
@@ -369,6 +370,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
     IN_SERVER_HOLDS_RENEW_OR_END,
     LANDINGS_REACH_A_REMOTE,
+    QUEUED_LANDINGS_HOLD_THEIR_CLAIM,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,

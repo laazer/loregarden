@@ -55,6 +55,7 @@ from loregarden.services.land_verification import (
     verdict_words,
 )
 from loregarden.services.landing_carried_work import empty_landing
+from loregarden.services.landing_claims import holding_the_landing
 from loregarden.services.landing_race import (
     LANDING_SWAP_ATTEMPTS,
     kept_losing,
@@ -64,6 +65,7 @@ from loregarden.services.landing_race import (
 from loregarden.services.landing_refused import Refusal, candidate_tips, refusal_at_tips
 from loregarden.services.landing_state import land, record_land_verification
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
+from loregarden.services.process_claims import ClaimHeld
 from loregarden.services.target_branch import (
     IntegrationConflictError,
     ensure_integration_branch,
@@ -111,6 +113,11 @@ class LandResult:
     #: reads its `outcome` to decide between a repair turn (FAILED) and a person
     #: (UNAVAILABLE), so a refusal must never ride back as bare `detail` text.
     verification_refusal: VerifyOutcome | None = None
+    #: The landing this one was refused by, when another process is already
+    #: landing this ticket. `landing` logs it, and `payload()` carries it only
+    #: when it is set: that payload is shared with the `TICKET_LANDED` event, so
+    #: an always-present null key would change that event's shape to say nothing.
+    landing_held: ClaimHeld | None = None
 
     @property
     def conflicted(self) -> bool:
@@ -127,6 +134,16 @@ class LandResult:
             "skipped": self.skipped.value if self.skipped else "",
             "conflicted_files": list(self.conflicted_files),
             "detail": self.detail,
+            **(
+                {
+                    "landing_held": {
+                        "pid": self.landing_held.pid,
+                        "started_at": self.landing_held.started_at.isoformat(timespec="seconds"),
+                    }
+                }
+                if self.landing_held is not None
+                else {}
+            ),
         }
 
 
@@ -250,8 +267,22 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
             target=target_branch_name(session, ticket, workspace),
             detail=refused,
         )
-    with landing_owns_its_publish():
-        return _land(session, ticket, workspace)
+    # The claim is taken HERE: above `landing_owns_its_publish`, above
+    # `ensure_integration_branch`, and a long way above the `acquire_gate_capacity`
+    # inside `land_verifier` that joins the 35-minute queue and commits the cost
+    # (lg-carry-product-3534). A guard any lower refuses the second landing after
+    # it has already spent the thing this ticket is about.
+    with holding_the_landing(session, ticket, workspace) as held:
+        if held is not None:
+            return LandResult(
+                ok=False,
+                branch=resolve_ticket_branch(ticket),
+                target=target_branch_name(session, ticket, workspace),
+                detail=held.detail,
+                landing_held=held,
+            )
+        with landing_owns_its_publish():
+            return _land(session, ticket, workspace)
 
 
 def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:

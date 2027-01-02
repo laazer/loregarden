@@ -58,6 +58,10 @@ from tests.worktree_helpers import commit_on, make_repo
 #: own output: `test_the_clean_flow_makes_the_pinned_writes` prints the new list
 #: when a change adds, drops or reorders one.
 WRITE_POINTS: tuple[str, ...] = (
+    # The landing claim, taken at the top of `land_ticket` and dropped when it
+    # returns (lg-carry-product-3534). First and last-but-one by construction:
+    # everything the landing costs happens inside it.
+    "commit@process_claims.insert_claim#1",
     "git update-ref#1",
     "commit@integration_branch_moves.move_integration_branch#1",
     "git worktree add#1",
@@ -79,6 +83,7 @@ WRITE_POINTS: tuple[str, ...] = (
     "git update-ref#2",
     "commit@integration_branch_moves.move_integration_branch#2",
     "commit@landing_state.land#1",
+    "commit@process_claims.drop_claim#1",
     "commit@test_crashpoints_land_ticket.finish#1",
 )
 

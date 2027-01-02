@@ -16,7 +16,9 @@ from loregarden.models.domain import (
 )
 from loregarden.services import (
     base_delivery,
+    landing_claims,
     landing_repairs,
+    process_claims,
     publish_cards,
     tree_publish_claims,
     tree_publish_scheduler,
@@ -142,7 +144,13 @@ def clear_process_state() -> None:
     publish_cards._CARD_TIPS.clear()
     tree_publish_scheduler._IN_FLIGHT.clear()
     tree_publish_scheduler._AGAIN.clear()
-    tree_publish_claims._HELD_HERE.clear()
+    # Both registries, and the actor they share. `tree_publish_claims._HELD_HERE`
+    # was a module-level dict; the state is per instance now (`process_claims`),
+    # and `_TAKING_HERE` was never cleared at all — a take that died mid-write
+    # left a marker the next test read as "this process is taking it".
+    tree_publish_claims.reset_process_state()
+    landing_claims.reset_process_state()
+    process_claims.reset_actor()
     landing_repairs._IN_FLIGHT.clear()
 
 
