@@ -77,6 +77,8 @@ def ctx_fixture(isolated_db, tmp_path):
 
 
 def _write(session, survey_pass, finding, **kw):
+    if "create" in kw:
+        kw.setdefault("criteria", ["It works."])
     body = {
         "pass_id": survey_pass.id,
         "finding_ids": [finding.id],
@@ -319,6 +321,21 @@ def _adopt(session, survey_pass, finding, title, **spec):
     )  # fmt: skip
 
 
+def test_a_new_ticket_without_criteria_is_refused_and_leaves_no_empty_home(ctx):
+    session, world, survey_pass, finding = ctx
+    before = len(session.exec(select(Ticket)).all())
+    spec = {"title": "Command palette", "description": "d"}
+
+    with pytest.raises(ValueError, match="at least one acceptance criterion"):
+        _write(session, survey_pass, finding, create=spec, criteria=[])
+    assert len(session.exec(select(Ticket)).all()) == before
+
+    made = _write(session, survey_pass, finding, create=spec, criteria=["It ranks by recency."])
+    assert made.criteria_added == ["It ranks by recency."]
+    stored = session.get(Ticket, made.ticket.id)
+    assert load_criteria(stored.acceptance_criteria_json) == ["It ranks by recency."]
+
+
 def test_a_finding_no_ticket_owns_is_filed_under_adopt_from_its_source(ctx):
     session, world, survey_pass, finding = ctx
     first = _adopt(session, survey_pass, finding, "Command palette with fuzzy ranking")
@@ -381,6 +398,7 @@ def test_the_mcp_tool_files_a_parentless_finding_under_its_source(ctx):
             "pass_id": survey_pass.id,
             "finding_ids": [finding.id],
             "block": "Their palette ranks by recency and fuzzy score.",
+            "criteria": ["It works."],
             "create": {"title": "Command palette", "description": "Adopt their palette."},
         },
         orchestrated=True,

@@ -10,6 +10,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments, tool_na
 from loregarden.models.domain import Ticket, TicketDependency, WorkItemType, Workspace
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 
 
@@ -31,6 +32,7 @@ def _feature(session, title: str) -> Ticket:
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=_milestone(session).id,
     )
 
@@ -85,6 +87,7 @@ def test_api_rejects_dependency_on_parent_with_400(client, db_session):
         workspace_slug="loregarden",
         title="Child cap",
         work_item_type=WorkItemType.CAPABILITY,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
     resp = client.post(f"/api/tickets/{child.id}/dependencies", json={"depends_on": parent.id})
@@ -98,6 +101,7 @@ def test_mcp_link_dependency_rejects_parent(client, db_session):
         workspace_slug="loregarden",
         title="MCP Child",
         work_item_type=WorkItemType.CAPABILITY,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
     with pytest.raises(ValueError, match="ancestor"):

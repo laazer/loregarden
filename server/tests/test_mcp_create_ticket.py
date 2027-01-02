@@ -33,6 +33,7 @@ from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.tickets.ticket_ids import resolve
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 
 
@@ -130,6 +131,7 @@ def test_create_feature_with_parent_as_external_id_slug(client, db_session):
         {
             "workspace_slug": "loregarden",
             "title": "Feature via parent slug",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": milestone.external_id,
         },
@@ -147,6 +149,7 @@ def test_create_ticket_spells_the_external_id_when_empty(client, db_session):
         {
             "workspace_slug": "loregarden",
             "title": "Auto slug me please",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": milestone.id,
         },
@@ -163,6 +166,7 @@ def test_create_ticket_keeps_an_explicit_external_id_as_the_legacy_id(client, db
         {
             "workspace_slug": "loregarden",
             "title": "Explicit slug",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": milestone.id,
             "external_id": "custom-explicit-slug",
@@ -182,7 +186,14 @@ def test_create_ticket_default_work_item_type_and_priority_match_schema_defaults
     proven here because the default type (task) then still requires a parent, exactly
     as TicketService enforces for every non-milestone type."""
     with pytest.raises(ValueError, match="requires a parent work item"):
-        _create(db_session, {"workspace_slug": "loregarden", "title": "No type, no parent"})
+        _create(
+            db_session,
+            {
+                "workspace_slug": "loregarden",
+                "title": "No type, no parent",
+                "acceptance_criteria": ["It works."],
+            },
+        )
 
 
 # --- validation delegated to TicketService, not reimplemented --------------
@@ -219,6 +230,7 @@ def test_milestone_under_initiative_succeeds_via_mcp(client, db_session):
         workspace_slug=None,
         title="MCP initiative parent",
         work_item_type=initiative_type,
+        acceptance_criteria=DEFAULT_CRITERIA,
     )
     result = _create(
         db_session,
@@ -268,6 +280,7 @@ def test_duplicate_external_id_is_rejected_with_service_message(client, db_sessi
             {
                 "workspace_slug": "loregarden",
                 "title": "Duplicate slug attempt",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "external_id": existing.external_id,
@@ -285,6 +298,7 @@ def test_invalid_hierarchy_nesting_is_rejected(client, db_session):
             {
                 "workspace_slug": "loregarden",
                 "title": "Task under task",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent": task.id,
             },
@@ -299,6 +313,7 @@ def test_priority_out_of_range_is_rejected_with_service_message(client, db_sessi
             {
                 "workspace_slug": "loregarden",
                 "title": "Bad priority",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": 9,
@@ -316,6 +331,7 @@ def test_unresolvable_parent_is_a_structured_error_not_a_stack_trace(client, db_
             {
                 "workspace_slug": "loregarden",
                 "title": "Orphan parent reference",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": "not-a-real-uuid-or-slug",
             },
@@ -356,6 +372,7 @@ def test_parent_in_a_different_workspace_is_not_resolved(client, db_session):
             {
                 "workspace_slug": "loregarden",
                 "title": "Cross-workspace parent",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": other_milestone.external_id,
             },
@@ -377,6 +394,7 @@ def test_http_layer_reports_unresolvable_parent_as_isError_not_a_crash(client):
                 "arguments": {
                     "workspace_slug": "loregarden",
                     "title": "HTTP layer bad parent",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "feature",
                     "parent": "totally-bogus-parent-reference",
                 },

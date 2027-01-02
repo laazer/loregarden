@@ -48,6 +48,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.acceptance_criteria import CriteriaOwed
 from loregarden.services.github_issue_client import (
     GithubIssue,
     GithubIssueError,
@@ -387,6 +388,7 @@ def import_issue(
         work_item_type=work_item_type,
         parent_ticket_id=parent_ticket_id,
         description=remote.body,
+        criteria_owed=CriteriaOwed.GITHUB_ISSUE,
     )
     labels = [label.name for label in issue.labels]
     if labels:

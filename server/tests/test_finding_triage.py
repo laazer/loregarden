@@ -57,6 +57,7 @@ def _file(session: Session, run: AgentRun, parent: Ticket, **extra) -> dict:
                 {
                     "workspace_slug": "loregarden",
                     "title": next(_TITLES),
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "bug",
                     "parent": parent.id,
                     **extra,

@@ -23,6 +23,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Artifact, EventType, Ticket, WorkItemType
 from loregarden.services.tickets.ticket_documents import MAX_DOCUMENT_CHARS, write_document
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 
 
@@ -46,18 +47,21 @@ def _tree(session) -> dict[str, Ticket]:
         workspace_slug="loregarden",
         title="Docs feature",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
     capability = svc.create_ticket(
         workspace_slug="loregarden",
         title="Docs capability",
         work_item_type=WorkItemType.CAPABILITY,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=feature.id,
     )
     task = svc.create_ticket(
         workspace_slug="loregarden",
         title="Docs task",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=capability.id,
     )
     return {

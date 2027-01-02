@@ -81,7 +81,7 @@ describe("importTicketPreview", () => {
 
   it("validates missing parents", () => {
     const issues = validateImportDraft([
-      { title: "Orphan task", work_item_type: "task" },
+      { title: "Orphan task", work_item_type: "task", acceptance_criteria: ["It works"] },
     ]);
     expect(issues).toHaveLength(1);
     expect(importTicketHasParent({ title: "Ok", work_item_type: "milestone" })).toBe(false);
@@ -176,6 +176,23 @@ describe("importTicketPreview", () => {
     expect(
       validateImportDraft([{ title: "No criteria", work_item_type: "milestone" }]),
     ).toEqual([]);
+  });
+
+  it("a work row with no criteria is held, whether absent or blank", () => {
+    for (const given of [undefined, [], ["  "]]) {
+      const issues = validateImportDraft([
+        {
+          title: "No criteria",
+          work_item_type: "bug",
+          source_label: "bug.md",
+          parent_ticket_id: "parent",
+          acceptance_criteria: given,
+        },
+      ]);
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toContain("bug.md");
+      expect(issues[0]).toContain("bug needs at least one acceptance criterion");
+    }
   });
 
   it("a row at the cap is not held", () => {

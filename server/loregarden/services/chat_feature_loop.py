@@ -48,6 +48,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.services.acceptance_criteria import (
     MAX_ACCEPTANCE_CRITERIA,
+    CriteriaOwed,
     guard_criteria_growth,
     load_criteria,
     merge_criteria,
@@ -154,6 +155,7 @@ def start_feature_loop(
                 ),
                 parent_ticket_id=parent_ticket_id.strip() or None,
                 description=f"Built from a Baxter chat: {chat_session.title}",
+                criteria_owed=CriteriaOwed.OPERATOR_ACCEPTS_FIRST,
                 created_by=LOOP_ACTOR,
             )
         except (LookupError, ValueError) as exc:

@@ -38,6 +38,7 @@ const task = (name: string, parent = ""): TicketImportItem => ({
   work_item_type: "task",
   source_label: name,
   parent_external_id: parent,
+  acceptance_criteria: ["It works"],
 });
 
 const CAPABILITY: ImportBatchParent = {
@@ -116,7 +117,7 @@ describe("validateImportDraft with a batch default", () => {
   });
 
   it("still holds an item the default cannot parent", () => {
-    const feature: TicketImportItem = { title: "f", work_item_type: "feature", source_label: "f.md" };
+    const feature: TicketImportItem = { title: "f", work_item_type: "feature", source_label: "f.md", acceptance_criteria: ["It works"] };
     expect(validateImportDraft([...corpus, feature], CAPABILITY)).toEqual([
       "f.md: assign a parent work item before importing",
     ]);

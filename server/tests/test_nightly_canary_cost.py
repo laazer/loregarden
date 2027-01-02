@@ -28,6 +28,7 @@ from loregarden.models.domain import (
 from loregarden.services import canary_findings, canary_fingerprint, canary_history, nightly_canary
 from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.test_nightly_canary import (  # noqa: F401 - fixtures used by name
     NIGHT,
@@ -295,6 +296,7 @@ def test_a_canary_runs_on_the_cheap_model_and_a_real_ticket_does_not(
         workspace_slug=workspace.slug,
         title="A real ticket",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
 

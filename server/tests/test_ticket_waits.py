@@ -47,6 +47,7 @@ def _new_ticket(client, title: str) -> dict:
         json={
             "workspace_slug": "loregarden",
             "title": title,
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
             "description": "Wait fixture.",

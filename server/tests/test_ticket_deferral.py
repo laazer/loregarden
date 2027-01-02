@@ -39,6 +39,7 @@ from loregarden.services.tickets.ticket_rollup import (
     reconcile_parent,
 )
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.factories import make_runnable
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
@@ -62,12 +63,14 @@ def tree(db_session: Session, workspaces):
         title="Blocker",
         parent_ticket_id=root.id,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
     )
     dependent = service.create_ticket(
         workspace_slug=here.slug,
         title="Dependent",
         parent_ticket_id=root.id,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
     )
     blocker.state = TicketState.BLOCKED
     db_session.add(blocker)
@@ -272,6 +275,7 @@ def test_a_sweep_that_finished_something_starts_the_next_until_the_bound(db_sess
             title=f"deferred {n}",
             parent_ticket_id=root.id,
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
         )
         ticket.state = TicketState.BLOCKED
         db_session.add(ticket)
@@ -341,6 +345,7 @@ def test_a_retried_deferred_tickets_brief_says_what_landed_since(db_session, tre
         title="Landed before",
         parent_ticket_id=tree[0].id,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
     )
     db_session.add(
         DomainEvent(

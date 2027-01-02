@@ -69,6 +69,7 @@ def test_concurrent_creates_with_the_same_explicit_external_id_never_duplicate(c
                     {
                         "workspace_slug": "loregarden",
                         "title": f"Racer {n}",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "feature",
                         "parent": milestone_id,
                         "external_id": "racer-shared-slug",
@@ -114,6 +115,7 @@ def test_priority_at_valid_boundaries_is_accepted(client, db_session, priority):
         {
             "workspace_slug": "loregarden",
             "title": f"Priority boundary {priority}",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": milestone.id,
             "priority": priority,
@@ -135,6 +137,7 @@ def test_priority_outside_valid_range_is_rejected(client, db_session, priority):
             {
                 "workspace_slug": "loregarden",
                 "title": f"Bad priority {priority}",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": priority,
@@ -156,6 +159,7 @@ def test_whitespace_only_title_is_rejected_like_an_empty_one(client, db_session)
             {
                 "workspace_slug": "loregarden",
                 "title": "   \t  ",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
             },
@@ -173,6 +177,7 @@ def test_explicit_empty_string_parent_is_treated_as_no_parent(client, db_session
             {
                 "workspace_slug": "loregarden",
                 "title": "Empty string parent",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": "",
             },
@@ -188,6 +193,7 @@ def test_whitespace_only_explicit_external_id_falls_back_to_auto_slug(client, db
         {
             "workspace_slug": "loregarden",
             "title": "Whitespace external id",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": milestone.id,
             "external_id": "   ",
@@ -202,14 +208,12 @@ def test_empty_acceptance_criteria_list_round_trips_as_empty_not_none(client, db
     conflated with "not provided" and default to something else."""
     from loregarden.services.acceptance_criteria import load_criteria
 
-    milestone = _milestone(db_session)
     result = _create(
         db_session,
         {
             "workspace_slug": "loregarden",
             "title": "Explicit empty acceptance criteria",
-            "work_item_type": "feature",
-            "parent": milestone.id,
+            "work_item_type": "milestone",
             "acceptance_criteria": [],
         },
     )
@@ -273,6 +277,7 @@ def test_priority_as_non_numeric_string_gets_an_actionable_priority_error(client
             {
                 "workspace_slug": "loregarden",
                 "title": "Non-numeric priority",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": "abc",
@@ -293,6 +298,7 @@ def test_priority_as_boolean_gets_an_actionable_priority_error_not_max_stages(cl
             {
                 "workspace_slug": "loregarden",
                 "title": "Boolean priority",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": True,
@@ -310,6 +316,7 @@ def test_priority_as_list_gets_an_actionable_priority_error_not_max_stages(clien
             {
                 "workspace_slug": "loregarden",
                 "title": "List priority",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": [1, 2],
@@ -330,6 +337,7 @@ def test_fractional_priority_is_rejected_not_silently_truncated(client, db_sessi
             {
                 "workspace_slug": "loregarden",
                 "title": "Fractional priority",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent": milestone.id,
                 "priority": 1.9,

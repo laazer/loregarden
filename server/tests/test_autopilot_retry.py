@@ -43,6 +43,7 @@ from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.factories import make_runnable
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name
@@ -318,6 +319,7 @@ def _blocked_children(session: Session, workspace: Workspace) -> tuple[Ticket, l
             title=f"b{n}",
             parent_ticket_id=root.id,
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
         )
         child.state = TicketState.BLOCKED
         session.add(child)

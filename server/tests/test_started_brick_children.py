@@ -54,10 +54,11 @@ from loregarden.services.seed import seed_database
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import event
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_integration_subtree_writers import (
     _ASSIGNMENT_RE,
     _SOURCE_ROOT,
@@ -111,6 +112,7 @@ def _feature_under(session: Session, holder: Ticket, external_id: str) -> Ticket
         workspace_slug="loregarden",
         title=external_id,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=holder.id,
     )
 
@@ -140,6 +142,7 @@ def test_a_child_under_an_unstarted_brick_is_allowed(db_session: Session):
         workspace_slug="loregarden",
         title="sbc-unstarted-child",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 
@@ -162,6 +165,7 @@ def test_a_child_under_a_started_brick_is_refused_pointing_at_scope_control(
             workspace_slug="loregarden",
             title="sbc-started-child",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=parent.id,
         )
 
@@ -200,6 +204,7 @@ def test_any_stage_status_other_than_pending_counts_as_started(
             workspace_slug="loregarden",
             title=f"sbc-child-{status.value}",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=parent.id,
         )
     db_session.rollback()
@@ -237,6 +242,7 @@ def test_moving_a_child_away_from_a_started_brick_is_allowed(db_session: Session
         workspace_slug="loregarden",
         title="sbc-away-child",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=started.id,
     )
     _start_stage(db_session, started, StageStatus.RUNNING)
@@ -265,6 +271,7 @@ def test_editing_a_child_that_already_sits_under_a_started_brick_is_allowed(
         workspace_slug="loregarden",
         title="sbc-edit-child",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
     _start_stage(db_session, parent, StageStatus.RUNNING)
@@ -290,6 +297,7 @@ def test_re_assigning_the_same_parent_on_an_existing_child_is_allowed(db_session
         workspace_slug="loregarden",
         title="sbc-same-child",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
     _start_stage(db_session, parent, StageStatus.RUNNING)
@@ -315,6 +323,7 @@ def test_a_brick_with_no_workflow_instance_is_not_started(db_session: Session):
         workspace_slug="loregarden",
         title="sbc-no-instance-child",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 
@@ -329,6 +338,7 @@ def _via_ticket_service_create(session: Session, parent: Ticket) -> None:
         workspace_slug="loregarden",
         title="sbc-writer-create",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 
@@ -587,6 +597,7 @@ def _admitted_child(session: Session, parent: Ticket, title: str) -> Ticket:
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 
@@ -1142,7 +1153,7 @@ def _ceiling_gate():
     the marker shape written here: two graders of one marker drift, and the one
     that blocks the commit is the gate.
     """
-    path = REPO_ROOT / ".lefthook" / "scripts" / "py_ceiling_marker_check.py"
+    path = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "py_ceiling_marker_check.py"
     assert path.is_file(), f"The ceiling-marker gate AC10 names is not at {path}."
     spec = importlib.util.spec_from_file_location("py_ceiling_marker_check", path)
     assert spec and spec.loader, f"{path} could not be loaded as a module."

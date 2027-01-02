@@ -29,6 +29,7 @@ from loregarden.services.stages.stage_retry_budget import (
 from loregarden.services.tickets.ticket_dependencies import REPARENT_ONTO_PREREQUISITE_REFUSED
 from loregarden.services.tickets.ticket_relations import TicketRelationService
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 from tests.history_helpers import decision_payloads
 from tests.worktree_helpers import make_tree_ticket
@@ -69,18 +70,21 @@ def _new_subtree(session, title: str) -> tuple[Ticket, Ticket]:
         workspace_slug="loregarden",
         title=f"{title} — feature",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
     capability = svc.create_ticket(
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.CAPABILITY,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=feature.id,
     )
     task = svc.create_ticket(
         workspace_slug="loregarden",
         title=f"{title} — task",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=capability.id,
     )
     return capability, task
@@ -510,7 +514,12 @@ def test_supersede_relates_the_two_so_the_trail_survives(db_session):
     result = _call(
         db_session,
         "loregarden_supersede_ticket",
-        {"ticket_id": original.id, "title": "Successor", "reason": "Rewritten."},
+        {
+            "ticket_id": original.id,
+            "title": "Successor",
+            "acceptance_criteria": ["It works."],
+            "reason": "Rewritten.",
+        },
     )
 
     related = TicketRelationService(db_session).related(original.id)
@@ -523,13 +532,19 @@ def test_supersede_keeps_the_replacement_under_the_same_parent(db_session):
         workspace_slug="loregarden",
         title="Child to replace",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 
     result = _call(
         db_session,
         "loregarden_supersede_ticket",
-        {"ticket_id": original.id, "title": "Better child", "reason": "Rescoped."},
+        {
+            "ticket_id": original.id,
+            "title": "Better child",
+            "acceptance_criteria": ["It works."],
+            "reason": "Rescoped.",
+        },
     )
 
     replacement = db_session.get(Ticket, result["replacement"]["id"])

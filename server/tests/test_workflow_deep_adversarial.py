@@ -102,6 +102,7 @@ class TestStateConsistencyUnderConcurrency:
                 json={
                     "workspace_slug": "loregarden",
                     "title": f"Concurrent Capability {i}",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "capability",
                     "parent_ticket_id": feature["id"],
                 },
@@ -225,6 +226,7 @@ class TestSerializationEdgeCases:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Serialization consistency test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -313,6 +315,7 @@ class TestHierarchyWorkflowOrthogonality:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Invalid task parent",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent_ticket_id": milestone["id"],
             },
@@ -348,6 +351,7 @@ class TestHierarchyWorkflowOrthogonality:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Hierarchy feature",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": milestone["id"],
             },
@@ -360,6 +364,7 @@ class TestHierarchyWorkflowOrthogonality:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Hierarchy capability",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -395,6 +400,7 @@ class TestErrorRecoveryAndPartialFailures:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Invalid parent test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": invalid_parent_id,
             },

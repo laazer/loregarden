@@ -13,7 +13,11 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.acceptance_criteria import guard_criteria_growth, serialize_criteria
+from loregarden.services.acceptance_criteria import (
+    guard_criteria_growth,
+    require_criteria,
+    serialize_criteria,
+)
 from loregarden.services.hierarchy_service import validate_parent_assignment
 from loregarden.services.proposal_validator import ProposalValidationError, ProposalValidator
 from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
@@ -97,6 +101,7 @@ def _build_ticket(
     ext_id = item.external_id.strip()
     if not ext_id:
         raise ValueError("external_id is required")
+    require_criteria(item.work_item_type, item.acceptance_criteria)
     guard_criteria_growth([], item.acceptance_criteria)
     guard_description_growth(None, item.description)
 

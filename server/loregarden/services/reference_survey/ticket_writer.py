@@ -48,6 +48,7 @@ from loregarden.services.acceptance_criteria import (
     MAX_ACCEPTANCE_CRITERIA,
     load_criteria,
     merge_criteria,
+    require_criteria,
 )
 from loregarden.services.hierarchy_service import validate_parent_assignment
 from loregarden.services.orchestration import OrchestrationService
@@ -283,6 +284,8 @@ def _create(
     criteria: list[str],
     source: SurveySource | None = None,
 ) -> Ticket:
+    # Before `adoption_parent`, which files a home a refusal would leave empty.
+    require_criteria(spec.work_item_type, criteria)
     area = finding_area(session, source.id, workspace, spec.area) if source is not None else None
     if spec.parent:
         parent = resolve_one(session, spec.parent, workspace_id=workspace.id)
@@ -421,7 +424,7 @@ def _choose_target(
                 f"created beside {', '.join(t.external_id for t in similar)}: {body.force_new_reason}"
             )
         action = SurveyTicketAction.SELF_DEFECT if body.self_defect else SurveyTicketAction.CREATED
-        return _create(session, workspace, body.create, [], source), action, None, notes
+        return _create(session, workspace, body.create, body.criteria, source), action, None, notes
     target = _resolve_across(session, body.ticket or "", targets)
     workspace = next(w for w in targets if w.id == target.workspace_id)
     if target.state in CLOSED_TICKET_STATES and body.criteria:
@@ -452,6 +455,9 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
                 ticket, UpdateTicketRequest(tags=[SELF_DEFECT_TAG])
             )
         added = _write_criteria(session, ticket, body.criteria)
+        if body.create is not None:
+            # Created carrying them, so the append above found nothing new.
+            added = load_criteria(ticket.acceptance_criteria_json)
         previous = _latest_document(session, ticket)
         block = _compose_block(session, source, survey_pass, findings, body.block)
         artifact, before, after = _write_document_block(session, ticket, block)

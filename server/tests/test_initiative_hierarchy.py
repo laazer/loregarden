@@ -18,6 +18,7 @@ from loregarden.models.domain import (
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.subtree_auto_run import child_sort_key
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.domain_assignments import domain_assignment_source
 
@@ -60,6 +61,7 @@ def _create(
         workspace_slug=workspace_slug,
         title=title,
         work_item_type=work_item_type,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent_ticket_id,
     )
 

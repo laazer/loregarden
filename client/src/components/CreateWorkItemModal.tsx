@@ -9,6 +9,7 @@ import {
   defaultChildType,
   isRootType,
   isWorkspaceless,
+  needsCriteria,
   workItemTypeLabel,
 } from "../lib/workItemHierarchy";
 import { Input } from "./ui/Input";
@@ -236,7 +237,9 @@ export function CreateWorkItemModal({
 
   const needsParent = !isRootType(draft.work_item_type);
   const workspaceless = isWorkspaceless(draft.work_item_type);
+  const criteriaOwed = needsCriteria(draft.work_item_type) && criteriaCount === 0;
   const canSubmit =
+    !criteriaOwed &&
     draft.title.trim().length > 0 &&
     (workspaceless || !!workspaceSlug) &&
     (!needsParent || !!draft.parent_ticket_id);
@@ -394,6 +397,7 @@ export function CreateWorkItemModal({
                 criteria, and `parseAcceptanceCriteriaText` is what drops them. */}
             <span className="modal-hint" aria-live="polite">
               {`${criteriaCount} of ${MAX_ACCEPTANCE_CRITERIA}`}
+              {criteriaOwed && " — add at least one: what will show this is done?"}
               {criteriaCount > MAX_ACCEPTANCE_CRITERIA && " — over the cap; file the extra work as a second ticket"}
             </span>
             <Textarea

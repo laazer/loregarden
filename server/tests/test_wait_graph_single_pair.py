@@ -80,7 +80,7 @@ from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
 )
 from loregarden.services.tickets.ticket_service import TicketService
-from loregarden.testing.factories import NO_REPO, make_artifact, make_ticket
+from loregarden.testing.factories import DEFAULT_CRITERIA, NO_REPO, make_artifact, make_ticket
 from sqlmodel import Session, select
 
 # The counter is `test_wait_graph_batching`'s, imported rather than rewritten: one
@@ -234,6 +234,7 @@ def _op_create_ticket_with_prerequisites(session: Session, overlap: Overlap) -> 
         workspace_slug="loregarden",
         title="A new child with five prerequisites",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=overlap.milestone.id,
         depends_on=overlap.siblings,
     )
@@ -578,6 +579,7 @@ def test_creating_a_child_under_one_of_its_own_prerequisites_is_still_refused(
             workspace_slug="loregarden",
             title="A child waiting on its own parent",
             work_item_type=WorkItemType.CAPABILITY,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=overlap.siblings[0].id,
             depends_on=[overlap.siblings[0]],
         )
@@ -608,6 +610,7 @@ def test_creating_a_child_under_a_parent_its_prerequisite_already_waits_for_is_r
             workspace_slug="loregarden",
             title="A child under a feature its prerequisite waits for",
             work_item_type=WorkItemType.CAPABILITY,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=elsewhere.id,
             depends_on=[prerequisite],
         )

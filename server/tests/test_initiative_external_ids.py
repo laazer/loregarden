@@ -32,6 +32,7 @@ from loregarden.services.tickets.ticket_discovery import (
 )
 from loregarden.services.tickets.ticket_ids import resolve
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -64,6 +65,7 @@ def _create_initiative(
         workspace_slug=None,
         title=title,
         work_item_type=_initiative(),
+        acceptance_criteria=DEFAULT_CRITERIA,
         external_id=external_id,
     )
 
@@ -321,6 +323,7 @@ class TestInitiativeJoinSites:
             workspace_slug="loregarden",
             title="Subtree Scope Feature",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
         scope = collect_ticket_scope_ids(db_session, initiative.id)

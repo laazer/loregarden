@@ -85,6 +85,7 @@ def test_create_task_requires_parent(client: TestClient):
         json={
             "workspace_slug": "loregarden",
             "title": "Orphan task",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "task",
         },
     )
@@ -103,6 +104,7 @@ def test_create_invalid_hierarchy(client: TestClient):
         json={
             "workspace_slug": "loregarden",
             "title": "Bad nesting",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": task["id"],
         },
@@ -121,6 +123,7 @@ def test_create_bug_under_milestone(client: TestClient):
         json={
             "workspace_slug": "loregarden",
             "title": "Milestone-level bug",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
             "description": "Regression found during milestone review.",

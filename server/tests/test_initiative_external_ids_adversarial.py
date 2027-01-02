@@ -22,6 +22,7 @@ from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.tickets.ticket_discovery import list_tickets_mcp
 from loregarden.services.tickets.ticket_ids import resolve
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -72,6 +73,7 @@ def _create_initiative(
         workspace_slug=None,
         title=title,
         work_item_type=_initiative(),
+        acceptance_criteria=DEFAULT_CRITERIA,
         external_id=external_id,
     )
 
@@ -387,6 +389,7 @@ class TestConcurrentInitiativeCreates:
                         workspace_slug=None,
                         title=f"Race Initiative {n}",
                         work_item_type=initiative_type,
+                        acceptance_criteria=DEFAULT_CRITERIA,
                     )
                     outcomes.append(("ok", (ticket.id, ticket.external_id, ticket.ticket_number)))
                 except ValueError as exc:

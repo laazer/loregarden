@@ -19,6 +19,7 @@ def _create_ticket(client: TestClient, **overrides) -> dict:
     body = {
         "workspace_slug": "loregarden",
         "title": "Commit push edge case",
+        "acceptance_criteria": ["It works."],
         "work_item_type": "feature",
         "parent_ticket_id": milestone_id,
         **overrides,

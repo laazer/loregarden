@@ -20,10 +20,11 @@ from loregarden.models.domain import Ticket, WorkflowInstance, WorkItemType, Wor
 from loregarden.models.domain.schemas import UpdateTicketRequest
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.ticket_row_helpers import raw_ticket_insert
 
 PREV_TIP = "0130_retire_unmerged_branch_ledger_ids"
@@ -86,6 +87,7 @@ def _create_initiative(
         workspace_slug=workspace_slug,
         title=title,
         work_item_type=_initiative(),
+        acceptance_criteria=DEFAULT_CRITERIA,
         external_id=external_id,
     )
 
@@ -489,6 +491,7 @@ class TestNullInitiativeParentWorkspace:
                 workspace_slug="loregarden",
                 title="Cross-ws child",
                 work_item_type=WorkItemType.FEATURE,
+                acceptance_criteria=DEFAULT_CRITERIA,
                 parent_ticket_id=foreign.id,
             )
 
@@ -518,6 +521,6 @@ class TestWritersAndSurfaces:
 
     def test_client_tree_untouched_contract(self):
         """AC8 — no client/** changes required; pin that this ticket's suite is server-only."""
-        root = REPO_ROOT
+        root = OWN_CHECKOUT_ROOT
         # Presence check only — implement must not add client files for this ticket.
         assert (root / "client").is_dir()

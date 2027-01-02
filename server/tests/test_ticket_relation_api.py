@@ -7,6 +7,7 @@ import json
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 
 
@@ -28,6 +29,7 @@ def _feature(session, title: str) -> Ticket:
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=_milestone(session).id,
     )
 

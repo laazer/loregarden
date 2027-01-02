@@ -54,6 +54,7 @@ def reference_shaped_draft(milestones: int = MILESTONES) -> list[TicketPlanDraft
                     work_item_type=WorkItemType.FEATURE,
                     parent_ref=f"m-{milestone}",
                     title=f"Feature {milestone}.{position}",
+                    acceptance_criteria=[f"Feature {milestone}.{position} works."],
                     workspace_slug=slug,
                 )
             )

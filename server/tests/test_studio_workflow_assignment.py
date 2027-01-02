@@ -34,7 +34,7 @@ def _draft(**overrides):
         "parent_ref": None,
         "title": "Markdown import",
         "description": "",
-        "acceptance_criteria": [],
+        "acceptance_criteria": ["It works."],
         "priority": 3,
         "selected": True,
     }
@@ -44,7 +44,7 @@ def _draft(**overrides):
         "parent_ref": "f1",
         "title": "Parser",
         "description": "",
-        "acceptance_criteria": [],
+        "acceptance_criteria": ["It works."],
         "priority": 3,
         "selected": True,
     }

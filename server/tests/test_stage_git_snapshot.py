@@ -151,6 +151,7 @@ def _orchestrate_child_first(client: TestClient, tmp_path: Path) -> tuple[str, s
         json={
             "workspace_slug": "loregarden",
             "title": "Parent feature for child orchestration",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": milestone_id,
         },
@@ -160,6 +161,7 @@ def _orchestrate_child_first(client: TestClient, tmp_path: Path) -> tuple[str, s
         json={
             "workspace_slug": "loregarden",
             "title": "Child bug under feature",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": feature["id"],
         },

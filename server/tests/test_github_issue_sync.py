@@ -38,7 +38,7 @@ from loregarden.services.github_issue_sync import (
 )
 from loregarden.services.operations.github_issue_operations import IssueNotLinked
 from loregarden.services.tickets.ticket_service import TicketService
-from loregarden.testing.factories import make_ticket
+from loregarden.testing.factories import DEFAULT_CRITERIA, make_ticket
 from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.github_fake import REPO, FakeGh
@@ -70,6 +70,7 @@ def ticket_fixture(db_session: Session, workspace: Workspace, milestone: Ticket)
         title="Widgets wobble",
         description="They wobble when spun.",
         work_item_type=WorkItemType.BUG,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
 

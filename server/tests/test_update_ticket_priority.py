@@ -14,6 +14,7 @@ def _make_ticket(client: TestClient) -> dict:
         json={
             "workspace_slug": "loregarden",
             "title": "Priority edit target",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
             "priority": 3,

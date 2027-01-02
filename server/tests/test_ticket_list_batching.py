@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType, Workspace
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -53,6 +54,7 @@ def _add_tickets(session: Session, workspace: Workspace, count: int) -> list[str
             workspace_slug=workspace.slug,
             title=f"Batching fixture {index}",
             work_item_type=WorkItemType.BUG,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=parent.id,
         )
         ids.append(ticket.id)

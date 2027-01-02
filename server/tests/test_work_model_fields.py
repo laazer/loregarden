@@ -26,6 +26,7 @@ from loregarden.services.operations.ticket_writes import TicketCreateArgs, Ticke
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_relations import TicketRelationService
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
@@ -112,18 +113,21 @@ def test_create_ticket_derives_default_kind_and_preserves_explicit_kind(db_sessi
         workspace_slug="loregarden",
         title="Default bug kind",
         work_item_type=WorkItemType.BUG,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
     )
     feature = svc.create_ticket(
         workspace_slug="loregarden",
         title="Default feature kind",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
     )
     explicit = svc.create_ticket(
         workspace_slug="loregarden",
         title="Explicit investigate bug",
         work_item_type=WorkItemType.BUG,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
         kind=WorkKind.INVESTIGATE,
     )
@@ -146,6 +150,7 @@ def test_create_ticket_refuses_unknown_kind_listing_all_members_and_writes_nothi
             workspace_slug="loregarden",
             title="Bad kind ticket",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=ms.id,
             kind="refactor",  # type: ignore[arg-type]
         )
@@ -168,6 +173,7 @@ def test_conceptual_create_accepts_complete_record_including_zero_cycle_range(db
         workspace_slug="loregarden",
         title="Zero-cycle conceptual piece",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
         is_conceptual=True,
         estimate_low_cycles=0,
@@ -196,6 +202,7 @@ def test_conceptual_create_refuses_naming_every_missing_part(db_session: Session
             workspace_slug="loregarden",
             title="Incomplete conceptual",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=ms.id,
             is_conceptual=True,
         )
@@ -243,6 +250,7 @@ def test_conceptual_create_names_only_the_missing_part(
     kwargs = {
         "workspace_slug": "loregarden",
         "title": "Almost conceptual",
+        "acceptance_criteria": ["It works."],
         "work_item_type": WorkItemType.FEATURE,
         "parent_ticket_id": ms.id,
         "is_conceptual": True,
@@ -340,6 +348,7 @@ def test_conceptual_update_judged_on_resulting_state(db_session: Session):
         workspace_slug="loregarden",
         title="The spike that tried it",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
     )
     evidence.state = TicketState.DONE
@@ -392,6 +401,7 @@ def test_valid_estimate_ranges_accepted_on_non_conceptual_ticket(
         workspace_slug="loregarden",
         title=f"Range {low}-{high}",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
         estimate_low_cycles=low,
         estimate_high_cycles=high,
@@ -423,6 +433,7 @@ def test_invalid_estimate_ranges_refused_on_create_and_update(
             workspace_slug="loregarden",
             title="Bad range create",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=ms.id,
             estimate_low_cycles=low,
             estimate_high_cycles=high,
@@ -434,6 +445,7 @@ def test_invalid_estimate_ranges_refused_on_create_and_update(
         workspace_slug="loregarden",
         title="Good then bad range",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
         estimate_low_cycles=1,
         estimate_high_cycles=4,
@@ -461,6 +473,7 @@ def test_partial_update_pushing_low_above_existing_high_is_refused(db_session: S
         workspace_slug="loregarden",
         title="Partial range edit",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ms.id,
         estimate_low_cycles=1,
         estimate_high_cycles=3,
@@ -519,6 +532,7 @@ def test_mcp_round_trip_create_get_update_and_clean_refusals(db_session: Session
         {
             "workspace_slug": "loregarden",
             "title": "MCP plain bug",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent": ms.external_id,
         },
@@ -545,6 +559,7 @@ def test_mcp_round_trip_create_get_update_and_clean_refusals(db_session: Session
         {
             "workspace_slug": "loregarden",
             "title": "MCP conceptual piece",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": ms.external_id,
             "kind": "investigate",
@@ -617,6 +632,7 @@ def test_rest_round_trip_and_400_refusals(client: TestClient):
         json={
             "workspace_slug": "loregarden",
             "title": "REST conceptual piece",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": ms["id"],
             "kind": "scaffold",
@@ -664,6 +680,7 @@ def test_rest_round_trip_and_400_refusals(client: TestClient):
         json={
             "workspace_slug": "loregarden",
             "title": "REST bad conceptual",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": ms["id"],
             "is_conceptual": True,
@@ -704,6 +721,7 @@ def _rest_piece(client: TestClient, **fields) -> dict:
         json={
             "workspace_slug": "loregarden",
             "title": "REST null-bound probe",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": _rest_milestone(client)["id"],
             **fields,
@@ -760,6 +778,7 @@ def test_mcp_update_null_bound_is_judged_on_the_resulting_state(db_session: Sess
         {
             "workspace_slug": "loregarden",
             "title": "MCP null-bound conceptual",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": ms.external_id,
             "is_conceptual": True,
@@ -788,6 +807,7 @@ def test_mcp_update_null_bound_is_judged_on_the_resulting_state(db_session: Sess
         {
             "workspace_slug": "loregarden",
             "title": "MCP null-bound plain",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent": ms.external_id,
             "estimate_low_cycles": 1,

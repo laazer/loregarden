@@ -47,6 +47,7 @@ class TestNullAndEmptyValues:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability stage boundary test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -101,6 +102,7 @@ class TestBoundaryConditions:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Feature with no capabilities",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": next(
                     t["id"]
@@ -135,6 +137,7 @@ class TestTypeMutations:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Orphan capability",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 # No parent_ticket_id provided
             },
@@ -203,6 +206,7 @@ class TestInvalidAndCorruptInputs:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability with bad parent",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": "nonexistent-uuid-12345",
             },
@@ -238,6 +242,7 @@ class TestOrderDependency:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Child Feature",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": milestone["id"],
             },
@@ -276,6 +281,7 @@ class TestCombinatorialInputs:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Deep nesting - Feature",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": milestone["id"],
             },
@@ -289,6 +295,7 @@ class TestCombinatorialInputs:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Deep nesting - Capability",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -302,6 +309,7 @@ class TestCombinatorialInputs:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Deep nesting - Task",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent_ticket_id": capability["id"],
             },
@@ -346,6 +354,7 @@ class TestErrorHandling:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Task under Milestone (invalid)",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent_ticket_id": milestone["id"],
             },
@@ -505,6 +514,7 @@ class TestDeterminismValidation:
                 json={
                     "workspace_slug": "loregarden",
                     "title": f"Determinism capability {i}",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "capability",
                     "parent_ticket_id": feature["id"],
                 },

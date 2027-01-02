@@ -60,6 +60,15 @@ export function isRootType(type: WorkItemType): boolean {
   return type === "initiative" || type === "milestone";
 }
 
+/**
+ * Whether a new item of this type must say what done looks like. Mirrors the
+ * server's `require_criteria`: a milestone or initiative is done when its
+ * children are, so it may be created without.
+ */
+export function needsCriteria(type: WorkItemType): boolean {
+  return type !== "milestone" && type !== "initiative";
+}
+
 /** Initiatives span workspaces and bind to none. */
 export function isWorkspaceless(type: WorkItemType): boolean {
   return type === "initiative";

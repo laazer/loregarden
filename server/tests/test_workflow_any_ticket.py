@@ -109,6 +109,7 @@ class TestWorkflowInitializationForAllTicketTypes:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Feature with workflow (backward compat)",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": milestone_id,
                 "description": "Verify FEATURE still works",
@@ -135,6 +136,7 @@ class TestWorkflowInitializationForAllTicketTypes:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Task with workflow (backward compat)",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent_ticket_id": capability["id"],
                 "description": "Verify TASK still works",
@@ -161,6 +163,7 @@ class TestWorkflowInitializationForAllTicketTypes:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Bug with workflow (backward compat)",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "bug",
                 "parent_ticket_id": capability["id"],
                 "description": "Verify BUG still works",
@@ -221,6 +224,7 @@ class TestWorkflowInstanceCreation:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability for workflow instance test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
                 "description": "Test workflow instance creation",
@@ -280,6 +284,7 @@ class TestWorkflowStageFields:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability stage status test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -345,6 +350,7 @@ class TestWorkflowHierarchyInteractions:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Feature child of milestone",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": milestone["id"],
             },
@@ -381,6 +387,7 @@ class TestWorkflowHierarchyInteractions:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability child of feature",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -454,6 +461,7 @@ class TestWorkflowDetailRetrieval:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability detail test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -527,6 +535,7 @@ class TestWorkflowStateConsistency:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability consistency test",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },
@@ -603,6 +612,7 @@ class TestWorkflowEdgeCases:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Capability for stage transition",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": feature["id"],
             },

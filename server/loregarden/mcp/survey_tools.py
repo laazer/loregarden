@@ -238,7 +238,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "finding_ids": string_list_prop("The findings this block reports."),
                 "ticket": string_prop("The ticket the findings answer, by external id."),
                 "create": _NEW_TICKET,
-                "criteria": string_list_prop("Acceptance criteria to add."),
+                "criteria": string_list_prop(
+                    "Acceptance criteria to add. With create, at least one is required."
+                ),
                 "block": string_prop(
                     "The finding prose; heading, licence and evidence lines are added."
                 ),

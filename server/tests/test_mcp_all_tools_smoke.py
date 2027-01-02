@@ -378,6 +378,7 @@ def _args_for(
         "loregarden_supersede_ticket": {
             "ticket_id": prereq_id,
             "title": "smoke replacement",
+            "acceptance_criteria": ["It works."],
             "reason": "smoke",
         },
         "loregarden_link_dependency": {"ticket_id": ticket_id, "depends_on": prereq_id},

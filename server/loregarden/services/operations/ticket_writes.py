@@ -104,7 +104,9 @@ class TicketCreateArgs(BaseModel):
     description: str = ""
     """Ticket description (default empty)."""
     acceptance_criteria: list[str] = []
-    """Acceptance criteria, one per entry (default empty)."""
+    """Acceptance criteria, one per entry: each one behaviour that shows the work is done. At least
+    one is required, except for a milestone, an initiative or a conceptual ticket.
+    """
     priority: int = 3
     """Priority 1-3 (default 3)."""
     #: The page's field; MCP's schema has never offered it.

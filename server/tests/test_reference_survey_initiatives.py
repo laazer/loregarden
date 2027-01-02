@@ -126,7 +126,7 @@ def test_new_findings_join_linked_initiatives(ctx):
     result = write_findings_to_ticket(
         session,
         TicketWriteIn(
-            pass_id=survey_pass.id, finding_ids=[finding.id], block="b", force_new_reason="new area",
+            pass_id=survey_pass.id, finding_ids=[finding.id], block="b", force_new_reason="new area", criteria=["It works."],
             create={"title": "Brand new survey capability", "parent": world.feature_ext,
                     "work_item_type": "capability", "description": "d"},
         ),

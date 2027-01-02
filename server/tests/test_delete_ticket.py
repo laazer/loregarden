@@ -41,6 +41,7 @@ def _create(client: TestClient, **overrides) -> dict:
     body = {
         "workspace_slug": "loregarden",
         "title": "Delete me",
+        "acceptance_criteria": ["It works."],
         "work_item_type": "feature",
         **overrides,
     }

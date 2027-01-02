@@ -344,6 +344,10 @@ def _create_bug(
             work_item_type=WorkItemType.BUG,
             parent_ticket_id=milestone.id,
             description=description,
+            acceptance_criteria=[
+                "The cause this finding shares across its tickets is fixed, or this ticket "
+                "records why it needs no fix.",
+            ],
             external_id=legacy_id,
         )
     except ValueError as exc:

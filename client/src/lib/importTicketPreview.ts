@@ -1,7 +1,7 @@
 import type { TicketImportItem, TicketSummary, WorkItemType } from "../api/client";
 import { MAX_ACCEPTANCE_CRITERIA } from "./criterionDrafts";
 import { slugify } from "./slugify";
-import { isRootType } from "./workItemHierarchy";
+import { isRootType, needsCriteria, workItemTypeLabel } from "./workItemHierarchy";
 
 export const IMPORT_REQUIRED_PARENT: Partial<Record<WorkItemType, WorkItemType>> = {
   feature: "milestone",
@@ -94,7 +94,10 @@ export function buildQuickImportItem(params: {
     work_item_type: params.work_item_type,
     external_id,
     description: "",
-    acceptance_criteria: [],
+    // Made here only to hold imported rows, so what finishes it is them.
+    acceptance_criteria: needsCriteria(params.work_item_type)
+      ? ["Every item imported under it is done."]
+      : [],
     priority: 3,
     milestone:
       params.milestone ??
@@ -355,6 +358,12 @@ export function importDraftIssues(
     const criteriaCount = (ticket.acceptance_criteria ?? []).filter(
       (criterion) => criterion.trim().length > 0,
     ).length;
+    if (criteriaCount === 0 && needsCriteria(ticket.work_item_type)) {
+      issues.push({
+        label,
+        reason: `a ${workItemTypeLabel(ticket.work_item_type).toLowerCase()} needs at least one acceptance criterion`,
+      });
+    }
     if (criteriaCount > MAX_ACCEPTANCE_CRITERIA) {
       issues.push({
         label,

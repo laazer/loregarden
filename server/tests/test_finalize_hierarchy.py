@@ -71,6 +71,7 @@ class TestFinalizeHierarchyHappyPath:
                             {
                                 "external_id": "test-f-02",
                                 "title": "Test Feature 2",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             }
@@ -111,11 +112,13 @@ class TestFinalizeHierarchyHappyPath:
                             {
                                 "external_id": "test-f-03",
                                 "title": "Test Feature 3",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-c-03",
                                         "title": "Test Capability 3",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [],
                                     }
@@ -161,16 +164,19 @@ class TestFinalizeHierarchyHappyPath:
                             {
                                 "external_id": "test-f-04",
                                 "title": "Test Feature 4",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-c-04",
                                         "title": "Test Capability 4",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "test-t-04",
                                                 "title": "Test Task 4",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "task",
                                                 "children": [],
                                             }
@@ -202,12 +208,14 @@ class TestFinalizeHierarchyHappyPath:
                             {
                                 "external_id": "test-order-f1",
                                 "title": "Feature 1",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
                             {
                                 "external_id": "test-order-f2",
                                 "title": "Feature 2",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
@@ -238,12 +246,14 @@ class TestFinalizeHierarchyAtomicity:
                     {
                         "external_id": "test-task-parent",
                         "title": "Task (cannot have children)",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "task",
                         # This violates hierarchy: task cannot be parent to capability
                         "children": [
                             {
                                 "external_id": "test-bad-child",
                                 "title": "Capability under Task",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "capability",
                                 "children": [],
                             }
@@ -283,6 +293,7 @@ class TestFinalizeHierarchyAtomicity:
                             {
                                 "external_id": "test-dup-01",  # Duplicate!
                                 "title": "Feature with dup ID",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             }
@@ -458,18 +469,21 @@ class TestFinalizeHierarchyEdgeCases:
                             {
                                 "external_id": "test-sib-1",
                                 "title": "Sibling 1",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
                             {
                                 "external_id": "test-sib-2",
                                 "title": "Sibling 2",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
                             {
                                 "external_id": "test-sib-3",
                                 "title": "Sibling 3",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
@@ -555,16 +569,19 @@ class TestFinalizeHierarchyEdgeCases:
                             {
                                 "external_id": "test-long-chain-f",
                                 "title": "Long Chain Feature",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-long-chain-c",
                                         "title": "Long Chain Capability",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "test-long-chain-t",
                                                 "title": "Long Chain Task",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "task",
                                                 "children": [],
                                             }
@@ -635,6 +652,7 @@ class TestFinalizeHierarchyBugs:
                             {
                                 "external_id": "test-bug-1",
                                 "title": "Critical Bug",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "bug",
                                 "children": [],
                             }
@@ -664,11 +682,13 @@ class TestFinalizeHierarchyBugs:
                             {
                                 "external_id": "test-bug-f",
                                 "title": "Feature",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-bug-2",
                                         "title": "Regression",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "bug",
                                         "children": [],
                                     }
@@ -718,6 +738,7 @@ class TestFinalizeHierarchyResponseStructure:
                     {
                         "external_id": "test-err-detail",
                         "title": "Missing parent",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "task",
                         "children": [],
                     }
@@ -883,11 +904,13 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                     {
                         "external_id": "test-bug-parent",
                         "title": "Bug (leaf type)",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "bug",
                         "children": [
                             {
                                 "external_id": "test-invalid-under-bug",
                                 "title": "Cannot have children",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "task",
                                 "children": [],
                             }
@@ -917,11 +940,13 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                     {
                         "external_id": "test-feature-task",
                         "title": "Feature",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "feature",
                         "children": [
                             {
                                 "external_id": "test-task-under-feature",
                                 "title": "Task (invalid under Feature)",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "task",
                                 "children": [],
                             }
@@ -949,11 +974,13 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                     {
                         "external_id": "test-cap-feature",
                         "title": "Capability",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "capability",
                         "children": [
                             {
                                 "external_id": "test-feature-under-cap",
                                 "title": "Feature (invalid under Capability)",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             }
@@ -979,6 +1006,7 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                             {
                                 "external_id": "test-bug-under-milestone",
                                 "title": "Critical Bug",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "bug",
                                 "children": [],
                             }
@@ -1005,11 +1033,13 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                             {
                                 "external_id": "test-feature-bug",
                                 "title": "Feature with Bug",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-bug-under-feature",
                                         "title": "Regression in Feature",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "bug",
                                         "children": [],
                                     }
@@ -1038,16 +1068,19 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                             {
                                 "external_id": "test-feature-for-cap-bug",
                                 "title": "Feature for capability+bug",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-capability-bug",
                                         "title": "Capability with Bug",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "test-bug-under-capability",
                                                 "title": "Bug in Capability",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "bug",
                                                 "children": [],
                                             }
@@ -1078,17 +1111,20 @@ class TestFinalizeHierarchyAdvancedTypeValidation:
                             {
                                 "external_id": "test-mixed-parent",
                                 "title": "Parent",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-mixed-capability",
                                         "title": "Capability",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [],
                                     },
                                     {
                                         "external_id": "test-mixed-bug",
                                         "title": "Bug",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "bug",
                                         "children": [],
                                     },
@@ -1124,21 +1160,25 @@ class TestFinalizeHierarchyAtomicityAdvanced:
                             {
                                 "external_id": "test-deep-f",
                                 "title": "Feature",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-deep-cap",
                                         "title": "Capability",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "test-deep-task",
                                                 "title": "Task",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "task",
                                                 "children": [
                                                     {
                                                         "external_id": "test-deep-bad",
                                                         "title": "Invalid child of Task",
+                                                        "acceptance_criteria": ["It works."],
                                                         "work_item_type": "bug",
                                                         "children": [],
                                                     }
@@ -1184,11 +1224,13 @@ class TestFinalizeHierarchyAtomicityAdvanced:
                             {
                                 "external_id": "test-dup-deep-f",
                                 "title": "Feature",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "test-dup-deep-root",  # Duplicate!
                                         "title": "Capability with dup ID",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [],
                                     }
@@ -1239,11 +1281,13 @@ class TestFinalizeHierarchyAcceptanceCriteria:
                                     {
                                         "external_id": "ac1-finalize-confirmation",
                                         "title": "Implement finalize confirmation and work-item creation",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "ac1-backend-endpoint",
                                                 "title": "Backend endpoint implementation",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "task",
                                                 "children": [],
                                             }
@@ -1275,6 +1319,7 @@ class TestFinalizeHierarchyAcceptanceCriteria:
                             {
                                 "external_id": "ac2-child",
                                 "title": "Child",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             }
@@ -1312,16 +1357,19 @@ class TestFinalizeHierarchyAcceptanceCriteria:
                             {
                                 "external_id": "ac3-f1",
                                 "title": "Feature 1",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [
                                     {
                                         "external_id": "ac3-c1",
                                         "title": "Capability 1",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "capability",
                                         "children": [
                                             {
                                                 "external_id": "ac3-t1",
                                                 "title": "Task 1",
+                                                "acceptance_criteria": ["It works."],
                                                 "work_item_type": "task",
                                                 "children": [],
                                             }
@@ -1332,6 +1380,7 @@ class TestFinalizeHierarchyAcceptanceCriteria:
                             {
                                 "external_id": "ac3-f2",
                                 "title": "Feature 2",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
@@ -1372,12 +1421,14 @@ class TestFinalizeHierarchyAcceptanceCriteria:
                             {
                                 "external_id": "ac4-child1",
                                 "title": "Child 1",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },
                             {
                                 "external_id": "ac4-child2",
                                 "title": "Child 2",
+                                "acceptance_criteria": ["It works."],
                                 "work_item_type": "feature",
                                 "children": [],
                             },

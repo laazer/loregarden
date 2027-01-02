@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.subtree_auto_run import child_sort_key
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.domain_assignments import domain_assignment_source
 
@@ -62,6 +63,7 @@ def _create(
         workspace_slug=workspace_slug,
         title=title,
         work_item_type=work_item_type,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent_ticket_id,
     )
 
@@ -474,6 +476,7 @@ class TestCrossPathAgreement:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Agree REST cap under init",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "capability",
                 "parent_ticket_id": initiative.id,
             },
@@ -504,6 +507,7 @@ class TestCrossPathAgreement:
             json={
                 "workspace_slug": "loregarden",
                 "title": "Agree REST feat under init",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "feature",
                 "parent_ticket_id": initiative.id,
             },
@@ -570,6 +574,7 @@ class TestFinalizeNestingMutations:
                                     {
                                         "external_id": "adv-fin-deep-feat",
                                         "title": "Deep Feature",
+                                        "acceptance_criteria": ["It works."],
                                         "work_item_type": "feature",
                                         "children": [],
                                     }
@@ -992,6 +997,7 @@ class TestImportMixedBatchPartialReject:
                     },
                     {
                         "title": "Illegal capability under init",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": "capability",
                         "external_id": "adv-mixed-feat",
                         "parent_external_id": "adv-mixed-init",
@@ -1103,6 +1109,7 @@ class TestImportNonMilestoneUnderInitiativeMatrix:
                 "tickets": [
                     {
                         "title": f"Imported {child_type} under init",
+                        "acceptance_criteria": ["It works."],
                         "work_item_type": child_type,
                         "parent_ticket_id": initiative.id,
                     }
