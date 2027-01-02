@@ -7,10 +7,12 @@ lor-what-new-60 moved one, and the parent had nothing at the new path to copy.
 Both were cases the copy-or-install decision did not list. So this generates
 the layouts instead of listing them: a node project at the root or nested,
 whose lockfile the tree shares with the parent, changed, added, moved away from
-the parent's path, or that the parent never installed, holds empty, or holds
-part of (an install interrupted before npm recorded it finished, which
-lg-build-verification-2758 met); with and without steps the workspace stores.
-In every one, a prepared tree has a finished install for every tracked
+the parent's path, or that the parent never installed, holds empty, holds part
+of (an install interrupted before npm recorded it finished, which
+lg-build-verification-2758 met), or pulled over an older install
+(lor-what-new-68's landing had no `tsup`), or whose tree already holds such an
+older install; with and without steps the workspace stores.
+In every one, a prepared tree has a finished install of every tracked
 lockfile, and a tree where the install fails, or ends without finishing, is
 reported not ok, naming the path, instead of handed to a suite.
 """
@@ -27,7 +29,7 @@ import pytest
 from loregarden.models.domain import Workspace
 from loregarden.services.tree_preparation import prepare_tree
 from loregarden.services.worktree_environment import WorktreeSetupStep, dump_setup_steps
-from tests.worktree_helpers import git, make_repo
+from tests.worktree_helpers import git, make_repo, npm_lock
 
 LOCK = "package-lock.json"
 #: How the tree's project relates to the parent checkout's.
@@ -39,13 +41,15 @@ RELATIONS = (
     "never_installed",
     "installed_empty",
     "installed_partly",
+    "pulled_not_installed",
+    "stale_in_tree",
 )
 #: npm's own record that an install finished (`toolchain_links.NPM_INSTALL_RECORD`).
 RECORD = ".package-lock.json"
 #: How the fake npm ends: it installs, fails, or exits 0 having installed part.
 NPM_ENDINGS = {
     "installs": "os.makedirs('node_modules/dep', exist_ok=True)\n"
-    f"open('node_modules/{RECORD}', 'w').write('{{}}')\n",
+    f"open('node_modules/{RECORD}', 'w').write(open('{LOCK}').read())\n",
     "fails": "sys.exit(1)\n",
     "interrupted": "os.makedirs('node_modules/dep', exist_ok=True)\n",
 }
@@ -67,8 +71,10 @@ def _fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ending: str) -
     script = bin_dir / "npm"
     body = (
         f"#!{sys.executable}\n"
-        "import os, sys\n"
-        f"open({str(log)!r}, 'a').write(os.getcwd() + '\\n')\n" + NPM_ENDINGS[ending]
+        "import os, shutil, sys\n"
+        f"open({str(log)!r}, 'a').write(os.getcwd() + '\\n')\n"
+        # The real `npm ci` empties the directory before it installs.
+        "shutil.rmtree('node_modules', ignore_errors=True)\n" + NPM_ENDINGS[ending]
     )
     script.write_text(body)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -82,7 +88,9 @@ def _layout(tmp_path: Path, where: str, relation: str) -> tuple[Path, Path, str]
     project = Path(where) if where else Path()
     _write(repo, {".gitignore": "node_modules/\n.venv/\n"})
     if relation != "added":
-        _write(repo, {str(project / "package.json"): "{}\n", str(project / LOCK): '{"v": 1}\n'})
+        _write(
+            repo, {str(project / "package.json"): "{}\n", str(project / LOCK): npm_lock(dep="2")}
+        )
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "project")
     installed = repo / project / "node_modules"
@@ -91,14 +99,19 @@ def _layout(tmp_path: Path, where: str, relation: str) -> tuple[Path, Path, str]
         if relation != "installed_empty":
             (installed / "dep").mkdir()
         if relation not in ("installed_empty", "installed_partly"):
-            (installed / RECORD).write_text("{}")
+            held = "1" if relation == "pulled_not_installed" else "2"
+            (installed / RECORD).write_text(npm_lock(dep=held))
     tree = tmp_path / "tree"
     git(repo, "worktree", "add", "-q", "--detach", str(tree))
     in_tree = project
     if relation == "changed":
-        _write(tree, {str(project / LOCK): '{"v": 2}\n'})
+        _write(tree, {str(project / LOCK): npm_lock(dep="3")})
     elif relation == "added":
-        _write(tree, {str(project / "package.json"): "{}\n", str(project / LOCK): '{"v": 1}\n'})
+        _write(
+            tree, {str(project / "package.json"): "{}\n", str(project / LOCK): npm_lock(dep="2")}
+        )
+    elif relation == "stale_in_tree":
+        _write(tree, {str(project / "node_modules" / RECORD): npm_lock(dep="1")})
     elif relation == "moved":
         in_tree = project / "moved"
         in_tree_abs = tree / in_tree
@@ -129,8 +142,9 @@ def test_every_tracked_lockfile_has_its_node_modules_once_prepared(
     report = prepare_tree(repo, tree, _workspace(repo, stored))
 
     assert report.ok, report.describe_failure()
-    assert (tree / project / "node_modules" / RECORD).is_file()
-    # Control: the copy serves only where the parent installed the same lockfile
+    held = (tree / project / "node_modules" / RECORD).read_text()
+    assert held == (tree / project / LOCK).read_text()
+    # Control: the copy serves only where the parent installed the tree's lockfile
     # at the same path; every other layout ran an install, and in the project.
     installs = log.read_text().splitlines() if log.exists() else []
     if relation == "shared":

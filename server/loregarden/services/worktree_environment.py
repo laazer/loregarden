@@ -20,14 +20,15 @@ What runs, per directory with a tracked ``pyproject.toml``:
   made. A project the parent never installed is not one its gates run.
 
 Node dependencies arrive as a clone of the parent checkout's `node_modules`
-(`toolchain_links`), which is right only while the parent installed the same
-lockfile at the same path. Every other tracked ``package-lock.json`` gets
+(`toolchain_links`), which is right only while that install holds what the tree's
+lockfile names (`npm_install`). Every other tracked ``package-lock.json`` gets
 ``npm ci`` in the tree, from that lockfile, as a Python project gets ``uv sync``:
 one the ticket changed (lor-extract-lore-36 added tsup, and a clone of main's
 install failed `tsup: command not found`), one it added or moved (lor-what-new-60
 moved `gates/` to `gates/lore_eden_gates/`, the parent had nothing at the new
 path, and the landing ran without a parser), and one the parent never
-installed. A lockfile is a declaration, so whatever the parent happens to hold
+installed, or pulled without installing (lor-what-new-68). So does a tree whose
+own copy is not its lockfile's. A lockfile is a declaration, so whatever the parent happens to hold
 does not decide whether it is honoured. These run whether or not the workspace
 stores its own steps, and before them.
 
@@ -73,13 +74,16 @@ import tomllib
 from loregarden.agents.cli_invocation import SERVER_VENV_ENV_VARS
 from loregarden.models.domain import Workspace, WorktreeSetupSource
 from loregarden.services.git.git_subprocess import without_git_bindings
-from loregarden.services.toolchain_links import (
+from loregarden.services.npm_install import (
     NODE_LOCK,
     NPM_INSTALL_RECORD,
+    install_matches_lock,
+    lock_declares_packages,
+)
+from loregarden.services.toolchain_links import (
     VENV_RECORD,
     ManifestListingFailed,
     git_dir,
-    lock_declares_packages,
     parent_install_serves,
     tracked_manifests,
 )
@@ -363,7 +367,9 @@ def _node_plan(repo_path: Path, tree: Path, tracked: set[str]) -> _Plan:
         if not lock_declares_packages(tree / lock):
             continue
         declared.append(tree / project / _NODE_MODULES / NPM_INSTALL_RECORD)
-        if parent_install_serves(project, repo_path, tree):
+        if parent_install_serves(project, repo_path, tree) and not _own_install_is_stale(
+            tree / project
+        ):
             continue
         where = "" if str(project) == "." else str(project)
         steps.append(WorktreeSetupStep(dir=where, command=_NPM_CI))
@@ -375,6 +381,19 @@ def _node_plan(repo_path: Path, tree: Path, tracked: set[str]) -> _Plan:
         manifests=manifests,
         outputs=outputs,
         declared=declared,
+    )
+
+
+def _own_install_is_stale(project_dir: Path) -> bool:
+    """Whether a tree already holds a `node_modules` that is not its lockfile's.
+
+    `link_ignored_toolchains` leaves a directory it finds alone, so a tree given
+    a stale copy, or whose branch has since taken a new lockfile, keeps it even
+    once the parent's install is right. Nothing there is not stale: the copy
+    did not reach it, which `_missing` reports.
+    """
+    return os.path.lexists(project_dir / _NODE_MODULES) and not install_matches_lock(
+        project_dir, project_dir / NODE_LOCK
     )
 
 
