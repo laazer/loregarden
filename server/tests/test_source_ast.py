@@ -10,20 +10,17 @@ from unittest import mock
 
 import pytest
 from tests import source_ast
-from tests.package_tree_lock import exclusive as package_tree_exclusive
 from tests.package_tree_lock import shared as package_tree_shared
+from tests.package_tree_scratch import scratch_modules
 
 _REWRITE_MARK = "\n# package-tree-drift pin\n"
-_ADD_NAME = "_package_tree_drift_pin.py"
+_ADD_NAME = "_package_tree_drift_add.py"
+_REWRITE_NAME = "_package_tree_drift_rewrite.py"
+_REMOVE_NAME = "_package_tree_drift_remove.py"
 
 
 def _repo_relative(path: Path) -> str:
     return path.resolve().relative_to(source_ast.PACKAGE.parent.parent).as_posix()
-
-
-def _leaf_module() -> Path:
-    leaves = sorted(path for path in source_ast.PACKAGE.rglob("*.py") if path.name != "__init__.py")
-    return leaves[-1]
 
 
 def _restore_trees(held: dict[str, ast.Module]) -> None:
@@ -32,23 +29,27 @@ def _restore_trees(held: dict[str, ast.Module]) -> None:
 
 
 @contextmanager
-def _live_tree_restored(*paths: Path) -> Iterator[None]:
-    with package_tree_exclusive():
-        held_trees = dict(source_ast._TREES)
-        snapshots = {path: path.read_bytes() if path.exists() else None for path in paths}
-        extra = source_ast.PACKAGE / _ADD_NAME
-        extra_existed = extra.exists()
+def _as_if_parsed(
+    package_trees: dict[Path, ast.Module], *names: str, adds: bool = False
+) -> Iterator[tuple[Path, ...]]:
+    """Throwaway modules, held as though session setup had parsed them.
+
+    Never a real module: see `package_tree_scratch`. ``adds`` also yields the
+    path of one the pin writes itself, which nothing has parsed.
+    """
+    assert source_ast._SNAPSHOT is not None
+    held_trees = dict(source_ast._TREES)
+    with scratch_modules(*names, absent=(_ADD_NAME,) if adds else ()) as paths:
+        parsed = paths[: len(names)]
+        texts = {path: path.read_text(encoding="utf-8") for path in parsed}
+        trees = {path: source_ast.parse_path(path) for path in parsed}
         try:
-            yield
+            with (
+                mock.patch.dict(source_ast._SNAPSHOT, texts),
+                mock.patch.dict(package_trees, trees),
+            ):
+                yield paths
         finally:
-            if extra.exists() and not extra_existed:
-                extra.unlink()
-            for path, content in snapshots.items():
-                if content is None:
-                    if path.exists():
-                        path.unlink()
-                elif not path.exists() or path.read_bytes() != content:
-                    path.write_bytes(content)
             _restore_trees(held_trees)
 
 
@@ -76,9 +77,8 @@ def test_a_census_after_package_trees_parses_nothing_in_its_call(package_trees):
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_a_rewrite_fails_the_census_with_the_d4_sentence(package_trees):
     """AC1: a mid-run rewrite names the path and the cause, not two ast.Module reprs."""
-    path = _leaf_module()
-    relative = _repo_relative(path)
-    with _live_tree_restored(path):
+    with _as_if_parsed(package_trees, _REWRITE_NAME) as (path,):
+        relative = _repo_relative(path)
         path.write_text(path.read_text(encoding="utf-8") + _REWRITE_MARK, encoding="utf-8")
         message = _census_failure(package_trees)
     assert f"{relative}: the source text changed after session setup" in message
@@ -89,9 +89,8 @@ def test_a_rewrite_fails_the_census_with_the_d4_sentence(package_trees):
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_an_add_fails_the_census_before_the_path_list_assert(package_trees):
     """AC2: an added path is named as added, not as a bare path-list mismatch."""
-    added = source_ast.PACKAGE / _ADD_NAME
-    relative = _repo_relative(added)
-    with _live_tree_restored(added):
+    with _as_if_parsed(package_trees, adds=True) as (added,):
+        relative = _repo_relative(added)
         added.write_text("# added after session setup\n", encoding="utf-8")
         message = _census_failure(package_trees)
     assert f"{relative}: added after session setup" in message
@@ -103,9 +102,8 @@ def test_an_add_fails_the_census_before_the_path_list_assert(package_trees):
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_a_remove_fails_the_census_before_the_path_list_assert(package_trees):
     """AC2: a removed path is named as removed, not as a bare path-list mismatch."""
-    path = _leaf_module()
-    relative = _repo_relative(path)
-    with _live_tree_restored(path):
+    with _as_if_parsed(package_trees, _REMOVE_NAME) as (path,):
+        relative = _repo_relative(path)
         path.unlink()
         message = _census_failure(package_trees)
     assert f"{relative}: removed after session setup" in message
@@ -116,12 +114,8 @@ def test_a_remove_fails_the_census_before_the_path_list_assert(package_trees):
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_mixed_drift_lists_rewrite_then_add_then_remove(package_trees):
     """Break: reporting only the first drifted path, or calling an add a rewrite."""
-    rewritten = _leaf_module()
-    removed = sorted(
-        path for path in source_ast.PACKAGE.rglob("*.py") if path.name != "__init__.py"
-    )[-2]
-    added = source_ast.PACKAGE / _ADD_NAME
-    with _live_tree_restored(rewritten, added, removed):
+    with _as_if_parsed(package_trees, _REWRITE_NAME, _REMOVE_NAME, adds=True) as paths:
+        rewritten, removed, added = paths
         rewritten.write_text(
             rewritten.read_text(encoding="utf-8") + _REWRITE_MARK, encoding="utf-8"
         )
@@ -140,8 +134,7 @@ def test_mixed_drift_lists_rewrite_then_add_then_remove(package_trees):
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_mtime_only_is_not_census_drift(package_trees):
     """mtime-only is not drift: the identity census still holds."""
-    path = _leaf_module()
-    with _live_tree_restored(path):
+    with _as_if_parsed(package_trees, _REWRITE_NAME) as (path,):
         path.touch()
         test_a_census_after_package_trees_parses_nothing_in_its_call(package_trees)
 
