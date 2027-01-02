@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api, type TicketDetail, type TicketSummary, type TicketTreeNode, type WorkItemType } from "../../api/client";
 import { isWorkspaceless } from "../../lib/workItemHierarchy";
 import { errorDetail } from "../../utils/errorDetail";
-import { CreateWorkItemModal, type CreateWorkItemDraft } from "../CreateWorkItemModal";
+import { CreateWorkItemModal, type CreateWorkItemDraft, type CreateWorkItemPrefill } from "../CreateWorkItemModal";
 
 /** Stable while loading: the modal resets its draft whenever this list changes identity. */
 const NO_TICKETS: TicketSummary[] = [];
@@ -13,6 +13,8 @@ export interface CreateWorkItemRequest {
   workspaceSlug: string;
   /** Set when adding a child: the parent is fixed and the modal says so. */
   parent: { id: string; title: string; type: WorkItemType } | null;
+  /** Text already written elsewhere, such as in a chat. */
+  prefill?: CreateWorkItemPrefill;
 }
 
 interface CreateWorkItemFlowProps {
@@ -88,6 +90,7 @@ export function CreateWorkItemFlow({
       parentTicketTitle={parent?.title}
       parentTicketType={parent?.type ?? null}
       lockParent={Boolean(parent)}
+      prefill={request.prefill}
       isSaving={create.isPending}
       errorMessage={errorDetail(create.error)}
       onClose={onClose}

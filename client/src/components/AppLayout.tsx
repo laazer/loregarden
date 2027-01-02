@@ -6,6 +6,7 @@ import { useAppPage } from "../lib/useAppNavigation";
 import { SidebarWorkspaceProvider } from "../state/SidebarWorkspaceContext";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
 import { AppSidebar } from "./AppSidebar";
+import { ChatTicketHost } from "./ChatTicketHost";
 import { AppTopbar } from "./AppTopbar";
 import { AppUtilityDock } from "./AppUtilityDock";
 import { SettingsModal } from "./SettingsModal";
@@ -161,6 +162,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <ReaderHost />
         <TicketPeekHost />
         <ResolveConceptualHost />
+        <ChatTicketHost />
         <ViewAgentActions />
         <ToastHost />
         <QueueNotificationsHost />

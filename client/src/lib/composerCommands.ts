@@ -98,7 +98,7 @@ export const BUILTIN_COMMANDS: readonly ComposerCommand[] = [
   {
     name: "create",
     aliases: [],
-    summary: "Create a ticket from this title",
+    summary: "Open a new ticket with this title",
     kind: "builtin",
   },
 ] as const;
