@@ -64,9 +64,19 @@ export interface ShipNeed {
 
 export type ShipsByTicket = ReadonlyMap<string, ShipNeed>;
 
+/** What each reason reads as in the Why column; never the raw enum value. */
+const SHIP_WHY: Record<ShipReason, string> = {
+  failing: "failing",
+  pending: "pending",
+  never_reached_remote: "never reached remote",
+  // `PR #86 never_started` put raw enum text on the page. The row still shows
+  // — a done ticket whose PR nothing verified is not one to hide.
+  never_started: "never ran",
+};
+
 function shipWhy(ship: ShipNeed): string {
   if (ship.reason === "never_reached_remote") return "Never reached remote";
-  return `PR #${ship.pr_number} ${ship.reason}`;
+  return `PR #${ship.pr_number} ${SHIP_WHY[ship.reason]}`;
 }
 
 /**

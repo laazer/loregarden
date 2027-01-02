@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
+from loregarden.services.capacity_wait_board import read_capacity_waits
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     ParallelQueueService,
@@ -367,8 +368,20 @@ def build_queue_status(session: Session) -> dict[str, Any]:
     max_concurrent = stats.get("max_concurrent", queue_service.max_concurrent)
     _attach_estimates(session, active_runs, queued_runs, duration_stats, max_concurrent)
 
+    # One batch read for the whole snapshot, beside `_repair_holds`: a run still
+    # holding its lane through a wait reads as waiting on its card, and one that
+    # gave its lane back is a row in the band. Two fields, strictly additive; no
+    # existing key changes meaning and no new RUN_STATUS_LABELS value, because a
+    # status string is also read by the reclamation predicate.
+    waits = read_capacity_waits(session)
+    # The band names tickets, so its rows go through the same labeller the cards
+    # do: one batch of lookups for the whole snapshot, and one vocabulary.
+    _label_runs(session, waits.lane_less)
+    for run in active_runs:
+        run["capacity_wait"] = waits.by_orchestration.get(run.get("orchestration_run_id") or "")
+
     medians = duration_stats.by_agent
-    waits = [
+    queued_waits = [
         entry["estimated_wait_seconds"]
         for entry in queued_runs
         if entry.get("estimated_wait_seconds") is not None
@@ -388,6 +401,10 @@ def build_queue_status(session: Session) -> dict[str, Any]:
         # The longest projected wait before something still queued starts.
         # Distinct from stats.longest_wait_seconds, which is how long the
         # oldest entry has already been waiting.
-        "estimated_wait_seconds": max(waits) if waits else None,
+        "estimated_wait_seconds": max(queued_waits) if queued_waits else None,
+        # Waiters that hold NO lane, so they cannot be expressed as a lane card
+        # at all. Always present, never absent: the client's length guard is a
+        # guard rather than an `undefined.length`, and 0 is the usual state.
+        "waiting_for_capacity": waits.lane_less,
         "stats": stats,
     }

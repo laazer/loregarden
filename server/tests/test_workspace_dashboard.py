@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     ActivityHighlightKind,
+    CIRunResult,
     CIStatus,
     DomainEvent,
     EventType,
@@ -18,14 +19,29 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.github_pr_listing import PR_PAGE_SIZE, GitHubReadError
+from loregarden.services import github_pr_listing
+from loregarden.services.ci_checks import OpenPullRequest
+from loregarden.services.ci_poll_scheduler import poll_workspace
+from loregarden.services.github_pr_listing import (
+    PR_PAGE_SIZE,
+    GitHubReadError,
+    PullRequestListing,
+)
 from loregarden.services.workspace_activity import workspace_activity
 from loregarden.services.workspace_pull_requests import workspace_pull_requests
 from loregarden.services.workspace_remote import web_url_for, workspace_remote
 from sqlmodel import Session
+from tests.test_ci_never_started_no_retry import _gh_refused
 
 PASSING = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}
 FAILING = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}
+#: A failing Actions check run, which is what a refusal looks like in the listing:
+#: `conclusion: FAILURE` and a details URL naming its job. Only the poller's own
+#: row says whether GitHub ran it (lg-carry-product-3563, criterion 11).
+FAILING_ACTIONS = {
+    **FAILING,
+    "detailsUrl": "https://github.com/o/r/actions/runs/52408863062/job/162115603768",
+}
 
 
 def _pr(
@@ -110,6 +126,22 @@ def _ticket(session, workspace, external_id: str, **fields) -> Ticket:
     session.commit()
     session.refresh(ticket)
     return ticket
+
+
+def _refused_row(session, workspace, ticket, head_sha: str) -> CIRunResult:
+    """What the CI poller wrote for a commit GitHub refused to run."""
+    row = CIRunResult(
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        provider="github",
+        head_sha=head_sha,
+        status=CIStatus.NEVER_STARTED,
+        failure_summary="1 failing check(s): ci. GitHub refused to run it: billing",
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
 
 
 # --- remote -------------------------------------------------------------------
@@ -361,3 +393,99 @@ def test_activity_api_validates_the_window(client, isolated_db, tmp_path):
         client.get("/api/workspaces/nope/activity", params={"since": now.isoformat()}).status_code
         == 404
     )
+
+
+# --- the Checks column answers from the poller's row (criterion 11) -----------
+
+
+def test_a_refused_pr_reads_never_ran_from_the_pollers_own_row(session, workspace):
+    """The column answers `Never ran`, and it answers it off the persisted verdict."""
+    ticket = _ticket(session, workspace, "lg-1", state=TicketState.DONE)
+    _refused_row(session, workspace, ticket, "sha1")
+    with _gh([_pr(1, files=["a.py"], checks=[FAILING_ACTIONS])]):
+        rows = workspace_pull_requests(session, workspace).pull_requests
+    assert [row.ci for row in rows] == [CIStatus.NEVER_STARTED]
+    assert rows[0].tier is PullRequestReviewTier.TO_REVIEW
+
+
+def test_rendering_refused_prs_asks_github_nothing_beyond_the_listing(session, workspace):
+    """Criterion 11: N refused PRs, zero `gh` calls beyond the PR listing.
+
+    Asking GitHub here cost two reads per failing check on every dashboard
+    request, with no cache — the poller has already asked, once per commit.
+    """
+    ticket = _ticket(session, workspace, "lg-1", state=TicketState.DONE)
+    nodes = []
+    for number in range(1, 4):
+        _refused_row(session, workspace, ticket, f"sha{number}")
+        nodes.append(_pr(number, files=[f"{number}.py"], checks=[FAILING_ACTIONS]))
+    with _gh(nodes) as run_gh:
+        rows = workspace_pull_requests(session, workspace).pull_requests
+    assert [row.ci for row in rows] == [CIStatus.NEVER_STARTED] * 3
+    assert run_gh.call_count == 1, "the listing is the only read a dashboard request makes"
+
+
+def test_a_failing_pr_the_poller_has_not_judged_still_reads_failing(session, workspace):
+    """No row for the commit is not a refusal: the column reads what the checks say."""
+    with _gh([_pr(1, files=["a.py"], checks=[FAILING_ACTIONS])]) as run_gh:
+        rows = workspace_pull_requests(session, workspace).pull_requests
+    assert [row.ci for row in rows] == [CIStatus.FAILING]
+    assert run_gh.call_count == 1
+
+
+def test_a_refusal_recorded_for_another_commit_does_not_repaint_this_one(session, workspace):
+    """The row is read for the PR's OWN head_sha: a stale verdict is not this commit's."""
+    ticket = _ticket(session, workspace, "lg-1", state=TicketState.DONE)
+    _refused_row(session, workspace, ticket, "an-older-commit")
+    with _gh([_pr(1, files=["a.py"], checks=[FAILING_ACTIONS])]):
+        rows = workspace_pull_requests(session, workspace).pull_requests
+    assert [row.ci for row in rows] == [CIStatus.FAILING]
+
+
+def test_a_refused_pr_no_ticket_publishes_still_reads_never_ran(session, workspace, tmp_path):
+    """Criterion 5 holds for every open PR the column lists, not only ticket branches.
+
+    The CI poller observes "every open PR in ``workspace`` that a ticket
+    publishes" and passes over the rest (`ci_poll_scheduler.poll_workspace`), so
+    a hand-opened branch never gets a `ci_run_results` row. Reading the refusal
+    only from that row therefore answers red `Failing`, tier NEEDS_WORK, for a
+    check GitHub refused — the false claim about the code this ticket exists to
+    stop. Of the 8 open PRs in the live loregarden workspace on 2027-01-01, 7 sit
+    on branches no ticket publishes and have no row for their head commit.
+    """
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    _ticket(session, workspace, "lg-1", state=TicketState.DONE)
+    listed = [
+        OpenPullRequest.model_validate(
+            {
+                "number": 1,
+                "url": "https://github.com/o/r/pull/1",
+                "headRefName": "feat/opened-by-hand",
+                "headRefOid": "sha1",
+                "commits": {
+                    "nodes": [
+                        {
+                            "commit": {
+                                "statusCheckRollup": {"contexts": {"nodes": [FAILING_ACTIONS]}}
+                            }
+                        }
+                    ]
+                },
+            }
+        )
+    ]
+    with (
+        mock.patch(
+            "loregarden.services.ci_poll_scheduler.list_open_pull_requests",
+            return_value=PullRequestListing(
+                state=PrListingState.COMPLETE, pull_requests=listed, total_count=1
+            ),
+        ),
+        mock.patch.object(github_pr_listing, "run_gh", side_effect=_gh_refused),
+    ):
+        poll_workspace(session, workspace)
+    listing = [_pr(1, files=["a.py"], checks=[FAILING_ACTIONS], headRefName="feat/opened-by-hand")]
+    with _gh(listing):
+        rows = workspace_pull_requests(session, workspace).pull_requests
+    assert [row.ci for row in rows] == [CIStatus.NEVER_STARTED]
+    assert rows[0].tier is PullRequestReviewTier.TO_REVIEW

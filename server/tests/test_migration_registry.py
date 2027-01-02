@@ -30,7 +30,7 @@ from loregarden.models.domain import DoctorCheck, DoctorStatus, Workspace
 from loregarden.services import doctor
 from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 ROOT = "0151_ticket_criteria_checked"
 
@@ -180,6 +180,22 @@ def test_the_guard_reads_every_id_the_registry_holds():
     assert sorted(declared) == sorted(item.id for item in versions.REGISTRY.registered())
 
 
+def test_instruction_chain_migration_keeps_shipped_id_and_current_tip_anchor():
+    """AC5: The additive migration is repointed by anchor only, never renamed."""
+    migration = next(
+        item
+        for item in versions.REGISTRY.registered()
+        if item.id == "20261223_run_instruction_chain"
+    )
+
+    assert migration.after == "20261230_lease_expected_time"
+    source = (Path(versions.__file__).parent / "run_instruction_chain.py").read_text()
+    assert 'add_columns_if_missing(conn, "agent_runs", _COLUMNS)' in source
+    assert (
+        "ALTER TABLE agent_runs ADD COLUMN instruction_chain_json TEXT NOT NULL DEFAULT" in source
+    )
+
+
 def test_no_merged_id_has_been_renamed_or_removed():
     """A merged id is permanent: the live database records it, and a new name runs it again.
 
@@ -192,14 +208,14 @@ def test_no_merged_id_has_been_renamed_or_removed():
     # branch-rule: a migration id main has shipped is never renamed or removed
     fork_point = run_git(
         ["merge-base", "HEAD", SHIPPED_REF],
-        cwd=REPO_ROOT,
+        cwd=OWN_CHECKOUT_ROOT,
         check=True,
         capture_output=True,
         text=True,
     ).stdout.strip()
     registered = {migration_id for migration_id, _ in M.MIGRATIONS}
 
-    missing = sorted(shipped_migration_ids(REPO_ROOT, fork_point) - registered)
+    missing = sorted(shipped_migration_ids(OWN_CHECKOUT_ROOT, fork_point) - registered)
 
     assert not missing, (
         f"{SHIPPED_REF} shipped {missing} before this branch left it, and this build no "

@@ -43,7 +43,7 @@ from loregarden.models.domain import AgentSlot, QueuedRun, QueueEntryKind, Ticke
 # gate every externally-started run passes through, so installing the lane
 # dispatcher here covers the API, MCP and CLI processes in one place.
 from loregarden.services import queue_dispatch  # noqa: F401
-from loregarden.services.parallel_queue import claim_free_slot
+from loregarden.services.parallel_queue import claim_free_slot, tickets_holding_lanes
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.tickets.ticket_state_service import start_work
 from loregarden.websocket_events import emit_execution_update
@@ -73,6 +73,13 @@ class Reservation:
     #: re-bind, because the slot already points where it should
     #: (lg-workflow-integrity-568).
     reused: bool = False
+    #: When this request was refused because the ticket already occupies a lane,
+    #: the lanes it occupies. A typed field and not a sentence in ``message``:
+    #: a caller that has to tell this refusal from "the pool is full" would
+    #: otherwise match on prose, which is a guard keyed on how a fact was
+    #: worded. `work_admission.start_orchestration_admitted` reads it to replay
+    #: a retry that raced its own first attempt.
+    held_lanes: list[int] = field(default_factory=list)
 
     def bind(self, *, run_id: str | None = None, orchestration_run_id: str | None = None) -> None:
         """Point the reserved slot at what the caller actually started.
@@ -248,6 +255,16 @@ class QueueAdmissionService:
         idempotency_key: str = "",
     ) -> Reservation:
         self.lanes.slots.initialize_slots()
+        # Settle stale claims before anyone asks who holds what. A lane pinned to
+        # a run that reached a terminal status is residue, not an occupant — and
+        # the one-lane guard below is a ONE-SHOT question, unlike the lane
+        # dispatcher's, which retries every 30 seconds. Counting residue there
+        # would park a ticket's next run behind a lane nothing will ever give up,
+        # which is the "refuse it permanently" failure `tickets_holding_lanes`
+        # warns about for its own yielders arm. The sweep is the pool's existing
+        # judgment of liveness, reused rather than re-derived here, and it keeps
+        # a fresh reservation (both ids still null) by `claim_is_fresh`.
+        self.lanes.slots.reconcile_slots()
 
         held = self._slot_held_by(orchestration_run_id)
         if held is not None:
@@ -273,6 +290,49 @@ class QueueAdmissionService:
         preference = preferred_slot
         if preference is None:
             preference = self._lane_last_used(ticket.id)
+
+        # 645 is asked here, where the lane is actually claimed, and not only by
+        # the lane dispatcher. `_slot_held_by` above answers for THIS
+        # orchestration run; this answers for the ticket, which is the wider
+        # question. `queue_refusals.refuse_second_lane` asks it too, but only of
+        # a *queued* head — and a ticket holding a lane only ever queues while
+        # the pool is full. A run that gave its lane back to wait for capacity
+        # (`capacity/lane_yield.py`) makes that lane `is_available`, so for its
+        # own ticket's next admission the pool is NOT full, no head is ever
+        # queued, and the guard is routed around in exactly the state it was
+        # widened for. Worse: `claim_free_slot` orders by `slot_number` and the
+        # yielded lane is the one just freed, so the lane handed to the second
+        # driver is by construction the one the waiter will ask back for, and
+        # `reclaim_lane` then answers None — a granted capacity lease thrown
+        # away and the run refused while a second driver walks the same stage
+        # map.
+        held_elsewhere = self._lanes_held_by_ticket(ticket.id)
+
+        if held_elsewhere:
+            # Refused, and NOT parked. A ticket that already occupies a lane
+            # does not need a place in line — it is in the pool — and a queued
+            # entry for it is one the lane dispatcher has to refuse through
+            # `queue_refusals.refuse_second_lane` on every pass, or worse, start
+            # through `lane_takeover` the moment the lane frees, which is the
+            # double-book again with a delay. Nothing is claimed and nothing is
+            # written.
+            logger.warning(
+                "Admission refused %s for ticket %s: it already occupies lane(s) %s",
+                entry_kind,
+                ticket.id,
+                held_elsewhere,
+            )
+            return Reservation(
+                admitted=False,
+                held_lanes=held_elsewhere,
+                # Not "all slots are busy": lanes may well be open and this
+                # request still refused, which is the point of the guard.
+                message=(
+                    f"This ticket already occupies lane(s) {held_elsewhere}, and one ticket "
+                    "holds one lane. It is already running; nothing was queued."
+                ),
+                _session=self.session,
+            )
 
         # Claimed before the caller starts anything, and claimed atomically: the
         # select-then-mutate this replaced let two requests arriving together
@@ -334,6 +394,17 @@ class QueueAdmissionService:
             ),
             _session=self.session,
         )
+
+    def _lanes_held_by_ticket(self, ticket_id: str) -> list[int]:
+        """The lanes this ticket already occupies, from the one reader.
+
+        `parallel_queue.tickets_holding_lanes` is where the question "is this
+        ticket already in the pool" is answered for every consumer — both slot
+        columns and, since lg-carry-product-3560, a live run that gave its lane
+        back to wait for a capacity lease. Read here rather than re-derived, so
+        the guard cannot drift from the four other places that ask it.
+        """
+        return tickets_holding_lanes(self.session).get(ticket_id, [])
 
     def _slot_held_by(self, orchestration_run_id: str) -> AgentSlot | None:
         """The slot this orchestration already occupies, if any."""

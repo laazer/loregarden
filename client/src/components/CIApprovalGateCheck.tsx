@@ -1,3 +1,4 @@
+import type { CIRunResult } from "../api/client";
 import { useCIStatus } from "../hooks/useCIStatus";
 import "./CIApprovalGateCheck.css";
 
@@ -61,6 +62,21 @@ export function CIApprovalGateCheck({ ticketId }: CIApprovalGateCheckProps) {
     );
   }
 
+  if (ciStatus.status === "never_started") {
+    return (
+      <div className="approval-gate-check ci-check never-started">
+        <span className="icon">⊘</span>
+        <div className="content">
+          <span className="label">CI Never Ran</span>
+          <span className="detail">
+            {ciStatus.failure_summary || "GitHub refused to run this commit's jobs."}
+          </span>
+        </div>
+        <span className="status-indicator">Blocks approval</span>
+      </div>
+    );
+  }
+
   if (ciStatus.status === "skipped") {
     return (
       <div className="approval-gate-check ci-check skipped">
@@ -75,7 +91,18 @@ export function CIApprovalGateCheck({ ticketId }: CIApprovalGateCheckProps) {
 
 /**
  * Helper to check if approval should be blocked by CI status.
+ *
+ * `never_started` blocks. It was decided rather than deleted (the spec left
+ * delete-or-fix open): approving claims the checks verified the change, and a
+ * gate that waves through a pull request nothing ran — without saying so — is
+ * the silent wrong answer, not a neutral one.
  */
-export function isCIBlocking(ciStatus: any): boolean {
-  return ciStatus?.status === "failing" || ciStatus?.status === "pending";
+export function isCIBlocking(
+  ciStatus: Pick<CIRunResult, "status"> | null | undefined,
+): boolean {
+  return (
+    ciStatus?.status === "failing" ||
+    ciStatus?.status === "pending" ||
+    ciStatus?.status === "never_started"
+  );
 }

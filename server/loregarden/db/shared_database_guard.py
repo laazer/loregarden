@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import ast
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from loregarden.config import DEFAULT_DATABASE_URL
@@ -126,11 +126,57 @@ def _versioned_ids(code_root: Path, ref: str) -> frozenset[str]:
     listing = _git_stdout(
         code_root, "ls-tree", "--full-tree", "--name-only", ref, f"{_VERSIONS_DIR}/"
     )
+    paths = [path for path in listing.splitlines() if path.endswith(".py")]
     ids: set[str] = set()
-    for path in listing.splitlines():
-        if path.endswith(".py"):
-            ids.update(ids_declared_in_source(_git_stdout(code_root, "show", f"{ref}:{path}")))
+    for source in _blobs_at(code_root, ref, paths):
+        ids.update(ids_declared_in_source(source))
     return frozenset(ids)
+
+
+def _blobs_at(code_root: Path, ref: str, paths: Sequence[str]) -> list[str]:
+    """The text of every ``ref:path``, read in one `git cat-file --batch`.
+
+    One `git show` per file spawned ~190 subprocesses for the versions package
+    and took 4 s, which put the test that reads this over the per-test ceiling.
+    """
+    if not paths:
+        return []
+    result = run_git(
+        ["cat-file", "--batch"],
+        cwd=code_root,
+        check=False,
+        capture_output=True,
+        input="".join(f"{ref}:{path}\n" for path in paths).encode(),
+    )
+    if result.returncode != 0:
+        raise UnshippedMigrationError(
+            f"cannot tell which migrations {SHIPPED_REF} ships: "
+            f"`git cat-file --batch` failed in {code_root}: {result.stderr.decode().strip()}"
+        )
+    return _split_batch(result.stdout, len(paths), ref, code_root)
+
+
+def _split_batch(stdout: bytes, expected: int, ref: str, code_root: Path) -> list[str]:
+    """Cut `cat-file --batch`'s `<sha> <type> <size>\n<contents>\n` records apart."""
+    blobs: list[str] = []
+    offset = 0
+    while offset < len(stdout) and len(blobs) < expected:
+        end = stdout.index(b"\n", offset)
+        header = stdout[offset:end].split(b" ")
+        if len(header) != 3:
+            raise UnshippedMigrationError(
+                f"cannot tell which migrations {SHIPPED_REF} ships: `git cat-file --batch` "
+                f"in {code_root} answered {stdout[offset:end].decode(errors='replace')!r} for {ref}"
+            )
+        size = int(header[2])
+        blobs.append(stdout[end + 1 : end + 1 + size].decode())
+        offset = end + 1 + size + 1  # the newline git writes after each blob
+    if len(blobs) != expected:
+        raise UnshippedMigrationError(
+            f"cannot tell which migrations {SHIPPED_REF} ships: `git cat-file --batch` in "
+            f"{code_root} answered for {len(blobs)} of {expected} paths at {ref}"
+        )
+    return blobs
 
 
 def shipped_migration_ids(code_root: Path, ref: str = SHIPPED_REF) -> frozenset[str]:

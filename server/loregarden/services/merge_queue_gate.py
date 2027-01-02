@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain import MergeQueueEntry, PullRequestState
+from loregarden.services.actions_jobs import ActionsJob, ActionsRun
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.merge_checks_config import (
     CONFIG_FILE,
@@ -31,7 +32,6 @@ from loregarden.services.merge_checks_run import (
     RunReport,
     RunRequest,
 )
-from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.merge_queue_github import (
     GatingChecks,
     QueueGitHub,
@@ -65,6 +65,10 @@ class LocalFailures:
 
     def actions_run(self, run_id: int) -> ActionsRun:
         raise LookupError(f"local checks have no Actions run {run_id}")
+
+    def failure_annotations(self, url: str) -> list[str]:
+        """[]: a local check has no check run, so GitHub published nothing about it."""
+        return []
 
     def rerun_failed_jobs(self, run_id: int) -> str:
         raise LookupError(f"local checks have no Actions run {run_id}")

@@ -47,6 +47,7 @@ from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.boot_timing import BootTimer
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
+from loregarden.services.capacity_wait_invariants import CAPACITY_WAITERS_HOLD_NO_LANE
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
@@ -355,6 +356,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before `reconcile_lanes`, so the detector sees a dead occupant the lane
     # sweep would otherwise reclaim quietly (lg-carry-product-3515).
     _invariant(DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES, at_startup=True),
+    # Beside the dead-lane detector and for the same reason: before
+    # `reconcile_lanes`. A lane held through a capacity wait is NOT a dead lane
+    # — its run is alive and still in line — so the sweep would leave it
+    # forever; this step is the only thing that gives that lane back
+    # (lg-carry-product-3560).
+    _invariant(CAPACITY_WAITERS_HOLD_NO_LANE, at_startup=True),
     # Before the lanes are driven: a hold whose ticket still reads blocked is
     # re-armed here, so the same pass's re-dispatch runs the stage (1656). It is
     # independent of the ghost-lane detector above: that one reads `agent_slots`

@@ -829,8 +829,33 @@ def test_resolution_is_deterministic(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("legacy_value", ["", "   ", "\n\t"])
+def test_legacy_blank_instruction_chain_is_no_record(db_session: Session, legacy_value: str):
+    """AC4: Every blank legacy encoding reads as no record, never empty PASS."""
+    ticket = db_session.exec(select(Ticket)).first()
+    workspace = db_session.get(Workspace, ticket.workspace_id)
+    run = AgentRun(
+        run_code=f"r-chain-blank-{len(legacy_value)}",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        stage_key=ticket.workflow_stage_key or "plan",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+
+    run.instruction_chain_json = legacy_value
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+
+    assert recorded_instruction_chain(run) is None
+
+
 def test_record_and_read_instruction_chain_round_trip(db_session: Session, tmp_path: Path):
-    """R6: record_instruction_chain persists JSON; '' reads back as None, never clean."""
+    """R6: record_instruction_chain persists JSON; a real chain reads back unchanged."""
     ticket = db_session.exec(select(Ticket)).first()
     workspace = db_session.get(Workspace, ticket.workspace_id)
     run = AgentRun(
@@ -844,10 +869,6 @@ def test_record_and_read_instruction_chain_round_trip(db_session: Session, tmp_p
     db_session.add(run)
     db_session.commit()
     db_session.refresh(run)
-
-    # Empty column -> None (never an empty clean chain)
-    assert run.instruction_chain_json == ""
-    assert recorded_instruction_chain(run) is None
 
     home = tmp_path / "home"
     home.mkdir()

@@ -57,6 +57,11 @@ export function makeActiveRun(overrides: Partial<ActiveRun> = {}): ActiveRun {
     // (lg-hive-workplace-900): both are required, so the fixture pins them.
     assigned_at: isoSecondsAgo(120),
     last_seen_at: isoSecondsAgo(5),
+    // Required and nullable for the same reason as the two above: a reader
+    // tells a lane waiting for the machine from one whose driver is gone by
+    // `capacity_wait !== null`, and an absent key is not a null
+    // (lg-carry-product-3560). Not in a capacity line is the usual state.
+    capacity_wait: null,
     ...overrides,
   };
 }

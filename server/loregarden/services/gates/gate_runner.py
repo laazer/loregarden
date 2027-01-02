@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services import orchestration_capacity, verbatim_files
+from loregarden.services.capacity.lane_yield import LaneReclaimFailed
 from loregarden.services.document_anchors import freshness
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
@@ -497,6 +498,32 @@ def _parent_lease_for_gates(
             workspace=workspace,
             footprint=footprint,
             outer_parent_lease_id=_outer_parent_lease_id(session, ticket),
+        )
+    except LaneReclaimFailed as refused:
+        # C1 of lg-carry-product-3560, and the one site whose refusal is a
+        # *returned* non-granted reservation rather than a raised error — so the
+        # lane-reclaim failure arrives as an exception and the arm below would
+        # report it as a ledger that could not be read, which is not what
+        # happened and sends the person reading it to the wrong place. The
+        # machine gave us the capacity; the pool would not give the lane back,
+        # and `wait_without_a_lane` has already handed that lease straight back.
+        # UNAVAILABLE either way: `gate_recovery` routes it to a person, which is
+        # right, because no agent can free a lane.
+        logger.warning(
+            "Run %s was granted its parent host lease and could not get an execution lane "
+            "back, so the transition is UNAVAILABLE: %s",
+            orch_run.run_code,
+            refused,
+        )
+        return _ParentCapacity(
+            refusal=GateRunResult(
+                ok=False,
+                outcome=GateOutcome.UNAVAILABLE,
+                message=(
+                    "Gates did not run: this run gave its execution lane back to wait for "
+                    f"host capacity and no lane was free again — {refused}"
+                ),
+            )
         )
     except Exception as exc:  # noqa: BLE001 - reported as UNAVAILABLE; see docstring
         logger.exception("Could not read the capacity ledger for run %s", orch_run.run_code)

@@ -11,8 +11,9 @@ import pytest
 from loregarden.config import settings
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState, MergeQueueWait, utcnow
 from loregarden.services import github_pr_listing
+from loregarden.services.actions_jobs import GATHER_STEP, ActionsJob
 from loregarden.services.github_pr_listing import GitHubReadError
-from loregarden.services.merge_queue_failures import GATHER_STEP, ActionsJob, failed_tests
+from loregarden.services.merge_queue_failures import failed_tests
 from loregarden.services.merge_queue_github import GhQueueGitHub
 from loregarden.services.tickets.ticket_pull_request import GhCheck
 from tests.test_merge_queue_loop import (  # noqa: F401 - pytest fixtures
@@ -25,6 +26,18 @@ from tests.test_merge_queue_loop import (  # noqa: F401 - pytest fixtures
     repo_fixture,
     session_fixture,
     workspace_fixture,
+)
+
+# Every test here drives merge-queue cycles over a real git repository: the commits, the
+# staging ref and the base moving under them are the thing under test, so the repository
+# cannot be stubbed away. The pair is already built once per process and copied
+# (`tests/repo_templates.from_template`); what is left is the copy and git itself, which
+# puts most of the module between 2.0s and 3.4s — under CI's 5s ceiling, over the 2s
+# stage budget. Marked at module level rather than per test because which of them crosses
+# 2s differs from run to run, so a per-test list would be stale the next time anyone edits
+# this file. Inherited: lg-carry-product-3563 surfaced it by changing one import here.
+pytestmark = pytest.mark.slow(
+    reason="it drives merge-queue cycles over a real git repository; see the note above"
 )
 
 RUN = 45

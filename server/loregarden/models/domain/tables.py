@@ -393,6 +393,17 @@ class OrchestrationRun(SQLModel, table=True):
     # Cooperative stop: set by the API, observed by BuiltinOrchestrator between
     # stages. Null means no cancel has been requested.
     cancel_requested_at: datetime | None = None
+    #: The execution lane this run gave back to wait for a capacity lease, for
+    #: as long as it is waiting (`capacity/lane_yield.py`). Null is the normal
+    #: state: the run holds its lane, or holds none at all.
+    #:
+    #: Load-bearing beyond the re-claim's preferred lane. `tickets_holding_lanes`
+    #: is the one reader five admission/takeover/healing sites ask "is this
+    #: ticket already in the pool", and two of them branch on the truthiness of
+    #: the list it returns — so a yielded run answering "no lanes" there would
+    #: re-open lg-workflow-integrity-645 (one ticket, two drivers, one stage
+    #: map). The number, not a flag, is what keeps all five correct at one edit.
+    yielded_slot_number: int | None = Field(default=None)
     started_at: datetime | None = None
     finished_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)

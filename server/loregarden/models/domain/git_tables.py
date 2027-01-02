@@ -32,6 +32,41 @@ from loregarden.models.domain.enums import (
 from sqlmodel import Field, SQLModel
 
 
+class CIRefusedCommit(SQLModel, table=True):
+    """One commit whose failing checks the poller judged: did GitHub refuse them?
+
+    `CIRunResult` cannot hold this. Its row belongs to a *ticket*, and the CI
+    poll observes only the open PRs a ticket publishes — on the live database,
+    7 of the 8 open loregarden PRs sit on branches no ticket publishes, so the
+    Pull requests table would render a check GitHub refused as red `Failing`
+    for every one of them (lg-carry-product-3563, criteria 5 and 7). A refusal
+    is a fact about a *commit*, and this is where the poller writes it for every
+    open PR it lists, whether a ticket owns it or not.
+
+    ``refused`` False is as load-bearing as True: it records that GitHub was
+    asked about this commit and said it had run the jobs, which is what keeps a
+    commit to one judgment instead of three `gh` reads every poll for ever. A
+    commit with no row here has not been judged.
+    """
+
+    __tablename__ = "ci_refused_commits"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
+    #: The commit its checks ran on. One commit is one row, per workspace.
+    head_sha: str = Field(default="", index=True)
+    pr_number: int | None = None
+    #: Whether GitHub refused to run every one of this commit's failing checks.
+    refused: bool = False
+    #: GitHub's failure-level annotation messages, newline-separated, for the
+    #: card's copy. Empty when nothing was refused.
+    messages: str = ""
+    #: The refused checks' display names, newline-separated.
+    checks: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class CIRunResult(SQLModel, table=True):
     __tablename__ = "ci_run_results"
 

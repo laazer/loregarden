@@ -27,6 +27,8 @@ from enum import StrEnum
 from typing import Protocol
 
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState, comparable_utc, utcnow
+from loregarden.services.actions_jobs import ActionsJob, ActionsRun
+from loregarden.services.ci_never_started import refused_by_github
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
@@ -42,63 +44,14 @@ _FAILED_TEST = re.compile(r"\b(?:FAILED|ERROR) (tests/\S+::.+?)(?= - |\s*$)", re
 _NAMED_TESTS = 5
 
 
-#: The step of a job that only gathers other jobs' results, in our workflows.
-GATHER_STEP = "All required jobs passed"
-
-
-class JobStep(BaseModel):
-    name: str
-    status: str
-    #: Null until the step ends.
-    conclusion: str | None = None
-
-
-class ActionsJob(BaseModel):
-    """One GitHub Actions job, as far as judging its failure needs it."""
-
-    run_id: int
-    run_attempt: int
-    steps: list[JobStep]
-
-    @property
-    def died(self) -> bool:
-        """Whether the job ended with a step still open: nothing reported its end.
-
-        A step that fails, is skipped or is cancelled is COMPLETED either way,
-        so an open one in a finished job means the runner went away under it.
-        No steps at all is a job that never reached a runner's first step.
-        """
-        return not self.steps or any(
-            step.status != "completed"  # py-org: allow-string
-            for step in self.steps
-        )
-
-    @property
-    def gathers(self) -> bool:
-        """Whether all that failed here is the step reporting other jobs' results."""
-        failed = {
-            step.name
-            for step in self.steps
-            if step.conclusion == "failure"  # py-org: allow-string
-        }
-        return failed == {GATHER_STEP}
-
-
-class ActionsRun(BaseModel):
-    """One GitHub Actions run: which attempt it is on, and whether that has ended."""
-
-    run_attempt: int
-    status: str
-
-    @property
-    def finished(self) -> bool:
-        return self.status == "completed"  # py-org: allow-string
-
-
 class JobReader(Protocol):
     def failed_job(self, url: str) -> ActionsJob | None: ...
 
     def actions_run(self, run_id: int) -> ActionsRun: ...
+
+    #: The failure-level annotations GitHub published for a check run, which is
+    #: the only thing separating a job it refused from a runner that died.
+    def failure_annotations(self, url: str) -> list[str]: ...
 
     def rerun_failed_jobs(self, run_id: int) -> str: ...
 
@@ -112,6 +65,10 @@ class LostVerdict(StrEnum):
     RERUNNING = "rerunning"
     #: Every failing check died, and they may not or could not be run again.
     LOST = "lost"
+    #: GitHub refused to run them and said why. No re-run can pass these, so
+    #: none is spent: the cause is an account action, not the runners
+    #: (`ci_never_started`).
+    REFUSED = "refused"
 
 
 class LostChecks(BaseModel):
@@ -122,6 +79,28 @@ class LostChecks(BaseModel):
 
 
 _JUDGED = LostChecks(verdict=LostVerdict.JUDGED)
+
+
+def _refused(
+    github: JobReader, failing: dict[str, str], jobs: dict[str, ActionsJob]
+) -> dict[str, list[str]]:
+    """The checks among ``jobs`` GitHub refused to run, with the reason for each.
+
+    Only a job with no steps is asked: a runner that died mid-run reached a
+    step, so no annotation can make it a refusal, and asking would be a GitHub
+    read per ejection for an answer that cannot change the verdict.
+
+    Raises `GitHubReadError` when the annotations cannot be read, because
+    GitHub being down is not GitHub refusing.
+    """
+    found: dict[str, list[str]] = {}
+    for name, job in sorted(jobs.items()):
+        if job.steps:
+            continue
+        messages = github.failure_annotations(failing[name])
+        if refused_by_github(job, log="", messages=messages):
+            found[name] = messages
+    return found
 
 
 def rerun_lost_checks(github: JobReader, failing: dict[str, str]) -> LostChecks:
@@ -156,6 +135,16 @@ def rerun_lost_checks(github: JobReader, failing: dict[str, str]) -> LostChecks:
     jobs = {name: job for name, job in found.items() if not job.gathers}
     if not jobs or len(found) < len(checks) or not all(job.died for job in jobs.values()):
         return _JUDGED
+    refused = _refused(github, failing, jobs)
+    if refused:
+        # The fact that governs a mixed stop: a dead runner beside a refused job
+        # still gets no re-run, because the refusal is why nothing would run.
+        return LostChecks(
+            verdict=LostVerdict.REFUSED,
+            detail=f"{', '.join(sorted(refused))}: GitHub refused to run "
+            f"{'it' if len(refused) == 1 else 'them'} — "
+            + "; ".join(sorted({message for messages in refused.values() for message in messages})),
+        )
     names = ", ".join(sorted(jobs))
     died = f"{names}: the runner died with no result"
     asked = False

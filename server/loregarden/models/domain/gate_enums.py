@@ -110,6 +110,11 @@ class CIStatus(str, Enum):
     FAILING = "failing"
     PARTIAL = "partial"
     SKIPPED = "skipped"
+    #: GitHub refused to run the jobs: every failing check completed with no
+    #: steps and a failure-level annotation saying why (`ci_never_started`).
+    #: Not evidence about the code, and not a flake either — no retry can pass
+    #: it, so every retry path refuses it rather than cutting again.
+    NEVER_STARTED = "never_started"
 
 
 class AutoFixStatus(str, Enum):

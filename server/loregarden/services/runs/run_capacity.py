@@ -64,6 +64,7 @@ from loregarden.services.capacity.docker_leases import (
     release_lease,
     reserve,
 )
+from loregarden.services.capacity.lane_yield import LaneReclaimFailed
 from loregarden.services.cli_settings import (
     get_ticket_orchestration_runtime,
 )
@@ -235,9 +236,21 @@ def _acquire(
             **common,
         )
     else:
-        reservation = _child_of_orchestration(session, run, common) or _wait_in_line(
-            session, run, common, wait_seconds
-        )
+        try:
+            reservation = _child_of_orchestration(session, run, common) or _wait_in_line(
+                session, run, common, wait_seconds
+            )
+        except LaneReclaimFailed as refused:
+            # C2 of lg-carry-product-3560. The wait gave this run's execution
+            # lane back and the pool would not give one again inside the
+            # re-claim budget, so the run holds nothing: the lease it was
+            # granted is already handed back inside `wait_without_a_lane`, and
+            # the refusal is this function's own, not a RuntimeError reaching
+            # the run boundary. A run must never carry on lane-less.
+            raise HostCapacityUnavailable(
+                f"Run {run.id} ({label}) was granted host capacity and could not get an "
+                f"execution lane back: {refused}"
+            ) from refused
 
     if reservation.granted:
         return reservation

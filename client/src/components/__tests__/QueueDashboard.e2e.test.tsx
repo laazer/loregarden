@@ -5,7 +5,11 @@
  * `QueueNotificationsHost` (app-wide), so they are covered there instead.
  */
 
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { screen, fireEvent, within } from '@testing-library/react';
+// The rail's `Waiting for machine` tile labels itself with a router Link to
+// /machine, which owns the lease, so this board no longer renders outside a
+// router (lg-carry-product-3560, D11).
+import { renderWithRouter as render } from '../../test/renderWithRouter';
 import { QueueDashboard } from '../QueueDashboard';
 import { useQueueStatus, type QueueStatusValue } from '../../state/QueueStatusContext';
 
@@ -32,6 +36,7 @@ jest.mock('../QueueHistoricalAnalytics', () => ({
 const mockUseQueueStatus = useQueueStatus as jest.MockedFunction<typeof useQueueStatus>;
 
 const baseStatus: QueueStatusValue = {
+  waitingForCapacity: [],
   activeRuns: [
     {
       run_id: 'run-1',
@@ -44,6 +49,8 @@ const baseStatus: QueueStatusValue = {
       status: 'running',
       assigned_at: null,
       last_seen_at: null,
+      // Not in a capacity line, which is the usual state (lg-carry-product-3560).
+      capacity_wait: null,
     },
   ],
   queuedRuns: [

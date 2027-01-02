@@ -651,7 +651,13 @@ a.wsd-id:focus-visible {
   color: var(--grl);
 }
 
+/* `Never ran` wears the amber already shipped for `No checks`: amber means
+   "nothing usable ran", which is exactly what a refused check run is. A new
+   tone would be a fourth thing to learn for a state this column has a colour
+   for (D2). No transition or animation: a text swap inside a table already on
+   screen is not a change of state motion should show (D11). */
 .wsd-ci--none,
+.wsd-ci--never_started,
 .wsd-stale {
   color: var(--aml);
 }

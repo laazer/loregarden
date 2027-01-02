@@ -77,7 +77,9 @@ from loregarden.services.ci_checks import (
     GH_TIMEOUT_SECONDS,
     OpenPullRequest,
     check_name,
+    failing_checks,
     list_open_pull_requests,
+    refused_checks,
     required_checks,
     required_rollup,
 )
@@ -107,7 +109,15 @@ logger = logging.getLogger(__name__)
 NO_PROBE_YET = "Ship probe has not run yet"
 #: `git ls-remote` is a network read like the `gh` ones; the same budget.
 LS_REMOTE_TIMEOUT_SECONDS = GH_TIMEOUT_SECONDS
-_NON_GREEN = (CIStatus.FAILING, CIStatus.PENDING)
+_NON_GREEN = (CIStatus.FAILING, CIStatus.PENDING, CIStatus.NEVER_STARTED)
+#: The reason each non-green verdict gives the operator. NEVER_STARTED has its
+#: own: reporting it as FAILING is the false claim this ticket removes from the
+#: Checks column, and it would put it straight back on the Needs-you surface.
+_SHIP_REASONS = {
+    CIStatus.FAILING: ShipReason.FAILING,
+    CIStatus.PENDING: ShipReason.PENDING,
+    CIStatus.NEVER_STARTED: ShipReason.NEVER_STARTED,
+}
 #: This invariant's name, and the stage key its findings are titled with.
 INVARIANT_NAME = "done_ticket_ship_is_observable"
 FINDING_TITLE = f"{MonitorCondition.INVARIANT_UNREPAIRED.value}:{INVARIANT_NAME}"
@@ -299,8 +309,36 @@ def _reached_remote(candidates: list[str], heads: frozenset[str]) -> bool:
 # -- the predicate --------------------------------------------------------------
 
 
+def _refused_by_branch(
+    repo_root: Path, open_by_branch: dict[str, OpenPullRequest]
+) -> dict[str, tuple[str, ...]]:
+    """Per carrying branch, the checks GitHub refused to run on its open PR.
+
+    Read once per probe rather than once per done ticket: several tickets in a
+    tree share one carrying PR, and `refused_checks` costs a GitHub read per
+    failing check. A read that fails leaves that PR reading FAILING, which is
+    today's answer — the probe must not invent a verdict nothing retries.
+    """
+    found: dict[str, tuple[str, ...]] = {}
+    for branch, pr in open_by_branch.items():
+        if not failing_checks(pr.checks):
+            continue
+        try:
+            refused = refused_checks(repo_root, pr.checks)
+        except GitHubReadError as exc:
+            logger.warning(
+                "Ship probe could not tell whether PR #%s was refused: %s", pr.number, exc
+            )
+            continue
+        if refused:
+            found[branch] = tuple(refused)
+    return found
+
+
 def _red_candidate(
-    candidates: list[str], open_by_branch: dict[str, OpenPullRequest]
+    candidates: list[str],
+    open_by_branch: dict[str, OpenPullRequest],
+    refused_by_branch: dict[str, tuple[str, ...]],
 ) -> tuple[str, OpenPullRequest, CIStatus] | None:
     """The carrying candidate whose open PR has a failing or pending required check.
 
@@ -313,7 +351,7 @@ def _red_candidate(
         pr = open_by_branch.get(branch)
         if pr is None:
             continue
-        status = required_rollup(pr.checks)
+        status = required_rollup(pr.checks, refused=refused_by_branch.get(branch, ()))
         if status in _NON_GREEN:
             red.append((branch, pr, status))
     if not red:
@@ -327,20 +365,21 @@ def _violation_for(
     *,
     candidates: list[str],
     open_by_branch: dict[str, OpenPullRequest],
+    refused_by_branch: dict[str, tuple[str, ...]],
     listed_branches: set[str],
     listing_state: PrListingState,
     heads: frozenset[str],
     local_heads: frozenset[str],
 ) -> ShipViolation | None:
     root = subtree_root(session, ticket)
-    red = _red_candidate(candidates, open_by_branch)
+    red = _red_candidate(candidates, open_by_branch, refused_by_branch)
     if red is not None:
         branch, pr, status = red
         return ShipViolation(
             ticket_id=ticket.id,
             external_id=ticket.external_id,
             title=ticket.title,
-            reason=ShipReason.FAILING if status is CIStatus.FAILING else ShipReason.PENDING,
+            reason=_SHIP_REASONS[status],
             pr_number=pr.number,
             pr_url=pr.url,
             check_names=_non_green_required_names(pr.checks),
@@ -442,6 +481,7 @@ def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
         logger.warning("Ship probe could not read %s's branches: %s", workspace.slug, exc)
         return WorkspaceProbe(PrListingState.UNAVAILABLE, str(exc), [])
     open_by_branch = _open_by_branch(open_listing)
+    refused_by_branch = _refused_by_branch(repo_root, open_by_branch)
     listed_branches = _any_state_branches(all_listing)
     violations: list[ShipViolation] = []
     for ticket in _done_tickets(session, workspace):
@@ -455,6 +495,7 @@ def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
             ticket,
             candidates=candidates,
             open_by_branch=open_by_branch,
+            refused_by_branch=refused_by_branch,
             listed_branches=listed_branches,
             listing_state=listing_state,
             heads=heads,

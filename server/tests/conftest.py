@@ -189,6 +189,50 @@ def _no_shutdown_drain_in_tests():
     settings.drain_timeout_seconds = previous
 
 
+@pytest.fixture(autouse=True)
+def _lane_yielder_is_installed():
+    """Every test starts with the real lane yielder installed, as a server does.
+
+    `capacity/lane_yield.py` holds one module-global yielder, installed by
+    importing `queue_lane_yield` — once per process, the way `queue_dispatch`
+    installs the lane dispatcher. A test that clears it (to exercise the
+    no-yielder warning, or to install a recorder) therefore clears it for every
+    test that runs after it on the same worker, and those tests silently
+    exercise the unfixed path: a run keeps its lane through the wait and the
+    assertions about a freed lane fail for a reason that is not theirs. The same
+    shape as `_forget_docker_probe` above, and the same remedy.
+    """
+    from loregarden.services import queue_lane_yield
+    from loregarden.services.capacity.lane_yield import set_lane_yielder
+
+    set_lane_yielder(queue_lane_yield.QueueLaneYielder())
+    yield
+    set_lane_yielder(queue_lane_yield.QueueLaneYielder())
+
+
+@pytest.fixture(autouse=True)
+def _lane_reclaim_does_not_wait():
+    """A re-claim of an execution lane asks once, rather than polling for a minute.
+
+    `capacity/lane_yield.py` gives a lane back for the duration of a capacity
+    wait and polls for up to `settings.lane_reclaim_wait_seconds` to get one
+    again, because in production a lane frees with every stage. A test that
+    saturates the pool on purpose — proving a run with no lane is refused rather
+    than carried on — would otherwise sit through the whole budget, which is the
+    same shape as `drain_timeout_seconds` above.
+
+    Zero is "ask once", not "do not ask": the loop always makes its first
+    attempt, so every test here still exercises the real re-claim. A test of the
+    POLL sets its own budget and injects its own clock.
+    """
+    from loregarden.config import settings
+
+    previous = settings.lane_reclaim_wait_seconds
+    settings.lane_reclaim_wait_seconds = 0
+    yield
+    settings.lane_reclaim_wait_seconds = previous
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _private_tmux_server():
     """Every tmux test runs on a socket of this worker's own, never `loregarden`'s.

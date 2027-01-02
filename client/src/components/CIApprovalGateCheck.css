@@ -123,3 +123,21 @@
   background: var(--bg4);
   color: var(--txl);
 }
+
+/* GitHub refused to run the jobs: the amber that already means "nothing usable
+   ran", as the dashboard's Checks column uses for it. Deliberately not the red
+   of `failing` — the code was never judged. No animation: the refusal is a
+   settled state, not one in flight. */
+.approval-gate-check.ci-check.never-started {
+  border-color: var(--amb);
+  background: color-mix(in srgb, var(--amb) 8%, transparent);
+}
+
+.approval-gate-check.ci-check.never-started .icon {
+  color: var(--amb);
+}
+
+.approval-gate-check.ci-check.never-started .status-indicator {
+  background: color-mix(in srgb, var(--amb) 20%, transparent);
+  color: var(--amb);
+}

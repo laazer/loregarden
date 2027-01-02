@@ -29,6 +29,7 @@ function queueStatus(overrides: Partial<ParallelExecutionWSStatus> = {}): Parall
     activeRuns: [],
     queuedRuns: [],
     lanes: [],
+    waitingForCapacity: [],
     stats: DEFAULT_PARALLEL_STATS,
     estimatedClearSeconds: null,
     estimatedWaitSeconds: null,

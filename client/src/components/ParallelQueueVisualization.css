@@ -589,6 +589,15 @@
   color: var(--txl);
 }
 
+/* The one line on a lane card that may run to two: a capacity wait carries
+   place in line AND the likely range, and the card's single nowrap line clipped
+   the range away at lane width. */
+.queue-slot-capacity-wait {
+  display: block;
+  white-space: normal;
+  color: var(--amb);
+}
+
 /* The projection, set apart from the measured elapsed time beside it — they
    are different kinds of claim and should not read as one figure. */
 .queue-slot-remaining {
@@ -776,6 +785,125 @@
 .queue-inline-error-message {
   flex: 1;
   min-width: 0;
+}
+
+/* The runs waiting for the machine, not for a lane.
+   One band below the lane grid, because capacity is a single shared line: a
+   queue drawn under each slot would imply a choice of line that does not exist.
+   Bounded like every other panel on this board, so the band never grows the
+   page — the heading and count sit outside the scroller. */
+.queue-capacity-band {
+  margin-top: 20px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.queue-capacity-band-head {
+  display: flex;
+  flex-direction: column;
+}
+
+.queue-capacity-band-title {
+  font-family: var(--ui);
+  font-size: var(--fs-body);
+  color: var(--txt);
+}
+
+.queue-capacity-band-hint {
+  margin-top: 2px;
+  font-family: var(--ui);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+/* Divided rows sit flush, as the lane's own stopped list does; the gap was
+   spacing between cards, and these are rows. */
+.queue-capacity-band-rows {
+  gap: 0;
+  /* `queue-lane-scroller` sizes itself `flex: 1 1 0` to split what a LANE has
+     left; in this band there is no column to split, so that collapsed every row
+     to nothing — the heading rendered and the rows did not. Height here comes
+     from the rows, bounded, which is what the scroller is for. */
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 260px;
+}
+
+.queue-capacity-row {
+  display: grid;
+  grid-template-areas:
+    "name menu"
+    "meta meta"
+    "sub sub";
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 4px;
+}
+
+.queue-capacity-row + .queue-capacity-row {
+  border-top: 1px solid var(--bd);
+}
+
+/* The row's one primary action: the ticket, as a name rather than a link-shaped
+   control, matching the lane card's own title. */
+.queue-capacity-row-name {
+  grid-area: name;
+  justify-self: stretch;
+  /* A grid item defaults to `min-width: auto`, which refuses to shrink below
+     its content: without this a long ticket title overflowed its cell and the
+     button centred it, clipping the title at BOTH ends instead of ellipsising
+     the tail. */
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ui);
+  font-size: var(--fs-body);
+  text-align: left;
+}
+
+.queue-capacity-row-name:hover {
+  color: var(--acc);
+}
+
+.queue-capacity-row-meta {
+  grid-area: meta;
+  font-family: var(--ui);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.queue-capacity-row-sub {
+  grid-area: sub;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.queue-capacity-row > [aria-haspopup="menu"] {
+  grid-area: menu;
+}
+
+.queue-capacity-band-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.queue-capacity-band-link {
+  font-family: var(--ui);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.queue-capacity-band-link:hover {
+  color: var(--acc);
 }
 
 .queue-idle {

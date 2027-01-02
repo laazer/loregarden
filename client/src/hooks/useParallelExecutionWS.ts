@@ -25,6 +25,7 @@ import {
 import type {
   ActiveRun,
   ParallelStats,
+  CapacityWaiter,
   QueueLane,
   QueuedRun,
   QueueEvent,
@@ -39,6 +40,8 @@ export interface ParallelExecutionWSStatus {
   activeRuns: ActiveRun[];
   queuedRuns: QueuedRun[];
   lanes: QueueLane[];
+  /** Runs queued for a capacity lease that hold no lane; empty is the usual state. */
+  waitingForCapacity: CapacityWaiter[];
   stats: ParallelStats;
   /** Projected seconds to clear, or null when the server has no history. */
   estimatedClearSeconds: number | null;
@@ -112,6 +115,7 @@ export function useParallelExecutionWS(
         activeRuns: snapshot.active_runs,
         queuedRuns: snapshot.queued_runs,
         lanes: snapshot.lanes ?? [],
+        waitingForCapacity: snapshot.waiting_for_capacity ?? [],
         stats: snapshot.stats ?? DEFAULT_PARALLEL_STATS,
         estimatedClearSeconds: snapshot.estimated_clear_seconds ?? null,
         estimatedWaitSeconds: snapshot.estimated_wait_seconds ?? null,
@@ -128,6 +132,7 @@ export function useParallelExecutionWS(
       activeRuns: fallback.activeRuns,
       queuedRuns: fallback.queuedRuns,
       lanes: fallback.lanes,
+      waitingForCapacity: fallback.waitingForCapacity,
       stats: fallback.stats,
       estimatedClearSeconds: fallback.estimatedClearSeconds,
       estimatedWaitSeconds: fallback.estimatedWaitSeconds,

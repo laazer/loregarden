@@ -82,6 +82,11 @@ STOP_POLICIES: dict[MergeQueueStopReason, StopPolicy] = {
         "again. If the same tests also failed on other pull requests, fix them on the "
         "base first, then retry."
     ),
+    MergeQueueStopReason.CHECKS_NEVER_STARTED: StopPolicy(
+        "GitHub refused to run its jobs, so nothing judged the change and no retry can. "
+        "The reason says what GitHub gave; the `CI refused:` card for this workspace names "
+        "the account action. Enqueue again once a job reaches its first step."
+    ),
     MergeQueueStopReason.FLAKY_CHECK_FAILED: StopPolicy(
         "A check known to be flaky failed on every automatic retry. Read its log: fix a "
         "real regression on the branch; otherwise retry.",

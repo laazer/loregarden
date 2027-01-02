@@ -60,6 +60,7 @@ class FakeWebSocket {
 
 const SNAPSHOT: QueueStatusSnapshot = {
   active_runs: [],
+  waiting_for_capacity: [],
   queued_runs: [],
   lanes: [],
   available_slots: 3,

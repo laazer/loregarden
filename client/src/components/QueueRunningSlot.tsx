@@ -10,6 +10,7 @@ import { OverflowMenu, OverflowMenuItem, OverflowMenuSection } from './OverflowM
 import type { RunningChildTicket } from '../hooks/useRunningChildTickets';
 import type { ActiveRun, TicketHierarchyNode } from '../lib/queueSocket';
 import { formatDuration, formatEstimate, treeSummary } from '../lib/queueRunFormat';
+import { describeLaneCapacityWait } from '../lib/queueCapacityWait';
 import { navigateToTicket } from '../lib/useAppNavigation';
 import { progressFillStyle } from '../lib/progressFill';
 import { LIVE_RUN_STATUSES } from '../lib/runningTickets';
@@ -220,11 +221,23 @@ export function RunningSlotBody({ run, slotNumber }: { run: ActiveRun; slotNumbe
       </div>
       <TicketStateChips state={run.ticket_state} activity={run.ticket_activity} />
       <div className="queue-slot-time">
-        {live
-          ? `${formatDuration(run.elapsed_seconds)} elapsed`
-          : // The slot is still occupied, but nothing is working. Saying
-            // "elapsed" here is what made a stuck lane look like a busy one.
-            `${runStatusLabel(run.status)} · slot held ${formatDuration(run.elapsed_seconds)}`}
+        {run.capacity_wait
+          ? // This lane's run is queued for a capacity lease and still holding
+            // the lane — a process with no lane yielder installed, or the
+            // re-claim window. Without this line the lane is indistinguishable
+            // from one whose driver walked away, which is the defect, silently.
+            // Its own element so it may WRAP: `queue-slot-time` is one nowrap
+            // line with an ellipsis, which at lane width clipped this to
+            // "Waiting for the machine · 1st in …" and dropped the forecast —
+            // the half of the answer the lane card exists to give.
+            <span className="queue-slot-capacity-wait">
+              {describeLaneCapacityWait(run.capacity_wait)}
+            </span>
+          : live
+            ? `${formatDuration(run.elapsed_seconds)} elapsed`
+            : // The slot is still occupied, but nothing is working. Saying
+              // "elapsed" here is what made a stuck lane look like a busy one.
+              `${runStatusLabel(run.status)} · slot held ${formatDuration(run.elapsed_seconds)}`}
         {run.status === 'repairing' ? (
           <span
             className="queue-slot-repair"

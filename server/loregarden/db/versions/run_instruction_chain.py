@@ -17,6 +17,6 @@ _COLUMNS = {
 }
 
 
-@migration("20261223_run_instruction_chain", after="20261223_ticket_premises_and_survey_share")
+@migration("20261223_run_instruction_chain", after="20261230_lease_expected_time")
 def m_run_instruction_chain(conn: Connection) -> None:
     add_columns_if_missing(conn, "agent_runs", _COLUMNS)

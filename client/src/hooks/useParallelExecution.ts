@@ -8,7 +8,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../api/http';
 import { describeError } from '../state/toastStore';
 import { DEFAULT_PARALLEL_STATS } from '../lib/queueSocket';
-import type { ActiveRun, ParallelStats, QueueLane, QueuedRun, QueueStatusSnapshot } from '../lib/queueSocket';
+import type {
+  ActiveRun,
+  CapacityWaiter,
+  ParallelStats,
+  QueueLane,
+  QueuedRun,
+  QueueStatusSnapshot,
+} from '../lib/queueSocket';
 
 // The shapes moved down to lib/queueSocket, where the socket that carries them
 // lives; re-exported so components keep importing them from the hook they use.
@@ -18,6 +25,8 @@ export interface ParallelExecutionStatus {
   activeRuns: ActiveRun[];
   queuedRuns: QueuedRun[];
   lanes: QueueLane[];
+  /** Runs queued for a capacity lease that hold no lane; empty is the usual state. */
+  waitingForCapacity: CapacityWaiter[];
   stats: ParallelStats;
   estimatedClearSeconds: number | null;
   estimatedWaitSeconds: number | null;
@@ -44,6 +53,7 @@ export function useParallelExecution(
   const [activeRuns, setActiveRuns] = useState<ActiveRun[]>([]);
   const [queuedRuns, setQueuedRuns] = useState<QueuedRun[]>([]);
   const [lanes, setLanes] = useState<QueueLane[]>([]);
+  const [waitingForCapacity, setWaitingForCapacity] = useState<CapacityWaiter[]>([]);
   const [stats, setStats] = useState<ParallelStats>(DEFAULT_PARALLEL_STATS);
   const [estimatedClearSeconds, setEstimatedClearSeconds] = useState<number | null>(null);
   const [estimatedWaitSeconds, setEstimatedWaitSeconds] = useState<number | null>(null);
@@ -61,6 +71,7 @@ export function useParallelExecution(
       setActiveRuns(data.active_runs || []);
       setQueuedRuns(data.queued_runs || []);
       setLanes(data.lanes || []);
+      setWaitingForCapacity(data.waiting_for_capacity || []);
       setStats(data.stats || {
         max_concurrent: 3,
         active_count: data.active_runs?.length || 0,
@@ -102,6 +113,7 @@ export function useParallelExecution(
     activeRuns,
     queuedRuns,
     lanes,
+    waitingForCapacity,
     stats,
     estimatedClearSeconds,
     estimatedWaitSeconds,

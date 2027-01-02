@@ -43,6 +43,8 @@ const run = (ticketId: string, extra: Partial<ActiveRun> = {}): ActiveRun => ({
   status: "running",
   assigned_at: null,
   last_seen_at: null,
+  // Not in a capacity line, which is the usual state (lg-carry-product-3560).
+  capacity_wait: null,
   ...extra,
 });
 

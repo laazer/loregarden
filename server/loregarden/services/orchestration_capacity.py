@@ -68,6 +68,7 @@ from loregarden.services.capacity.docker_leases import (
     reserve,
 )
 from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
+from loregarden.services.capacity.lane_yield import wait_without_a_lane
 from sqlmodel import Session, col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
@@ -240,12 +241,25 @@ def acquire_or_find_parent(
                     reservation.message,
                 )
                 orch_run_id = orch_run.id
+                # C1 of lg-carry-product-3560's census, and the sighted site.
+                # The lane goes back for the whole wait and is taken again on
+                # every exit; the lease hold encloses the yield so the sweep
+                # cannot reap the driver during the re-claim poll either.
+                # `wait_without_a_lane` rather than `lane_yielded` because a
+                # failed re-claim raises *after* the grant, past the
+                # `if not reservation.granted` cleanup below: the helper hands
+                # the granted lease back before the `LaneReclaimFailed` it
+                # raises reaches here.
                 with holding_orchestration_lease(orch_run_id):
-                    reservation = wait_while_line_moves(
+                    reservation = wait_without_a_lane(
                         session,
-                        reservation,
-                        stall_seconds=budget,
-                        on_poll=lambda: renew_orchestration_lease(session, orch_run_id),
+                        orch_run_id,
+                        lambda: wait_while_line_moves(
+                            session,
+                            reservation,
+                            stall_seconds=budget,
+                            on_poll=lambda: renew_orchestration_lease(session, orch_run_id),
+                        ),
                     )
 
         if not reservation.granted:

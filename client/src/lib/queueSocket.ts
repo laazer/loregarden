@@ -90,6 +90,46 @@ interface RunEstimates {
   ticket_tree_estimate?: TicketTreeEstimate | null;
 }
 
+/**
+ * A claim queued in the machine's CPU/memory line, as the lane board reads it.
+ *
+ * Null on a card means "not in a capacity line". The reader's branch is exactly
+ * `capacity_wait !== null` (waiting for the machine) versus null plus a stale or
+ * absent `last_seen_at` (the driver is gone) — before this field those were the
+ * same card, which is how a run 9th in line was settled `succeeded`.
+ *
+ * `pool` is part of the object because it is not always `host`: a stage's docker
+ * footprint waits in `docker`, and a reader that assumed one line could not say
+ * which this is. `place_in_line` comes from the line itself and never from the
+ * lease's stored position, which is reset to 0 on release.
+ */
+export interface CapacityWait {
+  pool: string;
+  place_in_line: number;
+  ahead: number;
+  waiting_seconds: number;
+  /** Null is "nothing on record can predict this", rendered as unknown. */
+  estimated_wait_seconds: number | null;
+  estimated_wait_low_seconds: number | null;
+  estimated_wait_high_seconds: number | null;
+  estimate_basis: string;
+  cpus: number;
+  memory_mb: number;
+  lease_id: string;
+  /** Its polls stopped: age alone cannot tell a stuck waiter from a patient one. */
+  poll_stalled: boolean;
+}
+
+/** A waiter holding NO lane: the post-fix steady state, and the band's row. */
+export interface CapacityWaiter extends CapacityWait, RunLabels {
+  orchestration_run_id: string;
+  ticket_id: string;
+  /** The lane it gave back and will return to; null when it never held one. */
+  returns_to_slot: number | null;
+  /** Granted, and not yet back in a lane. The row stays until it appears in one. */
+  reclaiming: boolean;
+}
+
 export interface ActiveRun extends RunLabels, RunEstimates {
   run_id: string;
   ticket_id: string;
@@ -130,6 +170,13 @@ export interface ActiveRun extends RunLabels, RunEstimates {
   activity_text?: string;
   /** Seconds since the run wrote any log line, reasoning included; null before its first. */
   activity_quiet_seconds?: number | null;
+  /**
+   * Set while this lane's run is queued for a capacity lease and still holding
+   * the lane — a process with no lane yielder installed, or the re-claim window.
+   * REQUIRED and nullable, like `last_seen_at` above and for the same reason: an
+   * absent key and a null are not the same thing to `capacity_wait !== null`.
+   */
+  capacity_wait: CapacityWait | null;
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
@@ -251,6 +298,12 @@ export interface QueueStatusSnapshot {
    * unlike `stats.longest_wait_seconds`.
    */
   estimated_wait_seconds?: number | null;
+  /**
+   * Runs queued for a capacity lease that hold no lane. Always present, never
+   * absent — 0 is the usual state, so the client's length guard has to be a
+   * guard rather than an `undefined.length`.
+   */
+  waiting_for_capacity: CapacityWaiter[];
   stats: ParallelStats;
 }
 
