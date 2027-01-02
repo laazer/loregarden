@@ -6,6 +6,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.core.driver_presence import driving
 from loregarden.core.state_machine import StateMachine
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -170,128 +171,137 @@ class BuiltinOrchestrator:
         )
 
         stages_run = 0
-        try:
-            while True:
-                self._renew_lease(orch_run)
-                if self._should_stop_orchestration(ticket, orch_run):
-                    break
-                continuation = Continuation.of(
-                    nested=_subtree_budget is not None,
-                    max_stages=max_stages,
-                    stages_run=stages_run,
-                )
-
-                settled = self._settle_subtree_before_stages(
-                    ticket,
-                    profile,
-                    orch_run,
-                    auto_approve=auto_approve,
-                    agent_timeout=agent_timeout,
-                    budget=budget,
-                    continuation=continuation,
-                )
-                if settled is not None:
-                    return settled
-
-                instance, stages, recovered_stage_key = self._resolve_stages_with_recovery(ticket)
-                if not instance or not stages:
-                    break
-
-                stage_map = parse_stage_map(instance, stages)
-                target_key = next_executable_stage(stages, stage_map)
-                if not target_key:
-                    return self._pause_orchestration(orch_run, ticket)
-
-                stage_def = next(s for s in stages if s.key == target_key)
-                target_is_terminal = is_terminal_stage(stage_def)
-                out_of_budget = self._stop_out_of_budget(
-                    ticket,
-                    profile,
-                    orch_run,
-                    stage_def,
-                    budget,
-                    reached_limit=limit > 0 and stages_run >= limit,
-                    stages_run=stages_run,
-                )
-                if out_of_budget is not None:
-                    return out_of_budget
-
-                stage_status = stage_map.get(target_key, ticket.workflow_stage_status)
-
-                if stage_status == StageStatus.AWAITING:
-                    if resolve_gate_if_permitted(
-                        self.session, ticket, orch_run, stage_def, auto_approve=auto_approve
-                    ):
-                        continue
-                    return self._pause_orchestration(
-                        orch_run, ticket, message="Awaiting human approval", awaiting=True
+        # The fact every reader of "does this run still have a driver" asks:
+        # a thread of this process is inside it. Held across the whole run
+        # boundary, the `except` included, so a sweep landing while the block
+        # is being written does not read the run as driverless. Here and not at
+        # the hand-off that dispatched it, because a nested child never passes
+        # through one — `core.driver_presence` holds the whole reasoning.
+        with driving(orch_run.id):
+            try:
+                while True:
+                    self._renew_lease(orch_run)
+                    if self._should_stop_orchestration(ticket, orch_run):
+                        break
+                    continuation = Continuation.of(
+                        nested=_subtree_budget is not None,
+                        max_stages=max_stages,
+                        stages_run=stages_run,
                     )
 
-                # Not a stage recovered from an interruption on this pass: what
-                # makes the next pass a resume is the block this one cleared.
-                if not recovered_stage_key:
-                    yielded = self._yield_to_reload(orch_run, ticket, continuation)
-                    if yielded is not None:
-                        return yielded
+                    settled = self._settle_subtree_before_stages(
+                        ticket,
+                        profile,
+                        orch_run,
+                        auto_approve=auto_approve,
+                        agent_timeout=agent_timeout,
+                        budget=budget,
+                        continuation=continuation,
+                    )
+                    if settled is not None:
+                        return settled
 
-                # A pin outranks the stage's own emptiness. The terminal stage
-                # names no agent, so it reads agentless and finalizes — which is
-                # right until a landing conflict arms it with a resolver (801).
-                # `resolve_stage_execution` answers with the pin when there is
-                # one, and with the stage's own (empty) agent when there is not.
-                pinned_agent, _ = resolve_stage_execution(ticket, stage_def)
-                if is_agentless_stage(stage_def) and not pinned_agent:
-                    handled = self._handle_agentless_stage(
-                        ticket, orch_run, stage_def, target_key, auto_approve=auto_approve
+                    instance, stages, recovered_stage_key = self._resolve_stages_with_recovery(
+                        ticket
+                    )
+                    if not instance or not stages:
+                        break
+
+                    stage_map = parse_stage_map(instance, stages)
+                    target_key = next_executable_stage(stages, stage_map)
+                    if not target_key:
+                        return self._pause_orchestration(orch_run, ticket)
+
+                    stage_def = next(s for s in stages if s.key == target_key)
+                    target_is_terminal = is_terminal_stage(stage_def)
+                    out_of_budget = self._stop_out_of_budget(
+                        ticket,
+                        profile,
+                        orch_run,
+                        stage_def,
+                        budget,
+                        reached_limit=limit > 0 and stages_run >= limit,
+                        stages_run=stages_run,
+                    )
+                    if out_of_budget is not None:
+                        return out_of_budget
+
+                    stage_status = stage_map.get(target_key, ticket.workflow_stage_status)
+
+                    if stage_status == StageStatus.AWAITING:
+                        if resolve_gate_if_permitted(
+                            self.session, ticket, orch_run, stage_def, auto_approve=auto_approve
+                        ):
+                            continue
+                        return self._pause_orchestration(
+                            orch_run, ticket, message="Awaiting human approval", awaiting=True
+                        )
+
+                    # Not a stage recovered from an interruption on this pass: what
+                    # makes the next pass a resume is the block this one cleared.
+                    if not recovered_stage_key:
+                        yielded = self._yield_to_reload(orch_run, ticket, continuation)
+                        if yielded is not None:
+                            return yielded
+
+                    # A pin outranks the stage's own emptiness. The terminal stage
+                    # names no agent, so it reads agentless and finalizes — which is
+                    # right until a landing conflict arms it with a resolver (801).
+                    # `resolve_stage_execution` answers with the pin when there is
+                    # one, and with the stage's own (empty) agent when there is not.
+                    pinned_agent, _ = resolve_stage_execution(ticket, stage_def)
+                    if is_agentless_stage(stage_def) and not pinned_agent:
+                        handled = self._handle_agentless_stage(
+                            ticket, orch_run, stage_def, target_key, auto_approve=auto_approve
+                        )
+                        stages_run = self._settle_finished_stage(
+                            orch_run, budget, stages_run, terminal=target_is_terminal
+                        )
+                        if handled is None:
+                            continue
+                        return handled
+
+                    stopped = self._dispatch_agent_stage(
+                        ticket,
+                        orch_run,
+                        stage_def,
+                        target_key,
+                        auto_approve=auto_approve,
+                        timeout_seconds=dispatch_timeout_seconds(
+                            ticket, stages, stage_map, stage_def, agent_timeout
+                        ),
+                        stop_at_stage_key=stop_at_stage_key,
+                        resuming=(target_key == recovered_stage_key),
                     )
                     stages_run = self._settle_finished_stage(
                         orch_run, budget, stages_run, terminal=target_is_terminal
                     )
-                    if handled is None:
+                    if stopped:
+                        self.session.refresh(orch_run)
+                        return orch_run
+
+                    if self._stage_wants_another_attempt(ticket, target_key):
                         continue
-                    return handled
 
-                stopped = self._dispatch_agent_stage(
-                    ticket,
-                    orch_run,
-                    stage_def,
-                    target_key,
-                    auto_approve=auto_approve,
-                    timeout_seconds=dispatch_timeout_seconds(
-                        ticket, stages, stage_map, stage_def, agent_timeout
-                    ),
-                    stop_at_stage_key=stop_at_stage_key,
-                    resuming=(target_key == recovered_stage_key),
-                )
-                stages_run = self._settle_finished_stage(
-                    orch_run, budget, stages_run, terminal=target_is_terminal
-                )
-                if stopped:
-                    self.session.refresh(orch_run)
-                    return orch_run
+                    advanced = self._advance_after_stage(
+                        ticket, profile, stage_def, orch_run, target_key
+                    )
+                    if advanced is not None:
+                        return advanced
 
-                if self._stage_wants_another_attempt(ticket, target_key):
-                    continue
-
-                advanced = self._advance_after_stage(
-                    ticket, profile, stage_def, orch_run, target_key
-                )
-                if advanced is not None:
-                    return advanced
-
-            self._complete_run(orch_run, ticket)
-        except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
-            block_at_run_boundary(self.session, self.callbacks, orch_run, ticket, exc)
-        finally:
-            # The run's standing host lease, handed back at every exit from this
-            # method. The park predicate decides which parks hold it; this
-            # guarantees the exits no predicate enumerates — a retry-budget
-            # block, a stage limit, a dependency hold, an exception at the run
-            # boundary. A parent held past here is capacity nobody is using,
-            # with this thread gone: no later `finally` runs, and a park waiting
-            # on a person leaves no dead pid for the reaper to judge.
-            # Idempotent, so a park that already released it credits once.
-            orchestration_capacity.release_parent(self.session, orch_run)
+                self._complete_run(orch_run, ticket)
+            except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
+                block_at_run_boundary(self.session, self.callbacks, orch_run, ticket, exc)
+            finally:
+                # The run's standing host lease, handed back at every exit from this
+                # method. The park predicate decides which parks hold it; this
+                # guarantees the exits no predicate enumerates — a retry-budget
+                # block, a stage limit, a dependency hold, an exception at the run
+                # boundary. A parent held past here is capacity nobody is using,
+                # with this thread gone: no later `finally` runs, and a park waiting
+                # on a person leaves no dead pid for the reaper to judge.
+                # Idempotent, so a park that already released it credits once.
+                orchestration_capacity.release_parent(self.session, orch_run)
         self.session.refresh(orch_run)
         return orch_run
 

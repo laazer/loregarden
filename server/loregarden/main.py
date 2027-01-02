@@ -83,6 +83,7 @@ from loregarden.api import (
 from loregarden.config import settings
 from loregarden.console_logging import configure_console_logging
 from loregarden.core.auth import TokenAuthMiddleware
+from loregarden.core.driver_presence import mark_driver_host
 from loregarden.core.open_file_limit import raise_open_file_limit
 from loregarden.core.process_boot import mark_booted
 from loregarden.db.retired_tables import drop_retired_tables
@@ -291,6 +292,13 @@ def _prepare_database_and_recover() -> None:
             )
         else:
             mark_booted()
+            # Builtin drivers are threads of this process, so this process's
+            # driver registry is evidence about a run that has none. Beside
+            # mark_booted and inside the same non-sandbox branch: a sandbox's
+            # database is a snapshot whose runs belong to another server, and
+            # judging them by a registry that never drove them is the mistake
+            # this fact exists to prevent.
+            mark_driver_host()
             _recover_previous_boot(session, timer)
     # A sandbox never follows main, but still answers "which build is this?".
     with timer.step("remember_running_build"):

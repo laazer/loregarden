@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
-from loregarden.core import process_boot
+from loregarden.core import driver_presence, process_boot
 from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
@@ -336,8 +336,17 @@ def no_boot_mark_outlives_its_test(monkeypatch):
     `orphaned_orchestrations`) then saw every ended run in the prod-shape
     database as orphaned: one invariant test went from 0 s to 151 s, depending
     only on which file its worker had run first (merge queue, 2026-12-20).
+
+    `driver_presence._driver_host` is reset for the same reason and is the
+    sharper version of it: the lifespan marks it beside the boot, so a test
+    that runs the lifespan would leave every later test on that worker in a
+    process claiming to host builtin drivers, and `builtin_driver_absent`
+    would then read an empty registry as proof that a RUNNING run's driver
+    is gone. A suite that wants the server's role asks for it explicitly
+    (`driver_presence.driver_host()`), as the three driverless suites do.
     """
     monkeypatch.setattr(process_boot, "_booted_at", None)
+    monkeypatch.setattr(driver_presence, "_driver_host", False)
 
 
 @pytest.fixture(autouse=True)

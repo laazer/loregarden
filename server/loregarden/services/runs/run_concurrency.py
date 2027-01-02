@@ -14,9 +14,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from loregarden.core.driver_presence import driver_is_registered, is_driver_host
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
+    OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
     RunStatus,
@@ -608,3 +610,74 @@ def _as_utc(stamp: datetime | None) -> datetime | None:
     if stamp is None:
         return None
     return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+#: How long after its last agent finished a builtin orchestration must stay
+#: silent before its driver is judged gone. A live driver renews the moment a
+#: stage's work returns (`_settle_finished_stage`), so this only waits out one
+#: that is about to. Far shorter than `ORCHESTRATION_LEASE`, which it sits in
+#: front of and never replaces: a harness renews by talking to the control
+#: plane and has no driver thread of ours to look for.
+DRIVER_GRACE = timedelta(minutes=2)
+
+
+def quiet_since(session: Session, run: OrchestrationRun) -> datetime | None:
+    """The most recent moment this orchestration is known to have been alive.
+
+    The public read of what the lease is measured from, for a caller that has
+    to *date* a judgement rather than make one — the orphan invariant's
+    `entered_at`, which a person reads as "how long has it been so".
+    """
+    return _latest_activity(session, run, [run.id, *subtree_orchestration_ids(session, run)])
+
+
+def builtin_driver_absent(session: Session, run: OrchestrationRun) -> bool:
+    """Whether a builtin orchestration is RUNNING with no driver thread behind it.
+
+    The one shared answer to "does this builtin orchestration still have a
+    driver", asked by `orphaned_orchestrations._driverless` and by
+    `slot_occupancy.orchestration_holds_slot` so the two cannot drift apart.
+    It sits in FRONT of `orchestration_lease_expired` and never inside it:
+    the 30-minute lease stays exactly as it is for an external harness, which
+    has no thread of ours to look for (lg-carry-product-3507 rests on it).
+
+    Every clause excludes a state that is alive, and each has cost a run here:
+
+    * this process hosts no builtin drivers — then its registry is silent about
+      every run and says nothing about any of them. `reconcile_slots` is
+      reached from `QueueAdmissionService.reserve_orchestration`, so a
+      `loregarden_start_orchestration` from `loregarden-cli.sh mcp call` or
+      from the stdio MCP server runs this predicate in a process that drives
+      nothing; without this clause each would free the lane of any builtin run
+      quiet for two minutes while its driver worked in the server. First,
+      because every clause below reads "absent" out of that same silence;
+    * not a non-harness builtin — nothing of ours drives it, so its absence
+      from the registry means nothing;
+    * not RUNNING — a QUEUED claim is waiting for a lane and its driver has not
+      entered `execute` yet, so the registry is silent about it by design;
+    * cancel requested — a person's decision, not an orphan;
+    * a driver registered for this run id — the fact, which outranks every
+      clock below. A capacity waiter that gave its lane back can be quiet for
+      hours by design (lg-carry-product-3560) and is spared by this alone;
+    * inside its own adoption window — the row goes RUNNING a few statements
+      before `execute` can register it (`orchestration_callbacks`), and the
+      quiet clock reads from the latest *child* finish, which on a continuation
+      is already old the instant it starts. Without this, the continuation the
+      orphan repair queues is reaped by the next sweep, forever;
+    * quiet for less than the grace, or with an agent run in flight beneath it,
+      which `orchestration_lease_expired` answers.
+    """
+    if not is_driver_host():
+        return False
+    if run.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT or run.external_harness:
+        return False
+    if run.status is not OrchestrationRunStatus.RUNNING:
+        return False
+    if run.cancel_requested_at is not None:
+        return False
+    if driver_is_registered(run.id):
+        return False
+    adopted = _as_utc(run.started_at or run.created_at)
+    if adopted is not None and datetime.now(timezone.utc) - adopted <= DRIVER_GRACE:
+        return False
+    return orchestration_lease_expired(session, run, lease=DRIVER_GRACE)

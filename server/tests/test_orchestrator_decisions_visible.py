@@ -145,6 +145,12 @@ def test_the_decision_kind_is_closed(db_session: Session):
         # Reads as trouble in the client's tone(), like the other settles: a
         # lane that was busy with nothing in it is a release that stopped short.
         "reclaimed_ghost_lane",
+        # Reads as trouble in the client's tone() too, by the same default, and
+        # more so: this lane held a run the board reported as RUNNING, and it
+        # was taken back because no thread of this process was inside it
+        # (lg-carry-product-3536). No client change: an unlisted kind already
+        # tones as trouble and renders its own `reason` sentence verbatim.
+        "reclaimed_driverless_lane",
         # Toned by its own outcome in the client, not by the kind: the finish
         # it retried can still block on the landing (801).
         "finished_parked_terminal_stage",
