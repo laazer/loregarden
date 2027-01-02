@@ -5,6 +5,9 @@ from __future__ import annotations
 import re
 import subprocess
 from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 TIMEOUT_HARD_CAP_MULTIPLIER = 4
 
@@ -102,6 +105,36 @@ NO_RECORDED_REASON = (
 RECOVERED_FROM_STDOUT_PREFIX = "Agent run failed with no error output. Last line of its output: "
 
 
+class _ResultEnvelope(BaseModel):
+    """Claude's closing ``result`` event, as far as a failure's reason needs it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: Literal["result"]
+    is_error: bool
+    result: str = ""
+
+
+def terminal_error(stdout: str) -> str:
+    """What the CLI's own final envelope says went wrong, or "" when none does.
+
+    Claude ends a stream with ``{"type":"result","is_error":true,"result":"…"}``.
+    The sentence sits at the end of a line of usage counters, and a background-task
+    notice can follow the line, so "the last line, cut to fit" lost it: on
+    2026-12-14 four runs were refused with "You've hit your weekly limit", read as
+    failures of the work, and nothing marked Claude as out.
+    """
+    for line in reversed(stdout.splitlines()):
+        if '"is_error"' not in line:
+            continue
+        try:
+            envelope = _ResultEnvelope.model_validate_json(line)
+        except ValidationError:
+            continue  # another event that mentions the field, or a cut line
+        return envelope.result.strip() if envelope.is_error else ""
+    return ""
+
+
 def failure_reason(*, stderr: str, stdout: str) -> str:
     """The best available account of why a run failed, never "".
 
@@ -115,13 +148,16 @@ def failure_reason(*, stderr: str, stdout: str) -> str:
 
     The last non-blank line of stdout is a good account when there is one: the
     CLIs stream JSON and their final envelope is the result line, which carries
-    the terminal reason when the process knew it. Falling back to a sentence
+    the terminal reason when the process knew it (`terminal_error` reads the
+    sentence out of it, wherever in the stream it landed). Falling back to a sentence
     about the absence, rather than to nothing, is what makes an unexplained
     failure legible as unexplained.
     """
     if stderr.strip():
         return stderr
-    tail = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
+    tail = terminal_error(stdout) or next(
+        (line for line in reversed(stdout.splitlines()) if line.strip()), ""
+    )
     if tail:
         return f"{RECOVERED_FROM_STDOUT_PREFIX}{tail[:1000]}"
     return NO_RECORDED_REASON

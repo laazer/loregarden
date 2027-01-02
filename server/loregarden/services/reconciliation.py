@@ -227,6 +227,7 @@ from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
 )
+from loregarden.services.provider_limit_release import release_recovered_limits
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
@@ -497,6 +498,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A parked ticket whose wake date passed, or whose awaited ticket is done,
     # goes back to the backlog; it starts nothing (lg-living-map-3461).
     SweepStep("wake_due_waits", wake_due_waits),
+    # Before the resume below, so a stage parked on a provider that answers again
+    # starts on the same pass.
+    SweepStep("release_recovered_limits", release_recovered_limits),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh

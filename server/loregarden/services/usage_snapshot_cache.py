@@ -55,15 +55,21 @@ def join_refresh(timeout: float) -> bool:
     return not thread.is_alive()
 
 
-def read_usage_snapshot(*, force: bool = False) -> dict[str, Any]:
-    """The current usage snapshot. ``force`` waits for live provider numbers."""
+def read_usage_snapshot(
+    *, force: bool = False, max_age_seconds: float = SNAPSHOT_TTL_SECONDS
+) -> dict[str, Any]:
+    """The current usage snapshot. ``force`` waits for live provider numbers.
+
+    ``max_age_seconds`` is how old a reading may be before a refresh is started; a
+    background reader that does not need the modal's pace passes a longer one.
+    """
     if force:
         return _refresh()
     with _lock:
         cached = _snapshot
         age = time.monotonic() - _taken_at
     if cached is not None:
-        if age >= SNAPSHOT_TTL_SECONDS:
+        if age >= max_age_seconds:
             _start_background_refresh()
         return cached
     stored = snapshot_from_stored_cache()

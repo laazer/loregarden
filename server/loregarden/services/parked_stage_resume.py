@@ -4,7 +4,9 @@ Two causes, both of which used to wait for a person who had nothing to decide:
 
 - **A usage limit that has reset.** `run_completion` parks the stage behind a
   `USAGE_LIMIT_WAIT` marker holding the provider's reset time
-  (`usage_limit_wait`); this resumes it once that time has passed.
+  (`usage_limit_wait`); this resumes it once that time has passed, or sooner when
+  the provider it waits for is released (`provider_limit_release`, or a person's
+  clear).
 - **A stranded stage.** `settle_stranded_stages` blocks a stage left RUNNING
   with no run and no drive behind it. Nothing judged the work: the run ended
   (a restart, a crash between committing the run and advancing the ticket)
@@ -26,9 +28,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from loregarden.models.domain import StageStatus, Ticket
+from loregarden.models.domain import (
+    AgentRun,
+    Artifact,
+    ProviderUnavailability,
+    StageStatus,
+    Ticket,
+)
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.cli_settings import get_ticket_orchestration_runtime
 from loregarden.services.interruption_messages import STRANDED_STAGE_MESSAGE
 from loregarden.services.orchestration_recovery import (
     InterruptionResume,
@@ -36,11 +45,14 @@ from loregarden.services.orchestration_recovery import (
     requeue_and_plan_resume,
     schedule_interrupted_resumes,
 )
+from loregarden.services.provider_fallback import resolve_dispatch_choice
+from loregarden.services.provider_unavailability import live_unavailability
 from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
 from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     recharge_after_requeue,
 )
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unasked_awaits import (
     UNASKED_POINTER,
     UnaskedAwait,
@@ -48,6 +60,7 @@ from loregarden.services.unasked_awaits import (
     unasked_awaits,
 )
 from loregarden.services.usage_limit_wait import (
+    UsageLimitWait,
     has_reset,
     pending_usage_limit_waits,
     read_wait,
@@ -89,8 +102,38 @@ def _start(session: Session, plans: list[tuple[Ticket, InterruptionResume]], why
     return handled
 
 
+def _released_since(
+    session: Session, marker: Artifact, wait: UsageLimitWait, ticket: Ticket
+) -> bool:
+    """Whether the provider this stage would run on was freed after it parked.
+
+    Asked of the provider the stage would dispatch on now, and only when a mark on
+    it was cleared since: a wait with no such release keeps its stated time, or a
+    stage parked by something no mark records would restart on every pass.
+    """
+    workspace = workspace_for_ticket(session, ticket)
+    if workspace is None:
+        return False
+    run = session.get(AgentRun, wait.run_id)
+    adapter = resolve_dispatch_choice(
+        session,
+        workspace=workspace,
+        ticket_adapter=get_ticket_orchestration_runtime(ticket).cli_adapter,
+        agent_id=run.agent_id if run is not None else "",
+        ticket_id=ticket.id,
+        stage_key=wait.stage_key,
+    ).adapter
+    if adapter in live_unavailability(session, workspace.id):
+        return False
+    freed = select(ProviderUnavailability.id).where(
+        ProviderUnavailability.adapter == adapter,
+        col(ProviderUnavailability.cleared_at) >= marker.created_at,
+    )
+    return session.exec(freed).first() is not None
+
+
 def resume_usage_limit_waits(session: Session, *, now: datetime | None = None) -> list[str]:
-    """Requeue and restart every stage whose usage limit has reset.
+    """Requeue and restart every stage whose usage limit has reset or been lifted.
 
     A marker whose ticket is no longer blocked on its stage (a person got there
     first) is dropped without touching the ticket. One not yet due is kept.
@@ -99,9 +142,13 @@ def resume_usage_limit_waits(session: Session, *, now: datetime | None = None) -
     plans: list[tuple[Ticket, InterruptionResume]] = []
     for marker in pending_usage_limit_waits(session):
         wait = read_wait(marker)
-        if wait is None or not has_reset(wait, now=now):
+        if wait is None:
             continue
         ticket = session.get(Ticket, marker.ticket_id)
+        if not has_reset(wait, now=now) and (
+            ticket is None or not _released_since(session, marker, wait, ticket)
+        ):
+            continue
         session.delete(marker)
         session.commit()
         if ticket is None or not _parked_on(ticket, wait.stage_key):
