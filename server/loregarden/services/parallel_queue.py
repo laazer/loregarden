@@ -39,7 +39,8 @@ from loregarden.services.queue_repair import (
     resolve_repair_route,
 )
 from loregarden.services.queue_slot_claims import claim_is_fresh
-from loregarden.services.slot_occupancy import orchestration_holds_slot
+from loregarden.services.runs.run_concurrency import quiet_since
+from loregarden.services.slot_occupancy import SlotOccupancy, orchestration_holds_slot
 from loregarden.services.slot_pool import fit_slot_pool
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.workflow_service import (
@@ -321,6 +322,40 @@ def record_ghost_reclaim(session: Session, slot: AgentSlot) -> None:
     )
 
 
+def record_driverless_reclaim(
+    session: Session, slot: AgentSlot, run: OrchestrationRun, quiet_at: datetime | None
+) -> None:
+    """Say, where a person reads, that a lane was taken from a run still marked running.
+
+    The ghost reclaim beside this one is about a lane holding nothing. This is
+    the harder one to read without being told: the board reported lane
+    `slot_number` as running `run.run_code`, and it was — by every column —
+    until you ask the one question the columns do not answer, which is whether
+    a thread of this process is inside `execute` for it (lg-carry-product-3536).
+    Filed against the occupant's own ticket, which a lane holding a run has.
+    """
+    ticket = session.get(Ticket, run.ticket_id)
+    record_orchestrator_decision(
+        session,
+        ticket,
+        decision=OrchestratorDecision.RECLAIMED_DRIVERLESS_LANE,
+        stage_key=ticket.workflow_stage_key if ticket else "",
+        reason=(
+            f"Reclaimed lane {slot.slot_number} from {run.run_code}: it reads "
+            f"{run.status.value}, but no driver thread of this process is inside it and "
+            "nothing has run under it since it went quiet."
+        ),
+        evidence={
+            "slot_number": slot.slot_number,
+            "run_code": run.run_code,
+            "orchestration_run_id": run.id,
+            "orchestration_status": run.status.value,
+            "quiet_since": quiet_at.isoformat() if quiet_at else None,
+            "last_seen_at": run.last_seen_at.isoformat() if run.last_seen_at else None,
+        },
+    )
+
+
 def claim_free_slot(session: Session, *, preferred: int | None = None) -> AgentSlot | None:
     """Take a slot atomically, or return None because the pool is full.
 
@@ -586,15 +621,22 @@ class ParallelQueueService:
                 select(AgentSlot).where(AgentSlot.is_available == False)
             ).all()
             ghosts: list[AgentSlot] = []
+            driverless: list[tuple[AgentSlot, OrchestrationRun]] = []
             holds = self._repair_holds(occupied)
             for slot in occupied:
-                if self._occupant_is_live(slot, holds.get(slot.id)):
+                occupancy, occupant = self._occupancy(slot, holds.get(slot.id))
+                if occupancy is SlotOccupancy.LIVE:
                     continue
                 if not (slot.current_orchestration_run_id or slot.current_run_id):
                     # Busy with nothing in it. Not the ordinary residue above —
                     # a release that stopped short, or a reservation that never
                     # bound — and a person needs to see it happened (775).
                     ghosts.append(slot)
+                elif occupancy is SlotOccupancy.DRIVERLESS and occupant is not None:
+                    # Still marked running, and nothing is driving it. Recorded
+                    # rather than logged, for the same reason as the ghost above
+                    # and more so: the board reported this lane as running.
+                    driverless.append((slot, occupant))
                 else:
                     logger.info(
                         "Reclaiming slot %d: its occupant (%s) is no longer running",
@@ -612,6 +654,8 @@ class ParallelQueueService:
                 self.session.commit()
             for slot in ghosts:
                 record_ghost_reclaim(self.session, slot)
+            for slot, run in driverless:
+                record_driverless_reclaim(self.session, slot, run, quiet_since(self.session, run))
         except Exception:  # noqa: BLE001 - best-effort sweep; a board status read must not die with it
             # Best-effort: a sweep that cannot run must not take the board's
             # status read down with it.
@@ -636,6 +680,17 @@ class ParallelQueueService:
         ``hold`` is the slot's repair hold, read for every slot at once by
         `_repair_holds`.
         """
+        return self._occupancy(slot, hold)[0] is SlotOccupancy.LIVE
+
+    def _occupancy(
+        self, slot: AgentSlot, hold: QueuedRun | None
+    ) -> tuple[SlotOccupancy, OrchestrationRun | None]:
+        """`_occupant_is_live`'s answer with its grounds, and the occupant it read.
+
+        The sweep has to record *why* it took a lane back, and a bool cannot
+        say. The occupant comes back with the verdict so the caller does not
+        load the row a second time to name it.
+        """
         if hold is not None:
             # A repair hold is deliberate occupancy of a lane whose work has
             # already gone terminal, which is the exact shape this sweep exists
@@ -643,21 +698,23 @@ class ParallelQueueService:
             # lane back and the hold would protect nothing. The hold is bounded
             # by `queue_repair`, and `QueueLaneService._drive_repairing_entries`
             # is what ends it.
-            return True
+            return SlotOccupancy.LIVE, None
         if slot.current_orchestration_run_id:
             orch_run = self.session.get(OrchestrationRun, slot.current_orchestration_run_id)
             if not orch_run or orch_run.status not in LIVE_ORCHESTRATION_STATUSES:
-                return False
+                return SlotOccupancy.FINISHED, orch_run
             # Status alone is a promise only the run's own owner can keep. An
             # external harness that walked away left RUNNING behind and held its
             # lane permanently — not until restart, permanently. Occupancy asks
             # whether unfinished work remains, not whether anyone remembered to
             # say goodbye.
-            return orchestration_holds_slot(self.session, orch_run)
+            return orchestration_holds_slot(self.session, orch_run), orch_run
         if slot.current_run_id:
             run = self.session.get(AgentRun, slot.current_run_id)
-            return bool(run) and run.status in UNFINISHED_RUN_STATUSES
-        return claim_is_fresh(slot, now=datetime.now(timezone.utc))
+            live = bool(run) and run.status in UNFINISHED_RUN_STATUSES
+            return (SlotOccupancy.LIVE if live else SlotOccupancy.FINISHED), None
+        fresh = claim_is_fresh(slot, now=datetime.now(timezone.utc))
+        return (SlotOccupancy.LIVE if fresh else SlotOccupancy.FINISHED), None
 
     def _hold_stage_entry_for_repair(self, run_id: str) -> bool:
         """Hold a lane whose single-stage entry blocked on a repairable block.

@@ -70,6 +70,12 @@ class OrchestratorDecision(StrEnum):
     #: ids null, past the reservation grace — and was given back to the pool
     #: (775). Slot 1 sat that way for hours while the reclaim was a log line.
     RECLAIMED_GHOST_LANE = "reclaimed_ghost_lane"
+    #: A lane was taken back from an orchestration that still read RUNNING,
+    #: because no thread of this process was inside `execute` for it
+    #: (lg-carry-product-3536). Strictly more surprising than the ghost reclaim
+    #: above — that lane held nothing, this one held a run a board reports as
+    #: running — so a person must be able to see it happened.
+    RECLAIMED_DRIVERLESS_LANE = "reclaimed_driverless_lane"
     #: A ticket sitting on its terminal stage with no orchestration left to
     #: finish it was handed back to `finalize_workflow` (801). A landing that
     #: blocked and was then fixed by hand leaves exactly that residue.

@@ -1,28 +1,40 @@
-"""Invariant: no orchestration outlives its driver (lg-work-model-2853's restart).
+"""Invariant: no builtin orchestration outlives its driver.
 
-A builtin orchestration is driven by a thread in the server process that
-claimed it, and a restart kills that thread. Startup recovery fails and resumes
-such a run, except when an agent under it survived the restart: the reaper
-spares it, `run_resupervise` adopts the agent and settles its stage when it
-exits, and then nothing drives the next stage. orch_33e493 sat RUNNING for half
-an hour with its review done and its gate next, until the lease sweep failed it
-and left the ticket for a person to restart.
+A builtin orchestration is driven by a thread inside
+`BuiltinOrchestrator.execute`. When that thread stops without finishing the
+run, the row stays RUNNING, holds the execution lane it was admitted into, and
+nothing dispatches the stage it reached.
 
-So an orchestration that no driver in this process has renewed since boot, with
-no agent working under it and nothing finished under it for a short grace, is
-an orphan. Its ticket is queued first in its lane to carry on from the stage it
-reached (the reload-yield continuation, on the run's own terms), unless it has
-closed or blocked meanwhile, which the run's record then says.
+Two ways in, and they are asked differently because the driver registry can
+only answer about a driver that started:
 
-EXPECTED, not DEFECT: every restart with an agent mid-stage enters this state
-legitimately, and repairing it is the guard.
+* **RUNNING** — `run_concurrency.builtin_driver_absent` asks the fact: is a
+  thread of this process inside `execute` for this run id. That covers a driver
+  that stopped inside a living server, which is lg-carry-product-3536:
+  orch_e5a94e sat RUNNING for 21m41s on 2026-12-25 holding lane 4, its last
+  agent run long since SUCCEEDED, its ticket parked PENDING on the terminal
+  stage with the landing still owed.
+* **QUEUED** — a claim whose driver never entered `execute`, so the registry is
+  silent about it by design. For a claim the question really is "did the
+  process that made it die", and `booted_at()` is the right fact
+  (lg-work-model-2853: orch_33e493, whose agents survived a restart, was spared
+  at boot and then had no driver for the gate that followed).
+
+Either way: with no agent working under it and nothing finished under it for
+`DRIVER_GRACE`, it is an orphan. Its ticket is queued first in the lane this
+run holds, to carry on from the stage it reached (the reload-yield
+continuation, on the run's own terms), unless it has closed or blocked
+meanwhile, which the run's record then says.
+
+EXPECTED, not DEFECT: a restart enters this state legitimately every time an
+agent was mid-stage, and repairing it is the guard.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date
 
 from loregarden.core.process_boot import booted_at
 from loregarden.core.timestamps import as_utc
@@ -40,7 +52,10 @@ from loregarden.services.orchestration_callbacks import OrchestrationCallbackSer
 from loregarden.services.reload_yield import Continuation, queue_continuation
 from loregarden.services.runs.run_concurrency import (
     ACTIVE_ORCHESTRATION_STATUSES,
+    DRIVER_GRACE,
+    builtin_driver_absent,
     orchestration_lease_expired,
+    quiet_since,
     subtree_orchestration_ids,
 )
 from loregarden.services.runs.run_interruption import blocked_by_interruption
@@ -48,19 +63,29 @@ from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-#: How long after its last agent finished an orchestration must stay silent. A
-#: live driver renews the moment a stage's work returns (`_settle_finished_stage`),
-#: so this only waits out a driver in another process that is about to.
-DRIVER_GRACE = timedelta(minutes=2)
-
 ORPHAN_CONTINUE_MESSAGE = (
-    "Its driver stopped with a server restart while an agent finished the stage; "
-    "the ticket is queued to continue"
+    "Its driver stopped while an agent finished the stage; the ticket is queued to continue"
 )
 
 
 def _driverless(session: Session, run: OrchestrationRun) -> bool:
-    """Whether nothing in this process drives `run`, and nothing elsewhere has spoken."""
+    """Whether nothing drives `run` any more.
+
+    A RUNNING run is judged on the driver registry, which is a fact about this
+    process rather than an inference from a clock: see
+    `run_concurrency.builtin_driver_absent`, the one predicate every in-scope
+    reader of this question asks.
+
+    The boot comparison below is the QUEUED branch's alone. A claim whose
+    driver never reached `execute` has nothing in the registry to find, so
+    reading its absence as death would reap every claim waiting for a lane;
+    what did happen to such a claim is that the process holding it died, and
+    `booted_at()` is exactly that fact. Inline rather than extracted because a
+    second function asking it would be a second answer to this question, which
+    is the class of defect this module was rewritten for.
+    """
+    if run.status is OrchestrationRunStatus.RUNNING:
+        return builtin_driver_absent(session, run)
     boot = booted_at()
     if boot is None:
         return False
@@ -92,15 +117,23 @@ def _roots(session: Session, orphans: list[OrchestrationRun]) -> list[Orchestrat
 
 
 def orphaned_orchestrations(session: Session) -> list[Violation]:
-    """Entered when the driver died, which is at the latest the boot that found it."""
+    """Entered when the run went quiet, which is the last moment it was known alive.
+
+    Not the process boot: a driver can stop inside a living server, and in any
+    process that never marked a boot `booted_at()` is None, so dating a
+    violation by it told the monitor "for no time at all" about a lane that had
+    been pinned for 21 minutes.
+    """
+    minutes = int(DRIVER_GRACE.total_seconds() // 60)
     return [
         Violation(
             subject_id=run.id,
             ticket_id=run.ticket_id,
-            entered_at=booted_at(),
+            entered_at=quiet_since(session, run),
             detail=(
-                f"{run.run_code} is {run.status.value} with no driver since the server "
-                f"restarted (last renewed {run.last_seen_at or run.started_at})"
+                f"{run.run_code} is {run.status.value} with no driver inside it, no agent "
+                f"run in flight and nothing finished under it for over {minutes} minutes "
+                f"(last renewed {run.last_seen_at or run.started_at})"
             ),
         )
         for run in _roots(session, _orphans(session))
@@ -163,7 +196,7 @@ def continue_orphaned_orchestrations(session: Session, violations: Sequence[Viol
             continued.append(root.run_code)
     if continued:
         logger.warning(
-            "Queued %d ticket(s) to continue after their driver died in a restart: %s",
+            "Queued %d ticket(s) to continue after their driver stopped: %s",
             len(continued),
             ", ".join(continued),
         )
@@ -174,8 +207,7 @@ ORCHESTRATIONS_OUTLIVE_NO_DRIVER = Invariant(
     name="orchestrations_outlive_no_driver",
     ticket="lg-work-model-2853",
     statement=(
-        "no builtin orchestration stays active once its driver died in a restart and "
-        "nothing runs under it"
+        "no builtin orchestration stays active once nothing drives it and nothing runs under it"
     ),
     detect=orphaned_orchestrations,
     repair=continue_orphaned_orchestrations,
@@ -183,6 +215,7 @@ ORCHESTRATIONS_OUTLIVE_NO_DRIVER = Invariant(
     since=date(2026, 12, 4),
     expected_because=(
         "a restart kills every builtin driver thread; one whose agent survived is spared "
-        "at boot, and its stage settles after the driver is gone"
+        "at boot, and its stage settles after the driver is gone. A driver that stops "
+        "inside a living server (lg-carry-product-3536) leaves the same row"
     ),
 )

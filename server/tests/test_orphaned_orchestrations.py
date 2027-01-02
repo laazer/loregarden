@@ -1,10 +1,17 @@
-"""A restart does not leave a ticket's orchestration running with no driver.
+"""A ticket's orchestration does not stay running with no driver.
 
 lg-work-model-2853, 2026-12-03: the server restarted while its four reviewers
 ran. Boot spared orch_33e493 because their agents were alive, the reattach
 supervisor settled review at 20:49, and nothing dispatched the gate. The run
 read RUNNING for half an hour until the lease sweep failed it, and the ticket
 waited for a person to start it again.
+
+lg-carry-product-3536 widened it past the restart: a RUNNING builtin run is
+judged by whether a driver thread of this process is inside it, so the boot
+comparison is now only the QUEUED branch's — "the process that claimed this
+died" is still the right question for a claim that never started. That is why
+the `booted` fixture below is requested by the QUEUED tests alone; while it was
+autouse it was what made every shape in this file reachable.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
+from loregarden.core.driver_presence import driver_host
 from loregarden.models.domain import (
     ExternalHarness,
     OrchestrationRun,
@@ -42,14 +50,31 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-@pytest.fixture(name="booted", autouse=True)
-def booted_fixture() -> Iterator[datetime]:
-    """This process booted half an hour ago."""
-    booted = _now() - timedelta(minutes=30)
+@pytest.fixture(name="no_scheduling", autouse=True)
+def no_scheduling_fixture() -> Iterator[None]:
+    """The repair queues a continuation; nothing here wants the thread that drives it.
+
+    Also marks the process a driver host, which is what makes its empty driver
+    registry evidence that a RUNNING run has none (`core.driver_presence`).
+    Without it the predicate answers False everywhere, as it does in the CLI.
+    """
     with (
-        mock.patch("loregarden.services.orphaned_orchestrations.booted_at", return_value=booted),
+        driver_host(),
         mock.patch("loregarden.services.runs.run_service.schedule_orchestration"),
     ):
+        yield
+
+
+@pytest.fixture(name="booted")
+def booted_fixture() -> Iterator[datetime]:
+    """This process booted half an hour ago.
+
+    Requested, not autouse: only the QUEUED branch still reads the boot time, and
+    an autouse boot would let a RUNNING test pass on the inference this ticket
+    replaced rather than on the registry.
+    """
+    booted = _now() - timedelta(minutes=30)
+    with mock.patch("loregarden.services.orphaned_orchestrations.booted_at", return_value=booted):
         yield booted
 
 
@@ -70,13 +95,14 @@ def _orchestration(
     *,
     renewed: datetime | None = None,
     external: ExternalHarness | None = None,
+    status: OrchestrationRunStatus = OrchestrationRunStatus.RUNNING,
 ) -> OrchestrationRun:
     """A run the previous process drove, last renewed before this one booted."""
     run = OrchestrationRun(
         run_code=f"orch_{ticket.external_id}",
         ticket_id=ticket.id,
         workspace_id=ticket.workspace_id,
-        status=OrchestrationRunStatus.RUNNING,
+        status=status,
         started_at=_now() - timedelta(hours=1),
         last_seen_at=renewed or _now() - timedelta(minutes=50),
         external_harness=external,
@@ -147,14 +173,44 @@ def test_a_run_with_work_under_it_is_not_an_orphan(db_session: Session, ticket: 
     assert orphaned_orchestrations(db_session) == [], why
 
 
-def test_a_run_a_driver_renewed_since_boot_is_not_an_orphan(
+def test_a_queued_claim_renewed_since_boot_is_not_an_orphan(
     db_session: Session, ticket: Ticket, booted: datetime
 ):
-    """A driver in this process (or a live one elsewhere) renews at every stage boundary."""
-    run = _orchestration(db_session, ticket, renewed=booted + timedelta(minutes=1))
+    """The QUEUED branch, which keeps the boot comparison.
+
+    A claim this process made and has spoken for since boot is waiting for a
+    lane, not abandoned. RUNNING is judged on the driver registry instead
+    (`test_driver_presence.py`), because a renewal is a stamp a stopped driver
+    leaves behind.
+    """
+    run = _orchestration(
+        db_session,
+        ticket,
+        renewed=booted + timedelta(minutes=1),
+        status=OrchestrationRunStatus.QUEUED,
+    )
     _reviewer(db_session, run, status=RunStatus.SUCCEEDED, finished_ago=timedelta(minutes=10))
 
     assert orphaned_orchestrations(db_session) == []
+
+
+def test_a_queued_claim_whose_process_died_is_still_an_orphan(
+    db_session: Session, ticket: Ticket, booted: datetime
+):
+    """And the branch is not dead: a claim last spoken for before boot is gone.
+
+    Deleting the boot comparison outright — rather than scoping it to QUEUED —
+    passes every other test in this file and loses this one.
+    """
+    run = _orchestration(
+        db_session,
+        ticket,
+        renewed=booted - timedelta(minutes=5),
+        status=OrchestrationRunStatus.QUEUED,
+    )
+    _reviewer(db_session, run, status=RunStatus.SUCCEEDED, finished_ago=timedelta(minutes=10))
+
+    assert [v.subject_id for v in orphaned_orchestrations(db_session)] == [run.id]
 
 
 def test_an_external_harness_is_not_ours_to_continue(db_session: Session, ticket: Ticket):
@@ -172,9 +228,17 @@ def test_a_cancelled_run_is_not_continued(db_session: Session, ticket: Ticket):
     assert orphaned_orchestrations(db_session) == []
 
 
-def test_a_process_that_never_booted_a_server_sees_no_orphans(db_session: Session, ticket: Ticket):
-    """The CLI runs the same reconcile code, and has no driver thread to judge by."""
-    _orchestration(db_session, ticket)
+def test_a_process_that_never_booted_a_server_reads_no_queued_claim_as_orphaned(
+    db_session: Session, ticket: Ticket
+):
+    """The CLI runs the same reconcile code and knows nothing about another process's claim.
+
+    Narrowed to QUEUED on purpose: a RUNNING run *is* judged in such a process
+    now, which is the whole of lg-carry-product-3536 — while this read
+    `booted_at() is None -> nothing is orphaned`, the invariant reported nothing
+    at all outside the server, and that reads exactly like a clean database.
+    """
+    _orchestration(db_session, ticket, status=OrchestrationRunStatus.QUEUED)
 
     with mock.patch("loregarden.services.orphaned_orchestrations.booted_at", return_value=None):
         assert orphaned_orchestrations(db_session) == []
