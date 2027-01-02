@@ -29,7 +29,7 @@ from loregarden.services.worktree_environment import (
 )
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
-from tests.worktree_helpers import git, make_repo
+from tests.worktree_helpers import git, make_repo, npm_lock
 
 
 def _commit(repo: Path, files: dict[str, str]) -> None:
@@ -311,10 +311,10 @@ _NPM_CI = ("npm", "ci", "--prefer-offline", "--no-audit", "--no-fund")
 
 def _node_repo(tmp_path: Path, *, installed: bool = True) -> Path:
     repo = make_repo(tmp_path)
-    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": '{"v": 1}\n'})
+    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": npm_lock(dep="1")})
     if installed:
         (repo / "ts" / "node_modules" / "dep").mkdir(parents=True)
-        (repo / "ts" / "node_modules" / ".package-lock.json").write_text("{}\n")
+        (repo / "ts" / "node_modules" / ".package-lock.json").write_text(npm_lock(dep="1"))
     return repo
 
 
@@ -343,9 +343,24 @@ def test_a_node_lockfile_that_differs_from_the_parents_is_installed_in_the_tree(
     # node_modules lacked it, and its landing failed `tsup: command not found`.
     repo = _node_repo(tmp_path)
     tree = _tree(repo)
-    (tree / "ts" / "package-lock.json").write_text('{"v": 2, "tsup": true}\n')
+    (tree / "ts" / "package-lock.json").write_text(npm_lock(dep="1", tsup="8"))
     git(tree, "commit", "-qam", "add a dependency")
 
+    assert detected_steps(repo, tree) == [WorktreeSetupStep(dir="ts", command=_NPM_CI)]
+
+
+def test_an_install_the_parent_pulled_past_is_not_copied_and_says_so(tmp_path, caplog):
+    # lor-what-new-68: lore-eden's checkout had pulled a lockfile naming tsup and
+    # never installed it. Both lockfiles matched, so every tree got the old install.
+    repo = _node_repo(tmp_path)
+    _commit(repo, {".gitignore": "node_modules/\n"})
+    _commit(repo, {"ts/package-lock.json": npm_lock(dep="1", tsup="8")})
+    tree = _tree(repo)
+
+    link_ignored_toolchains(repo, tree)
+
+    assert not (tree / "ts" / "node_modules").exists()
+    assert "`npm ci` in" in caplog.text and str(repo / "ts") in caplog.text
     assert detected_steps(repo, tree) == [WorktreeSetupStep(dir="ts", command=_NPM_CI)]
 
 
@@ -356,7 +371,7 @@ def _npm_that_empties_first(bin_dir: Path) -> None:
     stub.write_text(
         "#!/bin/sh\nrm -rf node_modules/* node_modules/.package-lock.json\n"
         "[ ! -L node_modules ] || rm node_modules\n"
-        "mkdir -p node_modules/own && echo '{}' > node_modules/.package-lock.json\n"
+        "mkdir -p node_modules/own && cp package-lock.json node_modules/.package-lock.json\n"
     )
     stub.chmod(0o755)
 
@@ -369,7 +384,7 @@ def test_installing_in_a_tree_with_an_old_link_leaves_the_parents_install_alone(
     repo = _node_repo(tmp_path)
     (repo / ".git" / "info" / "exclude").write_text("node_modules\n")
     tree = _tree(repo)
-    (tree / "ts" / "package-lock.json").write_text('{"v": 2}\n')
+    (tree / "ts" / "package-lock.json").write_text(npm_lock(dep="2"))
     git(tree, "commit", "-qam", "add a dependency")
     link = tree / "ts" / "node_modules"
     link.symlink_to(repo / "ts" / "node_modules")

@@ -56,9 +56,8 @@ from pathlib import Path
 
 from loregarden.models.domain import Workspace
 from loregarden.services.git.native_git import git_binary
+from loregarden.services.npm_install import NODE_LOCK, NPM_INSTALL_RECORD
 from loregarden.services.toolchain_links import (
-    NODE_LOCK,
-    NPM_INSTALL_RECORD,
     ManifestListingFailed,
     env_files,
     tracked_manifests,
@@ -72,6 +71,7 @@ ENVIRONMENT_MODULES: tuple[str, ...] = (
     "loregarden.services.land_verification",
     "loregarden.services.command_never_started",
     "loregarden.services.tree_preparation",
+    "loregarden.services.npm_install",
     "loregarden.services.toolchain_links",
     "loregarden.services.worktree_environment",
     "loregarden.services.copy_on_write",

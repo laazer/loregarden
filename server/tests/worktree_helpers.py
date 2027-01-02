@@ -7,6 +7,7 @@ copies of that is how the DRY gate starts failing.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -448,3 +449,14 @@ def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str 
     session.commit()
     session.refresh(ticket)
     return sha
+
+
+def npm_lock(**versions: str) -> str:
+    """An npm lockfile naming each package at its version.
+
+    npm's record of an install (`node_modules/.package-lock.json`) has the same
+    format, so this is also the record of having installed exactly these.
+    """
+    packages: dict[str, dict[str, object]] = {"": {"name": "p"}}
+    packages.update({f"node_modules/{name}": {"version": v} for name, v in versions.items()})
+    return json.dumps({"lockfileVersion": 3, "packages": packages}) + "\n"
