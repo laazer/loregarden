@@ -48,7 +48,7 @@ from loregarden.services.requeue import superseded_by_requeue
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
-    rework_reroute_count,
+    stop_reason_text,
 )
 from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.rework_routing import handoff_target, same_stage_agent
@@ -122,13 +122,21 @@ def _reroute_or_block_for_rework(
         target_stage=target_stage,
         reroute_to_agent=report.reroute_to_agent or "",
     )
-    # A reject that names no agent goes to the implementer owning the files it
-    # cites, rather than back through keyword routing (`branch_owner.rework_owner`).
+    # A reject goes to whoever built the work, then the agent it names, then the
+    # implementer owning the files it cites, rather than back through keyword
+    # routing (`branch_owner.rework_owner`).
     # A rework back into its own stage stays with the agent that did the work.
-    next_agent = report.reroute_to_agent or (
-        rework_owner(orch.session, ticket, by_key.get(target_stage), full_context)
+    next_agent = (
+        rework_owner(
+            orch.session,
+            ticket,
+            by_key.get(target_stage),
+            full_context,
+            named=report.reroute_to_agent or "",
+        )
         if target_stage != run.stage_key
-        else same_stage_agent(
+        else report.reroute_to_agent
+        or same_stage_agent(
             by_key.get(run.stage_key), agent_id=run.agent_id, target_stage=target_stage
         )
     )
@@ -152,21 +160,9 @@ def _reroute_or_block_for_rework(
         )
         if split.split:
             return
-        count = rework_reroute_count(orch.session, ticket, target_stage)
-        if exhausted is ReworkStopReason.STUCK:
-            reason = (
-                f"Rework loop is not converging: '{target_stage}' raised the same finding "
-                f"against the same commit twice running (round {count}). Re-running cannot "
-                f"differ from the last attempt — nothing changed in the request or the code "
-                f"it was about. Paused for a human; the repeated finding is in the rework "
-                f"feedback."
-            )
-        else:
-            reason = (
-                f"Rework loop: '{target_stage}' has been rerouted {count}× without passing "
-                f"'{run.stage_key}'. Paused for a human — see the accumulated rework feedback "
-                f"before re-running."
-            )
+        reason = stop_reason_text(
+            orch.session, ticket, exhausted, target_stage=target_stage, from_stage=run.stage_key
+        )
         if split.refusal:
             reason = f"{reason} {split.refusal}"
         block_run_stage(orch, ticket, run, instance, stages, reason, halt_ticket=True)

@@ -43,6 +43,8 @@ class ReworkStopReason(StrEnum):
     NONE = "none"
     #: `MAX_REWORK_REROUTES` reroutes to this stage already happened.
     BUDGET = "budget"
+    #: `MAX_TICKET_REROUTES` reroutes already happened across the ticket's stages.
+    TICKET_BUDGET = "ticket_budget"
     #: The same finding, against the same tree, twice running.
     STUCK = "stuck"
 

@@ -109,6 +109,7 @@ from loregarden.services.handoff_tree_status import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
+from loregarden.services.plan_recheck import build_plan_recheck
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.provider_fallback import (
@@ -1094,6 +1095,11 @@ class CliAgentExecutor:
             titled_block(
                 "## Plan (settled by the plan stage)",
                 "" if is_verify else build_plan_context(self.session, ticket, run.stage_key),
+            ),
+            # A planner run again checks its own plan instead of redoing it.
+            titled_block(
+                "## Your earlier plan for this ticket",
+                build_plan_recheck(self.session, ticket, run),
             ),
             # The synthesizer gets the lanes instead of the settled plan — there
             # is no settled plan yet, producing it is the job.

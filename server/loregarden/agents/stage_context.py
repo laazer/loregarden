@@ -14,6 +14,7 @@ from loregarden.services.recheck_round import recheck_context_lines
 from loregarden.services.repair_brief import gate_fix_brief_for, repair_brief_for
 from loregarden.services.requeue import pending_requeue_reason
 from loregarden.services.rework_feedback import render_rework_feedback
+from loregarden.services.rework_repeat import repeat_notice
 from loregarden.services.stages.stage_verdict import (
     StageVerdict,
     collect_signals,
@@ -241,6 +242,7 @@ def _why_youre_here_lines(
     # ledger exists (older tickets, or non-reroute blocks).
     feedback = render_rework_feedback(session, ticket, stage_key) if session else ""
     feedback = feedback or ticket.blocking_issues
+    repeated = repeat_notice(session, ticket, stage_key) if session else ""
     brief = _repair_brief(session, ticket, run, stage_key)
     if brief:
         lines += ["", "## Why you're here — your repair brief", brief]
@@ -272,6 +274,7 @@ def _why_youre_here_lines(
             "reporting `pass` — each is from a prior reviewer or verifier that rejected this "
             "work. Later rounds do not supersede earlier ones; all must be resolved:",
             "",
+            *([repeated, ""] if repeated else []),
             feedback,
         ]
     return lines

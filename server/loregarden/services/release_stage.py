@@ -8,7 +8,10 @@ hours) repeated a clean pass that way, and 25 of them had nothing new to read.
 
 So a release starts the next stage. The exception is a finished plan whose
 ground moved while it waited: when what landed changed a file the ticket
-claims, or nothing says which files it changed, the plan is made again.
+claims, or nothing says which files it changed, the plan is made again, by a
+planner given the old one to check (`plan_recheck`). A wait that ended without
+landing moved nothing: lmkr-deploy-product-46 was planned twice because the
+ticket it waited on blocked, and that ticket's unlanded files were counted.
 """
 
 from __future__ import annotations
@@ -61,20 +64,28 @@ def release_stage(session: Session, ticket: Ticket, previous: OrchestrationRun |
     if following is None:
         return cursor
     if cursor in PLANNING_STAGE_KEYS:
-        stale = _plan_outdated_by(session, ticket, cursor)
+        stale = plan_outdated_by(session, ticket, cursor)
         if stale:
             logger.warning("%s: '%s' runs again: %s", ticket.external_id, cursor, stale)
             return cursor
     return following
 
 
-def _plan_outdated_by(session: Session, ticket: Ticket, stage_key: str) -> str:
-    """Why the finished plan may no longer hold, or "" when what landed left it alone."""
-    planned = session.exec(
-        select(AgentRun)
-        .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
-        .order_by(col(AgentRun.created_at).desc())
-    ).first()
+def plan_outdated_by(
+    session: Session, ticket: Ticket, stage_key: str, planned: AgentRun | None = None
+) -> str:
+    """Why the finished plan may no longer hold, or "" when what landed left it alone.
+
+    ``planned`` is the run that made it; the stage's newest run when not given.
+    """
+    planned = (
+        planned
+        or session.exec(
+            select(AgentRun)
+            .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
+            .order_by(col(AgentRun.created_at).desc())
+        ).first()
+    )
     if planned is None:
         return "no run of it is recorded"
     awaited = held_on_since(session, ticket.id, planned.created_at)
@@ -94,9 +105,12 @@ def _plan_outdated_by(session: Session, ticket: Ticket, stage_key: str) -> str:
 
 
 def _paths_landed(session: Session, prerequisite: Ticket) -> set[str] | None:
-    """Every file ``prerequisite`` and the tickets under it changed; None when unknown."""
+    """Every file ``prerequisite`` and the tickets under it landed; None when unknown.
+
+    Only a ticket that is done has landed anything.
+    """
     under = descendants_by_root(session, [prerequisite.id])[prerequisite.id]
-    done = [t for t in (prerequisite, *under) if t.state is not TicketState.WONT_DO]
+    done = [t for t in (prerequisite, *under) if t.state is TicketState.DONE]
     if not done:
         return set()
     paths = {path for ticket in done for path in ticket_recorded_paths(session, ticket)}

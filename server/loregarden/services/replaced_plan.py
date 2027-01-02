@@ -81,10 +81,10 @@ def plan_is_being_replaced(session: Session, ticket: Ticket) -> bool:
     drift = run_spec_drift(session, ticket, author)
     if drift is not None and drift.unsettles_criteria:
         return True
-    return _requeued_by_a_person_since(session, ticket, plan)
+    return requeued_by_a_person_since(session, ticket, plan)
 
 
-def _requeued_by_a_person_since(session: Session, ticket: Ticket, plan: Artifact) -> bool:
+def requeued_by_a_person_since(session: Session, ticket: Ticket, plan: Artifact) -> bool:
     payload = col(DomainEvent.payload_json)
     return (
         session.exec(
