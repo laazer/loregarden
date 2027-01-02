@@ -53,16 +53,17 @@ from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
 
-# Every test here drives merge-queue cycles over a real git repository: the commits, the
-# staging ref and the base moving under them are the thing under test, so the repository
-# cannot be stubbed away. The pair is already built once per process and copied
-# (`tests/repo_templates.from_template`); what is left is the copy and git itself, which
-# puts most of the module between 2.0s and 3.4s — under CI's 5s ceiling, over the 2s
-# stage budget. Marked at module level rather than per test because which of them crosses
-# 2s differs from run to run, so a per-test list would be stale the next time anyone edits
-# this file. Inherited: lg-carry-product-3563 surfaced it by changing one import here.
-pytestmark = pytest.mark.slow(
-    reason="it drives merge-queue cycles over a real git repository; see the note above"
+#: The exemption for a test that is slow *by construction*: it takes the real git pair
+#: (the `origin` fixture, or anything layered on it), so it launches ~57 git processes
+#: driving merge-queue cycles, which is the thing under test and cannot be stubbed away.
+#: The floor is ~1.2s — over the 2s stage budget for the handful that drive three or more
+#: cycles, under CI's 5s ceiling for the rest. Keyed per test on that structural fact
+#: rather than at module level on the file: a module-level `pytestmark` also exempted the
+#: cheap tests here and every test added later, whatever it did (lg-carry-product-3587).
+#: `tests/test_merge_queue_slow_marks.py` fails when this mark and the fixture closure
+#: disagree in either direction, so the membership cannot drift.
+GIT_CYCLE = pytest.mark.slow(
+    reason="it drives merge-queue cycles over a real git repository; see GIT_CYCLE"
 )
 
 REQUIRED = ["Server (Python)", "Client (TypeScript)", "PR UX section", "PR fix coverage"]
@@ -382,6 +383,7 @@ def entry_fixture(session, workspace, repo, github):
     return _enqueue(session, workspace, github, ticket, pr=ENTRY_PR, branch=ENTRY_BRANCH, head=head)
 
 
+@GIT_CYCLE
 def test_a_staged_commit_whose_checks_pass_lands_its_own_tree(
     session, workspace, origin, github, entry
 ):
@@ -401,6 +403,7 @@ def test_a_staged_commit_whose_checks_pass_lands_its_own_tree(
     assert github.merges == [(7, entry.staged_sha)]
 
 
+@GIT_CYCLE
 def test_staging_names_the_staged_pr_in_the_cycle_report(session, workspace, github, entry):
     report = _cycle(session, workspace, github)
     session.refresh(entry)
@@ -408,6 +411,7 @@ def test_staging_names_the_staged_pr_in_the_cycle_report(session, workspace, git
     assert any(f"PR #{ENTRY_PR}" in action for action in report.actions)
 
 
+@GIT_CYCLE
 def test_a_failed_push_requeues_the_entry_and_counts_the_attempt(
     session, workspace, origin, github, entry, caplog
 ):
@@ -432,6 +436,7 @@ def test_a_failed_push_requeues_the_entry_and_counts_the_attempt(
     assert git(origin, "rev-parse", f"refs/heads/publish/{ENTRY_BRANCH}") == before
 
 
+@GIT_CYCLE
 def test_an_entry_out_of_attempts_fails_without_staging_again(
     session, workspace, origin, github, entry
 ):
@@ -452,6 +457,7 @@ def test_an_entry_out_of_attempts_fails_without_staging_again(
     assert git(origin, "rev-parse", f"refs/heads/publish/{ENTRY_BRANCH}") == before
 
 
+@GIT_CYCLE
 def test_a_base_that_moves_after_staging_restages_instead_of_merging(
     session, workspace, repo, origin, github, entry
 ):
@@ -477,6 +483,7 @@ def test_a_base_that_moves_after_staging_restages_instead_of_merging(
     assert entry.attempts == 2
 
 
+@GIT_CYCLE
 def test_a_tree_mismatch_refuses_the_merge_naming_both_oids(session, workspace, github, entry):
     _cycle(session, workspace, github)
     session.refresh(entry)
@@ -492,6 +499,7 @@ def test_a_tree_mismatch_refuses_the_merge_naming_both_oids(session, workspace, 
     assert entry.detail.startswith("refused to merge")
 
 
+@GIT_CYCLE
 def test_a_conflict_fails_with_its_paths_and_the_next_entry_still_runs(
     session, workspace, repo, github, entry, caplog
 ):
@@ -544,6 +552,7 @@ def test_a_conflict_fails_with_its_paths_and_the_next_entry_still_runs(
     assert any(blocked.artifact_ref in r.getMessage() for r in later)
 
 
+@GIT_CYCLE
 def test_a_wait_that_expires_times_out_with_the_elapsed_time(session, workspace, github, entry):
     _cycle(session, workspace, github)
     session.refresh(entry)
@@ -563,6 +572,7 @@ def test_a_wait_that_expires_times_out_with_the_elapsed_time(session, workspace,
     assert "waited 120m" in entry.detail
 
 
+@GIT_CYCLE
 def test_a_timeout_names_the_hold_it_was_stuck_in(session, workspace, github, entry):
     _cycle(session, workspace, github)
     github.unreachable = True
@@ -583,6 +593,7 @@ def test_a_timeout_names_the_hold_it_was_stuck_in(session, workspace, github, en
     assert "did not answer" in entry.detail
 
 
+@GIT_CYCLE
 def test_a_repo_that_cannot_require_checks_gates_on_its_pr_heads_checks(
     session, workspace, github, entry
 ):
@@ -605,6 +616,7 @@ def test_a_repo_that_cannot_require_checks_gates_on_its_pr_heads_checks(
     assert github.merges == [(7, entry.staged_sha)]
 
 
+@GIT_CYCLE
 def test_a_repo_that_cannot_require_checks_and_ran_none_never_lands_unverified(
     session, workspace, github, entry
 ):
@@ -619,6 +631,7 @@ def test_a_repo_that_cannot_require_checks_and_ran_none_never_lands_unverified(
     assert github.merges == []
 
 
+@GIT_CYCLE
 def test_a_base_that_requires_nothing_never_lands_unverified_and_says_why(
     session, workspace, github, entry
 ):
@@ -635,6 +648,7 @@ def test_a_base_that_requires_nothing_never_lands_unverified_and_says_why(
     assert github.merges == []
 
 
+@GIT_CYCLE
 def test_a_stand_in_check_that_fails_on_the_staged_commit_fails_the_entry(
     session, workspace, github, entry
 ):
@@ -651,6 +665,7 @@ def test_a_stand_in_check_that_fails_on_the_staged_commit_fails_the_entry(
     assert "claude-review" in entry.detail
 
 
+@GIT_CYCLE
 def test_unreported_checks_and_an_unreachable_github_are_distinct_waits(
     session, workspace, github, entry
 ):
@@ -668,6 +683,7 @@ def test_unreported_checks_and_an_unreachable_github_are_distinct_waits(
     assert "did not answer" in entry.detail
 
 
+@GIT_CYCLE
 def test_a_failing_required_check_fails_the_entry_with_its_log(session, workspace, github, entry):
     _cycle(session, workspace, github)
     session.refresh(entry)
@@ -684,6 +700,7 @@ def test_a_failing_required_check_fails_the_entry_with_its_log(session, workspac
     assert "the tail of the log" in entry.log_tail
 
 
+@GIT_CYCLE
 def test_a_failing_check_the_base_does_not_require_fails_the_entry(
     session, workspace, github, entry
 ):
@@ -703,6 +720,7 @@ def test_a_failing_check_the_base_does_not_require_fails_the_entry(
     assert github.merges == []
 
 
+@GIT_CYCLE
 def test_a_check_the_base_does_not_require_is_waited_for_then_lands_once_it_passes(
     session, workspace, github, entry
 ):
@@ -731,6 +749,7 @@ def test_a_merge_check_that_cannot_answer_is_undetermined_never_clean():
     assert merge_verdict(MergeOutcome(ok=True, sha="x")) is MergeVerdict.CLEAN
 
 
+@GIT_CYCLE
 def test_a_preservation_check_that_raises_fails_the_entry_as_undetermined(
     session, workspace, github, entry
 ):
@@ -745,6 +764,7 @@ def test_a_preservation_check_that_raises_fails_the_entry_as_undetermined(
     assert github.merges == []
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize(
     ("step", "patch"),
     [
@@ -793,6 +813,7 @@ def test_a_cut_that_cannot_be_checked_fails_undetermined_and_stops_there(
     assert {name: spy.called for name, spy in spies.items()} == dict.fromkeys(later, False)
 
 
+@GIT_CYCLE
 def test_an_entry_withdrawn_under_the_loop_is_left_alone(session, workspace, github, entry):
     _cycle(session, workspace, github)
     github.on_read = lambda: withdraw(session, entry.id, reason="operator")
@@ -805,6 +826,7 @@ def test_an_entry_withdrawn_under_the_loop_is_left_alone(session, workspace, git
     assert any("withdrawn" in action for action in report.actions)
 
 
+@GIT_CYCLE
 def test_a_fix_committed_on_the_branch_while_it_waits_is_staged_instead_of_the_admitted_tip(
     session, workspace, repo, github, entry
 ):
@@ -825,6 +847,7 @@ def test_a_fix_committed_on_the_branch_while_it_waits_is_staged_instead_of_the_a
     assert "ci-repair.txt" in _staged_names(repo, entry.staged_sha)
 
 
+@GIT_CYCLE
 def test_a_branch_whose_tip_cannot_be_read_holds_the_entry_instead_of_staging_it(
     session, workspace, repo, github, entry
 ):
@@ -842,6 +865,7 @@ def _staged_names(repo: Path, sha: str) -> set[str]:
     return set(git(repo, "ls-tree", "-r", "--name-only", sha).splitlines())
 
 
+@GIT_CYCLE
 def test_the_loop_only_merges_the_candidate_onto_the_base(
     session, workspace, repo, origin, github, entry
 ):
@@ -858,6 +882,7 @@ def test_the_loop_only_merges_the_candidate_onto_the_base(
     assert git(origin, "rev-parse", "refs/heads/main") == base_before
 
 
+@GIT_CYCLE
 def test_two_candidates_land_in_turn_each_on_the_tip_the_first_produced(
     session, workspace, repo, origin, github, entry
 ):
@@ -909,6 +934,7 @@ def test_only_githubs_plan_refusal_reads_as_a_repo_without_required_checks(
     assert (type(raised.value) is RequiredChecksUnavailable) is permanent
 
 
+@GIT_CYCLE
 def test_a_pr_stacked_on_one_ahead_of_it_lands_without_a_rebase(
     session, workspace, repo, origin, github, entry
 ):
@@ -1145,6 +1171,7 @@ def test_every_stop_reason_has_a_case_that_reaches_it():
     assert set(STOP_CASES) == set(MergeQueueStopReason) - {MergeQueueStopReason.NONE}
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize("reason", list(STOP_CASES), ids=lambda reason: reason.value)
 def test_every_stop_records_its_coded_reason_and_the_action_on_its_card(
     session, workspace, github, entry, reason
@@ -1179,6 +1206,7 @@ def _trigger_fetch(session, workspace, github, entry) -> None:
         _cycle(session, workspace, github)
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize(
     ("reason", "trigger"),
     [
@@ -1209,6 +1237,7 @@ def test_a_recoverable_stop_retries_up_to_the_bound_then_asks_a_person(
     assert MergeQueueStopCard.model_validate_json(card.tool_input_json).stop_reason is reason
 
 
+@GIT_CYCLE
 def test_a_flaky_check_retry_lands_once_the_check_passes(session, workspace, github, entry):
     _trigger_flaky(session, workspace, github, entry)
     session.refresh(entry)
@@ -1223,6 +1252,7 @@ def test_a_flaky_check_retry_lands_once_the_check_passes(session, workspace, git
     assert not session.exec(select(Approval)).all()
 
 
+@GIT_CYCLE
 def test_a_real_check_failure_beside_a_flaky_one_stops_at_once(session, workspace, github, entry):
     _staged(session, workspace, github, entry)
     _fail_checks(github, entry, "Suite time (vs main)", "Server (Python)")
@@ -1233,6 +1263,7 @@ def test_a_real_check_failure_beside_a_flaky_one_stops_at_once(session, workspac
     assert (entry.auto_retries, entry.stop_reason) == (0, MergeQueueStopReason.CHECKS_FAILED)
 
 
+@GIT_CYCLE
 def test_a_persons_retry_gives_the_automatic_retries_back(session, workspace, github, entry):
     with contextlib.ExitStack() as stack:
         _case_timed_out(session, workspace, github, entry, stack)
@@ -1245,6 +1276,7 @@ def test_a_persons_retry_gives_the_automatic_retries_back(session, workspace, gi
     assert retried.auto_retries == 0
 
 
+@GIT_CYCLE
 def test_a_tree_whose_work_the_remote_never_had_still_gates_on_its_prs_checks(
     session, workspace, repo, github, entry
 ):
