@@ -17,6 +17,7 @@ from loregarden.services.merge_queue_failures import failed_tests
 from loregarden.services.merge_queue_github import GhQueueGitHub
 from loregarden.services.tickets.ticket_pull_request import GhCheck
 from tests.test_merge_queue_loop import (  # noqa: F401 - pytest fixtures
+    GIT_CYCLE,
     REQUIRED,
     _check,
     _cycle,
@@ -26,18 +27,6 @@ from tests.test_merge_queue_loop import (  # noqa: F401 - pytest fixtures
     repo_fixture,
     session_fixture,
     workspace_fixture,
-)
-
-# Every test here drives merge-queue cycles over a real git repository: the commits, the
-# staging ref and the base moving under them are the thing under test, so the repository
-# cannot be stubbed away. The pair is already built once per process and copied
-# (`tests/repo_templates.from_template`); what is left is the copy and git itself, which
-# puts most of the module between 2.0s and 3.4s — under CI's 5s ceiling, over the 2s
-# stage budget. Marked at module level rather than per test because which of them crosses
-# 2s differs from run to run, so a per-test list would be stale the next time anyone edits
-# this file. Inherited: lg-carry-product-3563 surfaced it by changing one import here.
-pytestmark = pytest.mark.slow(
-    reason="it drives merge-queue cycles over a real git repository; see the note above"
 )
 
 RUN = 45
@@ -88,6 +77,7 @@ def _advance(session, workspace, github, entry):
     return report
 
 
+@GIT_CYCLE
 def test_a_dead_runner_is_run_again_and_the_entry_keeps_its_place(
     session, workspace, github, testing
 ):
@@ -104,6 +94,7 @@ def test_a_dead_runner_is_run_again_and_the_entry_keeps_its_place(
     assert any("died" in action for action in report.actions)
 
 
+@GIT_CYCLE
 def test_a_rerun_that_has_not_reported_is_waited_for_not_asked_again(
     session, workspace, github, testing
 ):
@@ -117,6 +108,7 @@ def test_a_rerun_that_has_not_reported_is_waited_for_not_asked_again(
     assert not any("died" in action for action in report.actions)
 
 
+@GIT_CYCLE
 def test_the_rerun_lands_the_entry_when_it_passes(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True))
     _advance(session, workspace, github, testing)
@@ -127,6 +119,7 @@ def test_the_rerun_lands_the_entry_when_it_passes(session, workspace, github, te
     assert testing.state is MergeQueueState.MERGED
 
 
+@GIT_CYCLE
 def test_a_runner_that_dies_twice_stops_the_entry_and_says_so(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True, attempt=2))
 
@@ -137,6 +130,7 @@ def test_a_runner_that_dies_twice_stops_the_entry_and_says_so(session, workspace
     assert "attempt 2" in testing.detail
 
 
+@GIT_CYCLE
 def test_a_rerun_that_fails_for_real_stops_the_entry(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True))
     _advance(session, workspace, github, testing)
@@ -149,6 +143,7 @@ def test_a_rerun_that_fails_for_real_stops_the_entry(session, workspace, github,
     assert "died" not in testing.detail
 
 
+@GIT_CYCLE
 def test_a_failure_with_a_verdict_is_never_run_again(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=False))
     _advance(session, workspace, github, testing)
@@ -156,6 +151,7 @@ def test_a_failure_with_a_verdict_is_never_run_again(session, workspace, github,
     assert testing.state is MergeQueueState.FAILED
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize("real_first", [True, False])
 def test_a_real_failure_beside_a_dead_runner_stops_the_entry(
     session, workspace, github, testing, real_first
@@ -166,6 +162,7 @@ def test_a_real_failure_beside_a_dead_runner_stops_the_entry(
     assert testing.state is MergeQueueState.FAILED
 
 
+@GIT_CYCLE
 def test_a_check_that_is_not_an_actions_job_is_judged_as_it_stands(
     session, workspace, github, testing
 ):
@@ -175,6 +172,7 @@ def test_a_check_that_is_not_an_actions_job_is_judged_as_it_stands(
     assert testing.state is MergeQueueState.FAILED
 
 
+@GIT_CYCLE
 def test_a_failed_check_that_is_not_an_actions_job_beside_a_dead_runner_stops_the_entry(
     session, workspace, github, testing
 ):
@@ -184,18 +182,21 @@ def test_a_failed_check_that_is_not_an_actions_job_beside_a_dead_runner_stops_th
     assert testing.state is MergeQueueState.FAILED
 
 
+@GIT_CYCLE
 def test_two_dead_jobs_of_one_run_are_run_again_together(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True), client=_job(died=True))
     _advance(session, workspace, github, testing)
     assert github.reruns == [RUN]
 
 
+@GIT_CYCLE
 def test_dead_jobs_of_two_runs_are_each_run_again(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True), client=_job(died=True, run=OTHER_RUN))
     _advance(session, workspace, github, testing)
     assert github.reruns == [RUN, OTHER_RUN]
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize("died", [True, False])
 def test_a_failure_is_not_judged_or_rerun_while_its_run_is_still_going(
     session, workspace, github, testing, died
@@ -219,6 +220,7 @@ def test_a_failure_is_not_judged_or_rerun_while_its_run_is_still_going(
     assert testing.state is (MergeQueueState.TESTING if died else MergeQueueState.FAILED)
 
 
+@GIT_CYCLE
 def test_a_rerun_in_progress_is_waited_for_as_a_rerun(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True))
     _advance(session, workspace, github, testing)
@@ -228,6 +230,7 @@ def test_a_rerun_in_progress_is_waited_for_as_a_rerun(session, workspace, github
     assert "running again" in testing.detail
 
 
+@GIT_CYCLE
 def test_one_unfinished_run_holds_a_failure_in_a_finished_one(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=False, run=OTHER_RUN), client=_job(died=False))
     github.running.add(RUN)
@@ -258,6 +261,7 @@ def _fail_shard(github, testing, shard: ActionsJob) -> None:
     )
 
 
+@GIT_CYCLE
 def test_a_dead_shard_is_run_again_though_the_job_gathering_it_failed(
     session, workspace, github, testing
 ):
@@ -268,6 +272,7 @@ def test_a_dead_shard_is_run_again_though_the_job_gathering_it_failed(
     assert "Server tests (2)" in testing.detail and "Server (Python)" not in testing.detail
 
 
+@GIT_CYCLE
 def test_a_failed_shard_ejects(session, workspace, github, testing):
     _fail_shard(github, testing, _job(died=False))
     _advance(session, workspace, github, testing)
@@ -275,6 +280,7 @@ def test_a_failed_shard_ejects(session, workspace, github, testing):
     assert testing.state is MergeQueueState.FAILED
 
 
+@GIT_CYCLE
 def test_a_gathering_job_that_fails_alone_ejects(session, workspace, github, testing):
     _fail(github, testing, server=_gather())
     _advance(session, workspace, github, testing)
@@ -288,6 +294,7 @@ def test_a_job_that_failed_another_step_too_does_not_only_gather():
     assert _gather().gathers and not job.gathers
 
 
+@GIT_CYCLE
 def test_a_refused_rerun_stops_the_entry_with_githubs_words(session, workspace, github, testing):
     _fail(github, testing, server=_job(died=True))
     github.rerun_refused = "Must have admin rights to Repository"
@@ -296,6 +303,7 @@ def test_a_refused_rerun_stops_the_entry_with_githubs_words(session, workspace, 
     assert "Must have admin rights" in testing.detail
 
 
+@GIT_CYCLE
 def test_github_not_answering_about_the_job_is_a_wait_not_a_verdict(
     session, workspace, github, testing
 ):
@@ -309,6 +317,7 @@ def test_github_not_answering_about_the_job_is_a_wait_not_a_verdict(
     assert report.errors
 
 
+@GIT_CYCLE
 def test_the_rerun_gets_its_own_wait_and_only_when_it_is_asked_for(
     session, workspace, github, testing
 ):
@@ -373,6 +382,7 @@ def _stop_on(session, workspace, github, testing, log: str = LOG) -> str:
     return testing.detail
 
 
+@GIT_CYCLE
 def test_a_stop_names_the_tests_that_also_failed_other_prs(session, workspace, github, testing):
     _failed_entry(session, workspace, 90, LOG.splitlines()[0], position=900)
     _failed_entry(session, workspace, 91, LOG.splitlines()[0], position=901)
@@ -382,6 +392,7 @@ def test_a_stop_names_the_tests_that_also_failed_other_prs(session, workspace, g
     assert "test_two" not in detail
 
 
+@GIT_CYCLE
 def test_a_test_that_failed_only_elsewhere_is_not_named(session, workspace, github, testing):
     _failed_entry(session, workspace, 90, LOG, position=900)
     detail = _stop_on(session, workspace, github, testing, log=LOG.splitlines()[0])
@@ -389,6 +400,7 @@ def test_a_test_that_failed_only_elsewhere_is_not_named(session, workspace, gith
     assert "test_two" not in detail and "test_three" not in detail
 
 
+@GIT_CYCLE
 def test_a_long_list_of_tests_is_counted_not_spelled_out(session, workspace, github, testing):
     log = "\n".join(f"FAILED tests/test_x.py::test_{n}" for n in range(7))
     _failed_entry(session, workspace, 90, log, position=900)
@@ -397,6 +409,7 @@ def test_a_long_list_of_tests_is_counted_not_spelled_out(session, workspace, git
     assert "and 2 more" in detail
 
 
+@GIT_CYCLE
 @pytest.mark.parametrize(
     "fields",
     [
@@ -411,11 +424,13 @@ def test_a_landed_or_old_failure_elsewhere_is_not_named(
     assert "also failed" not in _stop_on(session, workspace, github, testing)
 
 
+@GIT_CYCLE
 def test_the_same_prs_earlier_failure_is_not_elsewhere(session, workspace, github, testing):
     _failed_entry(session, workspace, testing.pr_number, LOG, position=900)
     assert "also failed" not in _stop_on(session, workspace, github, testing)
 
 
+@GIT_CYCLE
 def test_a_log_that_names_no_test_says_nothing_about_elsewhere(session, workspace, github, testing):
     _failed_entry(session, workspace, 90, LOG, position=900)
     assert "also failed" not in _stop_on(session, workspace, github, testing, log="no summary")
