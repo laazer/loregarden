@@ -387,7 +387,17 @@ class WorktreeService:
         `cleaned_worktree_rows_leave_no_registration` reports and retries a
         registration this left behind. `worktree add` does not prune, so
         without one the next add for the branch fails with "already checked out".
+
+        With the repository itself gone there is no record left to drop, and no
+        directory for git to run in: the raise kept the row active, to fail
+        the same way on every pass (lg898-canvas, its folder deleted). A
+        repository the kernel will not read still raises.
         """
+        if directory_state(self.repo_path) is DirectoryState.ABSENT:
+            logger.warning(
+                "No repository at %s, so no worktree registration to prune", self.repo_path
+            )
+            return
         prune = run_git(
             ["worktree", "prune"],
             cwd=str(self.repo_path),
