@@ -22,7 +22,7 @@ import type { ChatMessageView } from "./chatUtils";
 export interface ChatMessageActionHandlers {
   /** Branch the thread at this turn, dropping everything after it. */
   onFork?: (message: ChatMessageView) => void | Promise<unknown>;
-  /** File this reply as a ticket and open it. */
+  /** Open the create form filled in from this reply. */
   onStartTicket?: (message: ChatMessageView) => void | Promise<unknown>;
 }
 
@@ -64,9 +64,8 @@ export function ChatMessageActions({
       Promise.resolve(action(message))
         .catch(() => {
           // silent-ok: every handler reports its own failure — fork toasts from
-          // `useChatMessageActions`, and the ticket mutation carries
-          // `meta.errorTitle`, so the global MutationCache toast fires. This
-          // catch exists to release the row, not to hide the error.
+          // `useChatMessageActions`, and starting a ticket only opens a form
+          // whose own mutation carries `meta.errorTitle`. This catch exists to release the row, not to hide the error.
         })
         .finally(() => setPending(null));
     },
@@ -105,7 +104,7 @@ export function ChatMessageActions({
         <OverflowMenu label="More actions for this reply" align="left" disabled={pending !== null}>
           <OverflowMenuItem
             onSelect={() => run("ticket", onStartTicket)}
-            title="File this reply as a ticket and open it"
+            title="Open a new ticket filled in from this reply"
           >
             Start as ticket
           </OverflowMenuItem>

@@ -1,10 +1,10 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { ChatMessageActionHandlers } from "../components/chat/ChatMessageActions";
 import { chatMessageBody, type ChatMessageView } from "../components/chat/chatUtils";
+import { startChatTicket } from "../state/chatTicketStore";
 import { describeError, pushToast } from "../state/toastStore";
 import type { ChatArchive } from "./useActiveChatSession";
-import { useCreateChatTicket } from "./useCreateChatTicket";
 
 /** Longest ticket title a reply is allowed to become. */
 const MAX_TICKET_TITLE = 120;
@@ -41,9 +41,7 @@ export function useChatMessageActions({
   /** False on a canned thread (the primitive gallery): nothing to branch or file. */
   enabled?: boolean;
 }): ChatMessageActionHandlers {
-  const createTicket = useCreateChatTicket(workspaceSlug);
-
-  const startTicket = (message: ChatMessageView) => {
+  const startTicket = useCallback((message: ChatMessageView) => {
     const body = chatMessageBody(message).trim();
     const title = ticketTitleFromReply(body);
     // A reply that is only a card — a gate, a ticket list — has no prose to
@@ -54,10 +52,10 @@ export function useChatMessageActions({
         message: "This reply has no text to make a ticket from.",
         tone: "error",
       });
-      return Promise.resolve();
+      return;
     }
-    return createTicket.mutateAsync({ title, description: body });
-  };
+    startChatTicket({ workspaceSlug, title, description: body });
+  }, [workspaceSlug]);
 
   const forkFromMessage = archive?.forkFromMessage;
   const canFork = enabled && Boolean(forkFromMessage && archive?.sessionId);
@@ -84,9 +82,6 @@ export function useChatMessageActions({
         : undefined,
       onStartTicket: canFile ? startTicket : undefined,
     }),
-    // `startTicket` closes over a mutation whose identity is stable for the
-    // workspace; re-created every render, it would churn the memo for nothing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canFork, canFile, forkFromMessage, createTicket],
+    [canFork, canFile, forkFromMessage, startTicket],
   );
 }

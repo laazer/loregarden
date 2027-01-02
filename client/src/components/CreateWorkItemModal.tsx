@@ -45,6 +45,12 @@ export interface CreateWorkItemDraft {
   priority: number;
 }
 
+/** Text the form opens with. Its parent is then never guessed: see `initialDraft`. */
+export interface CreateWorkItemPrefill {
+  title: string;
+  description: string;
+}
+
 interface CreateWorkItemModalProps {
   open: boolean;
   workspaceSlug: string;
@@ -58,6 +64,7 @@ interface CreateWorkItemModalProps {
   parentTicketTitle?: string;
   parentTicketType?: WorkItemType | null;
   lockParent?: boolean;
+  prefill?: CreateWorkItemPrefill;
   isSaving: boolean;
   errorMessage?: string | null;
   onClose: () => void;
@@ -78,13 +85,16 @@ function initialDraft(
   selectedTicketId: string | null,
   ticketTree: TicketTreeNode[],
   lockedParent?: { id: string; type: WorkItemType } | null,
+  prefill?: CreateWorkItemPrefill,
 ): CreateWorkItemDraft {
+  const title = prefill?.title ?? "";
+  const description = prefill?.description ?? "";
   if (lockedParent) {
     return {
-      title: "",
+      title,
       work_item_type: defaultChildType(lockedParent.type),
       parent_ticket_id: lockedParent.id,
-      description: "",
+      description,
       acceptance_criteria: "",
       priority: 3,
     };
@@ -106,15 +116,15 @@ function initialDraft(
   } else if (selectedNode) {
     work_item_type = defaultChildType(selectedNode.work_item_type);
     parent_ticket_id = selectedNode.id;
-  } else {
+  } else if (!prefill) {
     work_item_type = "milestone";
   }
 
   return {
-    title: "",
+    title,
     work_item_type,
     parent_ticket_id,
-    description: "",
+    description,
     acceptance_criteria: "",
     priority: 3,
   };
@@ -127,8 +137,8 @@ function initialDraft(
  */
 function isUntouched(draft: CreateWorkItemDraft, seeded: CreateWorkItemDraft): boolean {
   return (
-    draft.title === "" &&
-    draft.description === "" &&
+    draft.title === seeded.title &&
+    draft.description === seeded.description &&
     draft.acceptance_criteria === "" &&
     draft.work_item_type === seeded.work_item_type &&
     draft.priority === seeded.priority
@@ -148,6 +158,7 @@ export function CreateWorkItemModal({
   parentTicketTitle = "",
   parentTicketType = null,
   lockParent = false,
+  prefill,
   isSaving,
   errorMessage,
   onClose,
@@ -160,7 +171,7 @@ export function CreateWorkItemModal({
       : null;
 
   const [draft, setDraft] = useState<CreateWorkItemDraft>(() =>
-    initialDraft(tickets, selectedTicketId, ticketTree, lockedParent),
+    initialDraft(tickets, selectedTicketId, ticketTree, lockedParent, prefill),
   );
 
   // Read inside the seeding effect without making every keystroke re-run it.
@@ -180,10 +191,10 @@ export function CreateWorkItemModal({
     }
     const seeded = seededRef.current;
     if (seeded && !isUntouched(draftRef.current, seeded)) return;
-    const next = initialDraft(tickets, selectedTicketId, ticketTree, lockedParent);
+    const next = initialDraft(tickets, selectedTicketId, ticketTree, lockedParent, prefill);
     seededRef.current = next;
     setDraft(next);
-  }, [open, selectedTicketId, tickets, ticketTree, lockedParent?.id, lockedParent?.type]);
+  }, [open, selectedTicketId, tickets, ticketTree, lockedParent?.id, lockedParent?.type, prefill]);
 
   const criteriaCount = parseAcceptanceCriteriaText(draft.acceptance_criteria).length;
 
@@ -211,16 +222,17 @@ export function CreateWorkItemModal({
       }
       return;
     }
-    if (parentOptions.length === 0) {
-      if (draft.parent_ticket_id) {
-        setDraft((d) => ({ ...d, parent_ticket_id: "" }));
-      }
-      return;
+    // Any parent the type may hang off is kept, not only the usual one: a bug
+    // may sit under a milestone and a task under a bug.
+    const current = tickets.find((t) => t.id === draft.parent_ticket_id);
+    if (current && allowedChildTypes(current.work_item_type).includes(draft.work_item_type)) return;
+    // A prefilled draft came from somewhere other than the tree, so the first
+    // ticket in the list is no guess at where it belongs; the operator picks.
+    const fallback = prefill ? "" : (parentOptions[0]?.id ?? "");
+    if (draft.parent_ticket_id !== fallback) {
+      setDraft((d) => ({ ...d, parent_ticket_id: fallback }));
     }
-    if (!parentOptions.some((p) => p.id === draft.parent_ticket_id)) {
-      setDraft((d) => ({ ...d, parent_ticket_id: parentOptions[0].id }));
-    }
-  }, [draft.work_item_type, draft.parent_ticket_id, parentOptions, lockParent]);
+  }, [draft.work_item_type, draft.parent_ticket_id, parentOptions, tickets, lockParent, prefill]);
 
   useEffect(() => {
     if (!lockedParent) return;
