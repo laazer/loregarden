@@ -14,6 +14,8 @@ first ticket.
 
 from __future__ import annotations
 
+import logging
+import shutil
 from datetime import date
 from pathlib import Path
 
@@ -28,6 +30,9 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
+from loregarden.services.interrupted_releases import cleaned_rows_still_registered
+from loregarden.services.worktree_lifecycle import reconcile_worktrees
+from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo
 
@@ -619,3 +624,50 @@ def test_empty_parked_at_is_not_stated(INVARIANT, session, workspace):
         assert reconcile_worktrees(session) == 1
         session.refresh(row_boot)
         assert row_boot.state == WorktreeState.CLEANUP.value
+
+
+# --- the whole repository is gone --------------------------------------------
+
+
+@pytest.fixture(name="repo_gone")
+def repo_gone_fixture(session, workspace, orphan) -> Worktree:
+    """lg898-canvas: the experiment's folder was deleted, repository and checkouts together."""
+    shutil.rmtree(Path(workspace.repo_path))
+    return orphan
+
+
+def test_a_row_is_settled_when_its_repository_is_gone_too(INVARIANT, session, repo_gone, caplog):
+    """`git worktree prune` has no directory to run in, and no registration is left to drop.
+
+    It raised FileNotFoundError, read as "the filesystem would not say", so the row
+    stayed active and failed the same way on every pass.
+    """
+    with caplog.at_level(logging.WARNING):
+        assert INVARIANT.repair(session, list(INVARIANT.detect(session))) == 1
+
+    session.refresh(repo_gone)
+    assert repo_gone.state is WorktreeState.CLEANUP
+    assert list(INVARIANT.detect(session)) == []
+    assert "would not say" not in caplog.text
+    # The settled row is read by the registration check next: it must not meet the same crash.
+    assert cleaned_rows_still_registered(session) == []
+
+
+def test_boot_settles_a_row_whose_repository_is_gone(session, repo_gone):
+    assert reconcile_worktrees(session) == 1
+    session.refresh(repo_gone)
+    assert repo_gone.state is WorktreeState.CLEANUP
+
+
+def test_a_repository_the_kernel_will_not_read_keeps_the_row(session, workspace, orphan):
+    """Only an absence settles: a folder that cannot be read may still hold the registration."""
+    parent = Path(workspace.repo_path).parent
+    service = WorktreeService(session, workspace.repo_path)
+    parent.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            service.settle_absent_checkout(orphan)
+    finally:
+        parent.chmod(0o755)
+    session.refresh(orphan)
+    assert orphan.state is WorktreeState.ACTIVE
