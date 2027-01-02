@@ -103,20 +103,52 @@ def branch_owner(session: Session, ticket: Ticket, stage: WorkflowStageDef) -> B
 
 
 def rework_owner(
-    session: Session, ticket: Ticket, stage: WorkflowStageDef | None, context: str
+    session: Session,
+    ticket: Ticket,
+    stage: WorkflowStageDef | None,
+    context: str,
+    *,
+    named: str = "",
 ) -> str:
-    """Who a reject naming no agent goes to, or "" to leave it to routing.
+    """Who a reject to ``stage`` goes to, or "" to leave it to routing. ``named`` is the reject's ask.
 
-    A branch in both trees stays with the full-stack implementer even when the
-    finding cites one of them: that run holds the session, and a scoped sibling
-    could not follow the fix across. Any other branch goes to `owner_of_finding`.
+    A branch in both trees, or one the full-stack implementer built, stays with
+    that agent even when the finding cites one tree and the reviewer names its
+    implementer: that run holds the session, and a scoped sibling could not
+    follow the fix across. All three full-stack builds reviewers sent back by
+    2027-01-02 (lg-carry-product-3560, -3563, lmkr-deploy-product-54) named a
+    scoped one, and two of them then ran both halves. A named agent that is not
+    a scoped implementer (a debugger) is a different kind of ask, and stands.
+    Any other branch goes to ``named``, then to `owner_of_finding`.
     """
     if stage is None:
-        return ""
-    owner = branch_owner(session, ticket, stage)
-    if owner is not None and owner.agent_id == FULLSTACK_AGENT_ID:
-        return owner.agent_id
-    return owner_of_finding(stage, context)
+        return named
+    if not named or named in AGENT_PATH_SCOPES:
+        owner = branch_owner(session, ticket, stage)
+        if owner is not None and owner.agent_id == FULLSTACK_AGENT_ID:
+            return owner.agent_id
+        if _last_builder(session, ticket, stage) == FULLSTACK_AGENT_ID and stage_offers_agent(
+            stage, FULLSTACK_AGENT_ID
+        ):
+            return FULLSTACK_AGENT_ID
+    return named or owner_of_finding(stage, context)
+
+
+def _last_builder(session: Session, ticket: Ticket, stage: WorkflowStageDef) -> str:
+    """The implementer whose run of ``stage`` last succeeded, or ""."""
+    return (
+        session.exec(
+            select(AgentRun.agent_id)
+            .where(
+                AgentRun.ticket_id == ticket.id,
+                AgentRun.stage_key == stage.key,
+                col(AgentRun.status) == RunStatus.SUCCEEDED,
+                col(AgentRun.agent_id).in_([FULLSTACK_AGENT_ID, *AGENT_PATH_SCOPES]),
+            )
+            .order_by(col(AgentRun.created_at).desc())
+        ).first()
+        or ""
+    )
 
 
 def unpinned(ticket: Ticket) -> bool:

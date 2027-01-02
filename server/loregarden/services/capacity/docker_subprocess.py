@@ -198,6 +198,23 @@ def run_docker(
     )
 
 
+#: Prints the endpoint of the docker context in use. A whole command, because
+#: `context` also has verbs that change or remove one.
+ACTIVE_ENDPOINT_COMMAND = ("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+
+
+def run_docker_active_endpoint() -> subprocess.CompletedProcess:
+    """Ask the docker CLI which daemon it talks to. Raises as `run_docker` does."""
+    return subprocess.run(  # noqa: S603 — fixed argv, no shell
+        [settings.docker_binary, *ACTIVE_ENDPOINT_COMMAND],
+        env=scrubbed_docker_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=settings.docker_probe_timeout_seconds,
+    )
+
+
 #: The exact argv of every docker command the person-run disk cleanup may issue.
 #: Whole commands, not verbs: `image prune -a -f --filter …` is refused, and
 #: there is deliberately no `system prune`, whose `--volumes` deletes the named

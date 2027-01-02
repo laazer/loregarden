@@ -28,7 +28,7 @@ from loregarden.services.agent_scope import crossed_paths
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestrator_decisions import decisions_of
 from loregarden.services.seed import seed_database
-from loregarden.services.stages.branch_owner import branch_owner
+from loregarden.services.stages.branch_owner import branch_owner, rework_owner
 from loregarden.services.stages.stage_dispatch_prep import resolve_run_agent
 from loregarden.services.workflow_service import workflow_instance_for
 from sqlmodel import Session
@@ -80,15 +80,20 @@ def ticket_fixture(db_session: Session) -> Ticket:
 
 
 def _changed(
-    session: Session, ticket: Ticket, *paths: str, status: RunStatus = RunStatus.SUCCEEDED
+    session: Session,
+    ticket: Ticket,
+    *paths: str,
+    status: RunStatus = RunStatus.SUCCEEDED,
+    agent_id: str = "test_designer",
+    stage_key: str = "test-design",
 ) -> None:
     session.add(
         AgentRun(
             run_code=f"r-{uuid4().hex[:6]}",
             ticket_id=ticket.id,
             workspace_id=ticket.workspace_id,
-            agent_id="test_designer",
-            stage_key="test-design",
+            agent_id=agent_id,
+            stage_key=stage_key,
             status=status,
             changed_paths_json=json.dumps(list(paths)),
         )
@@ -250,3 +255,44 @@ def test_an_unreadable_row_is_skipped_and_the_rest_still_decide(db_session, tick
 
     assert owner is not None and owner.agent_id == "backend_implementer"
     assert "r-bad" in caplog.text
+
+
+@pytest.mark.parametrize("named", ["", "backend_implementer", "frontend_implementer"])
+def test_rework_returns_to_the_fullstack_builder_whoever_the_reviewer_names(
+    db_session, ticket, named
+):
+    _changed(db_session, ticket, "server/x.py", "client/src/a.ts")
+    assert (
+        rework_owner(db_session, ticket, FULLSTACK_IMPLEMENT, "server/x.py:1", named=named)
+        == FULLSTACK_AGENT_ID
+    )
+
+
+def test_a_fullstack_build_that_touched_one_tree_still_goes_back_to_it(db_session, ticket):
+    _changed(db_session, ticket, "server/x.py", agent_id=FULLSTACK_AGENT_ID, stage_key="implement")
+    assert (
+        rework_owner(db_session, ticket, FULLSTACK_IMPLEMENT, "", named="backend_implementer")
+        == FULLSTACK_AGENT_ID
+    )
+    assert rework_owner(db_session, ticket, IMPLEMENT, "", named="backend_implementer") == (
+        "backend_implementer"
+    ), "a stage that does not offer the builder runs the one named"
+
+
+def test_a_named_agent_that_is_not_an_implementer_stands(db_session, ticket):
+    _changed(db_session, ticket, "server/x.py", "client/src/a.ts")
+    assert rework_owner(db_session, ticket, FULLSTACK_IMPLEMENT, "", named="debugger") == "debugger"
+
+
+def test_a_named_implementer_outranks_the_cited_files_on_a_scoped_build(db_session, ticket):
+    _changed(db_session, ticket, "server/x.py")
+    assert (
+        rework_owner(
+            db_session,
+            ticket,
+            FULLSTACK_IMPLEMENT,
+            "client/src/a.ts:3",
+            named="backend_implementer",
+        )
+        == "backend_implementer"
+    )

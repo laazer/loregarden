@@ -62,6 +62,7 @@ from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.recorded_paths import all_recorded_paths
 from loregarden.services.repair_brief import record_gate_fix_brief
 from loregarden.services.rework_feedback import (
+    MAX_TICKET_REROUTES,
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
@@ -824,6 +825,12 @@ def _group_pause_reason(stop: ReworkStopReason, head: str, count: int) -> str:
             f"Rework loop: agent group from '{head}' is not converging: the same combined-gate "
             "finding against the same commit twice running. Paused for a human — see the "
             "accumulated rework feedback."
+        )
+    if stop is ReworkStopReason.TICKET_BUDGET:
+        return (
+            f"Rework loop: this ticket has been sent back more than {MAX_TICKET_REROUTES} times "
+            f"across its stages, most recently to the agent group from '{head}'. Paused for a "
+            "human — see the accumulated rework feedback."
         )
     return (
         f"Rework loop: agent group from '{head}' has been rerouted {count}× without passing "

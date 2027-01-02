@@ -172,11 +172,11 @@ def build_plan_synthesis_context(session: Session, ticket: Ticket) -> str:
     budget = MAX_SYNTHESIS_CHARS // len(lanes)
     sections: list[str] = []
     for label, content in lanes:
-        sections += [f"### Lane: {label}", _render(content)[:budget], ""]
+        sections += [f"### Lane: {label}", render_plan(content)[:budget], ""]
     return "\n".join(sections).strip()
 
 
-def _render(content: dict) -> str:
+def render_plan(content: dict) -> str:
     """Flatten the plan into prose, whatever shape the planner attached.
 
     The artifact is free-form JSON, so this cannot assume a schema. Scalars are
@@ -214,4 +214,4 @@ def build_plan_context(session: Session, ticket: Ticket, stage_key: str) -> str:
         return ""
     if not content:
         return ""
-    return _render(content)[:MAX_PLAN_CHARS]
+    return render_plan(content)[:MAX_PLAN_CHARS]

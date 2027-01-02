@@ -4,6 +4,7 @@
 signal ever consulted.
 """
 
+import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
@@ -226,3 +227,46 @@ def test_a_lens_that_reports_blocked_does_not_spend_a_rework_round(
     db_session.refresh(ticket)
     assert rework_reroute_count(db_session, ticket, "implement") == 0
     assert ticket.workflow_stage_key != "implement"
+
+
+@pytest.mark.parametrize(
+    ("named", "expected"),
+    [
+        (("backend_implementer", "backend_implementer"), "backend_implementer"),
+        (("backend_implementer", ""), "backend_implementer"),
+        (("backend_implementer", "frontend_implementer"), ""),
+    ],
+    ids=["agreed", "only-one-named", "disagreed"],
+)
+def test_the_agent_the_lenses_agree_on_reaches_the_rework(
+    db_session: Session, monkeypatch, named, expected
+):
+    """lmkr-deploy-product-45: all three lenses named backend_implementer and the other ran."""
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from loregarden.services import parallel_stage
+
+    ticket, orch_run, script_review_def = _setup_script_review_ticket(db_session)
+    asked = []
+
+    def rework_owner(session, ticket, stage, context, *, named=""):
+        asked.append((stage.key, named))
+        return named
+
+    def fake_execute(self, run: AgentRun, worker_ticket: Ticket, **kwargs):
+        agent = named[0] if run.agent_id == "static_qa" else named[1]
+        body = _stage_report("needs_rework", 0.9, "implement", f"{run.agent_id} found a defect")
+        run.status = RunStatus.SUCCEEDED
+        run.stdout = body.replace('"status"', f'"reroute_to_agent": "{agent}", "status"', 1)
+        run.stderr = ""
+        self.session.add(run)
+        self.session.commit()
+        return run
+
+    monkeypatch.setattr(CliAgentExecutor, "execute", fake_execute)
+    monkeypatch.setattr(parallel_stage, "rework_owner", rework_owner)
+
+    BuiltinOrchestrator(db_session)._execute_parallel_stage(
+        ticket, orch_run, script_review_def, "script_review"
+    )
+
+    assert asked == [("implement", expected)]

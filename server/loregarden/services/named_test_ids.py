@@ -82,7 +82,7 @@ def split_test_id(test_id: str) -> tuple[str, str]:
         match = _JEST_NAME.fullmatch(rest.strip())
         name = match.group("name") if match else ""
     else:
-        name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
+        name = rest.split("[", 1)[0].rsplit("::", 1)[-1].strip().strip("\"'")
     return path.strip(), name
 
 

@@ -42,6 +42,7 @@ from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.requeue import superseded_by_requeue
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
+    MAX_TICKET_REROUTES,
     record_reroute_exhausts_budget,
     record_rework_feedback,
 )
@@ -313,6 +314,8 @@ def rule_hold(
         return RuleHold(message)
     if stop is ReworkStopReason.STUCK:
         why = "The agent broke the same rule twice without changing anything."
+    elif stop is ReworkStopReason.TICKET_BUDGET:
+        why = f"{ticket.external_id} has been sent back more than {MAX_TICKET_REROUTES} times."
     else:
         why = f"'{stage_key}' was sent back {MAX_REWORK_REROUTES} times. The check may be wrong."
     return RuleHold(f"{why}\n\n{message}", for_person=True)

@@ -66,12 +66,13 @@ from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
-    rework_reroute_count,
+    stop_reason_text,
 )
 from loregarden.services.rework_pause import file_rework_pause
 from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
 from loregarden.services.runs.run_rule_check_settlement import pass_was_sent_back, rule_hold
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.stages.branch_owner import rework_owner
 from loregarden.services.stages.stage_report import (
     StageReport,
     is_transient_failure,
@@ -692,6 +693,21 @@ def _rule_checks_hold_stage(
     return True, hold.message
 
 
+def _agent_the_lenses_name(rejecting: list[StageReport], target_stage: str) -> str:
+    """The agent every rejecting lens that named one for ``target_stage`` named, or "".
+
+    All three lenses that rejected lmkr-deploy-product-45 named
+    backend_implementer and frontend_implementer ran, because nothing here read
+    the field. Two different names are no answer: the files decide then.
+    """
+    named = {
+        report.reroute_to_agent.strip()
+        for report in rejecting
+        if report.reroute_to_agent and report.reroute_to_stage == target_stage
+    }
+    return named.pop() if len(named) == 1 else ""
+
+
 def _link_reported_waits(
     session: Session, ticket: Ticket, results: list[ParallelMemberResult]
 ) -> str:
@@ -970,24 +986,9 @@ def _route_parallel_stage_failures(
             if split.split:
                 session.refresh(ticket)
                 return True, ""
-            # Either the loop cap ran out, or two rounds running asked for the
-            # same thing against the same tree. The second is worth saying
-            # differently: it means re-running cannot help, rather than that we
-            # ran out of patience.
-            count = rework_reroute_count(session, ticket, target_stage)
-            if stop is ReworkStopReason.STUCK:
-                stop_message = (
-                    f"Rework loop is not converging: '{target_stage}' raised the same "
-                    f"finding against the same commit twice running (round {count}). "
-                    f"Re-running cannot differ from the last attempt. Paused for a human; "
-                    f"the repeated finding is in the rework feedback."
-                )
-            else:
-                stop_message = (
-                    f"Rework loop: '{target_stage}' has been rerouted {count}× from "
-                    f"'{stage_key}' without passing. Paused for a human — see the "
-                    f"accumulated rework feedback before re-running."
-                )
+            stop_message = stop_reason_text(
+                session, ticket, stop, target_stage=target_stage, from_stage=stage_key
+            )
             callbacks.pause_for_rework_decision(
                 orch_run,
                 ticket,
@@ -1007,8 +1008,9 @@ def _route_parallel_stage_failures(
                 from_key=stage_key,
                 outcome=_REJECT_OUTCOME,
                 next_stage_key=to_key,
-                # `transition_agent` alone, with no `or ticket.next_agent`
-                # fallback. This argument is a pin WRITE, not a read: an empty
+                # The builder, the agent the lenses agree on, or the owner of the
+                # files they cite; then `transition_agent`, with no `or
+                # ticket.next_agent` fallback. This argument is a pin WRITE, not a read: an empty
                 # hint makes `apply_stage_route` derive the agent from the
                 # TARGET stage (workflow_routing.py:323-327), which is the right
                 # answer. Feeding it the ticket's existing pin re-pinned a value
@@ -1016,7 +1018,14 @@ def _route_parallel_stage_failures(
                 # parallel stage with N reviewers — it could pin a single
                 # reviewer as the rework target, which is exactly what the
                 # derivation above exists to prevent.
-                next_agent=transition_agent,
+                next_agent=rework_owner(
+                    session,
+                    ticket,
+                    next((stage for stage in stages if stage.key == target_stage), None),
+                    agent_context,
+                    named=_agent_the_lenses_name(rejecting, target_stage),
+                )
+                or transition_agent,
                 blocking_issues=(agent_context or message)[:2000],
             )
             session.add(ticket)

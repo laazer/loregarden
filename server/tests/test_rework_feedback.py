@@ -14,6 +14,7 @@ from loregarden.agents.stage_context import build_orchestration_context
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
 from loregarden.models.domain import (
     AgentRun,
+    ReworkStopReason,
     RunStatus,
     StageStatus,
     Ticket,
@@ -34,9 +35,15 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.criterion_ledger import settlements_of
 from loregarden.services.rework_feedback import (
     MAX_REWORK_REROUTES,
+    MAX_TICKET_REROUTES,
+    record_reroute_exhausts_budget,
     record_rework_feedback,
     render_rework_feedback,
+    reset_rework_budget,
     rework_reroute_count,
+    scope_handoff_ledger,
+    stop_reason_text,
+    ticket_reroute_count,
 )
 from loregarden.services.workflow_state import (
     initial_stages_json,
@@ -613,3 +620,44 @@ def test_at_the_cap_a_parallel_stage_splits_what_its_lenses_named(db_session: Se
 
     assert ok is True
     _assert_split(db_session, ticket, parent)
+
+
+def _bounce(session: Session, ticket: Ticket, target: str, number: int) -> ReworkStopReason:
+    return record_reroute_exhausts_budget(
+        session, ticket, target_stage=target, from_stage="verify", context=f"problem {number}"
+    )
+
+
+def test_a_ticket_bounced_between_stages_pauses(db_session: Session):
+    """Each stage stays inside its own budget; the ticket does not (lg-verdict-outcome-3465)."""
+    ticket = _ticket(db_session)
+    targets = ["spec", "implement", "verify"] * (MAX_TICKET_REROUTES // 3)
+
+    stops = [_bounce(db_session, ticket, target, n) for n, target in enumerate(targets)]
+    assert set(stops) == {ReworkStopReason.NONE}
+
+    stop = _bounce(db_session, ticket, "test-design", 99)
+
+    assert stop is ReworkStopReason.TICKET_BUDGET
+    message = stop_reason_text(
+        db_session, ticket, stop, target_stage="test-design", from_stage="verify"
+    )
+    assert f"{MAX_TICKET_REROUTES + 1} times" in message
+    assert message.startswith("Rework loop"), "workspace_hold_invariant reads the prefix"
+
+
+def test_a_person_clearing_one_stage_clears_the_tickets_count(db_session: Session):
+    ticket = _ticket(db_session)
+    for number, target in enumerate(["spec", "implement", "verify"] * 2):
+        _bounce(db_session, ticket, target, number)
+    reset_rework_budget(db_session, ticket, target_stage="implement", reason="carry on")
+
+    assert ticket_reroute_count(db_session, ticket) == 0
+    assert _bounce(db_session, ticket, "spec", 99) is ReworkStopReason.NONE
+
+
+def test_implementers_settling_whose_file_it_is_do_not_spend_the_ticket(db_session: Session):
+    ticket = _ticket(db_session)
+    for number in range(3):
+        _bounce(db_session, ticket, scope_handoff_ledger("implement"), number)
+    assert ticket_reroute_count(db_session, ticket) == 0

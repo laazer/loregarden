@@ -405,6 +405,18 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether the rounds already spent found anything a criterion asked for",
     ),
     _row(
+        "MAX_TICKET_REROUTES",
+        "python:server/loregarden/services/rework_feedback.py:MAX_TICKET_REROUTES",
+        unit="reroutes",
+        value_display="6",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="twice the per-stage cap; replaying the 31 days to 2027-01-02 it pauses 17 of 211"
+        " reworked tickets and stops 57 later rounds, where 4 would pause 55",
+        change_condition="replay the ledger again and name what the new value would have paused",
+        rerun_after="server/tests/test_rework_feedback.py::test_a_ticket_bounced_between_stages_pauses",
+        cannot_see="whether the rounds already spent found anything a criterion asked for",
+    ),
+    _row(
         "MAX_SCREENSHOTS",
         "python:server/loregarden/services/review_kit.py:MAX_SCREENSHOTS",
         unit="screenshots",

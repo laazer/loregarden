@@ -20,6 +20,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket
 from loregarden.services.named_tests import TEST_ID_SHAPE, named_test_exists
+from loregarden.services.pytest_test_names import pytest_ids_named
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from sqlmodel import Session
@@ -43,8 +44,17 @@ def _respelled(root: Path, test_id: str) -> str:
     return ""
 
 
+def _in_its_class(root: Path, test_id: str) -> str:
+    """The id with the class the test is really in, if the file has the test at all."""
+    target = root / test_id.split("::", 1)[0].strip()
+    if target.suffix != ".py" or not target.is_file():
+        return ""
+    source = target.read_text(encoding="utf-8", errors="replace")
+    return " or ".join((pytest_ids_named(source, test_id) or [])[:3])
+
+
 def _line(root: Path, test_id: str) -> str:
-    respelled = _respelled(root, test_id)
+    respelled = _in_its_class(root, test_id) or _respelled(root, test_id)
     return f"- {test_id}" + (f" (did you mean {respelled}?)" if respelled else "")
 
 

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
+from typing import NamedTuple
 
 from loregarden.models.domain import (
     AgentRun,
@@ -40,7 +41,7 @@ from loregarden.models.domain import (
 from loregarden.services.git.git_commit_push_service import head_commit_sha
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,12 @@ REWORK_BUDGET_RESET_KIND = ReworkArtifactKind.BUDGET_RESET
 # review/verify rework loop, which previously had no cap at all.
 MAX_REWORK_REROUTES = 3
 
+# The same bound over the whole ticket. The one above is per target, so a ticket
+# sent to spec, implement and verify in turn got three rounds at each and nothing
+# stopped the total (lg-verdict-outcome-3465). Replaying 2026-12-02 to 2027-01-02,
+# six pauses 17 of 211 reworked tickets and 57 of their later rounds.
+MAX_TICKET_REROUTES = 6
+
 
 #: `given_by` on a round a person wrote while resolving a gate.
 GIVEN_BY_PERSON = "person"
@@ -83,6 +90,9 @@ def rework_feedback_artifact_title(target_stage: str) -> str:
     return f"Rework feedback — {target_stage}"
 
 
+_HANDOFF_LEDGER_SUFFIX = " (scope hand-offs)"
+
+
 def scope_handoff_ledger(stage_key: str) -> str:
     """The counter for implementers handing ``stage_key`` to each other over file ownership.
 
@@ -90,7 +100,7 @@ def scope_handoff_ledger(stage_key: str) -> str:
     that moved the tree, and two implementers who keep changing each other's files
     always move it. `reset_rework_budget` gives both back.
     """
-    return f"{stage_key} (scope hand-offs)"
+    return f"{stage_key}{_HANDOFF_LEDGER_SUFFIX}"
 
 
 def _tree_sha(session: Session, ticket: Ticket, run_id: str | None) -> str:
@@ -310,6 +320,29 @@ def rework_reroute_count(session: Session, ticket: Ticket, target_stage: str) ->
     return len(_charged(entries))
 
 
+def ticket_reroute_count(session: Session, ticket: Ticket) -> int:
+    """Charged rounds on ``ticket`` to every stage since a person last gave one its budget back.
+
+    Any stage's reset clears it: the person who answered that pause read the
+    whole ticket, and counting the other stages' old rounds would ask them again
+    after one more. Implementers settling whose file is whose are not counted:
+    that is routing, and it has a counter of its own (`scope_handoff_ledger`).
+    """
+    rows = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id)
+        .where(col(Artifact.kind).in_([REWORK_FEEDBACK_KIND, REWORK_BUDGET_RESET_KIND]))
+        .order_by(Artifact.created_at)
+    ).all()
+    by_target: dict[str, list[Artifact]] = {}
+    for row in rows:
+        if row.kind == REWORK_BUDGET_RESET_KIND:
+            by_target = {}
+        elif not row.title.endswith(_HANDOFF_LEDGER_SUFFIX):
+            by_target.setdefault(row.title, []).append(row)
+    return sum(len(_charged(entries)) for entries in by_target.values())
+
+
 def rework_is_stuck(session: Session, ticket: Ticket, target_stage: str) -> bool:
     """Whether the last two rounds asked for the same thing against the same tree.
 
@@ -360,12 +393,16 @@ def record_reroute_exhausts_budget(
 ) -> ReworkStopReason:
     """Record this reroute and report whether the loop should stop, and why.
 
-    Returns ``True`` when the loop should stop, for either of two reasons.
+    Returns anything but ``NONE`` when the loop should stop, for one of three reasons.
 
     THE COUNT: ``target_stage`` had already been rerouted to
     ``MAX_REWORK_REROUTES`` times before this one. Read *before* recording, so
     the budget is "how many reroutes already happened". An empty
     ``target_stage`` records nothing and never exhausts.
+
+    THE TICKET'S COUNT: the same reading over every stage, against
+    ``MAX_TICKET_REROUTES``, for a ticket bounced between stages that are each
+    still inside their own budget.
 
     THE CONVERGENCE TEST: this round repeats the previous round's finding
     against the same tree. A count alone treats a converging loop and a stuck one
@@ -386,6 +423,7 @@ def record_reroute_exhausts_budget(
     if not target_stage:
         return ReworkStopReason.NONE
     prior = rework_reroute_count(session, ticket, target_stage)
+    prior_on_ticket = ticket_reroute_count(session, ticket)
     record_rework_feedback(
         session,
         ticket,
@@ -400,24 +438,52 @@ def record_reroute_exhausts_budget(
     charged_this = rework_reroute_count(session, ticket, target_stage) > prior
     if charged_this and prior >= MAX_REWORK_REROUTES:
         return ReworkStopReason.BUDGET
+    if prior_on_ticket >= MAX_TICKET_REROUTES and (
+        ticket_reroute_count(session, ticket) > prior_on_ticket
+    ):
+        return ReworkStopReason.TICKET_BUDGET
     if check_convergence and rework_is_stuck(session, ticket, target_stage):
         return ReworkStopReason.STUCK
     return ReworkStopReason.NONE
 
 
-def render_rework_feedback(session: Session, ticket: Ticket, target_stage: str) -> str:
-    """The full accumulated feedback for ``target_stage``, oldest round first,
-    or ``""`` when there is none.
+def stop_reason_text(
+    session: Session, ticket: Ticket, stop: ReworkStopReason, *, target_stage: str, from_stage: str
+) -> str:
+    """Why the loop paused, for the person it is put in front of."""
+    count = rework_reroute_count(session, ticket, target_stage)
+    if stop is ReworkStopReason.STUCK:
+        return (
+            f"Rework loop is not converging: '{target_stage}' raised the same finding "
+            f"against the same commit twice running (round {count}). Re-running cannot "
+            "differ from the last attempt: nothing changed in the request or the code it was "
+            "about. Paused for a human; the repeated finding is in the rework feedback."
+        )
+    if stop is ReworkStopReason.TICKET_BUDGET:
+        return (
+            f"Rework loop: {ticket.external_id} has been sent back "
+            f"{ticket_reroute_count(session, ticket)} times across its stages, most recently "
+            f"from '{from_stage}' to '{target_stage}'. Paused for a human — see the accumulated "
+            "rework feedback before re-running."
+        )
+    return (
+        f"Rework loop: '{target_stage}' has been rerouted {count}× from '{from_stage}' "
+        "without passing. Paused for a human — see the accumulated rework feedback before "
+        "re-running."
+    )
 
-    Exact-duplicate rounds are collapsed (a recurring identical finding reads
-    once, not N times) while distinct rounds are all kept — so the agent sees
-    the union of everything asked of it, not just the latest framing.
-    """
+
+class ReworkRound(NamedTuple):
+    from_stage: str
+    context: str
+    #: The sibling it was handed to, when it was a hand-off and not a rejection.
+    handoff_to: str
+
+
+def rework_rounds(session: Session, ticket: Ticket, target_stage: str) -> list[ReworkRound]:
+    """Each distinct round for ``target_stage``, oldest first."""
     entries = _entries(session, ticket, target_stage)
-    if not entries:
-        return ""
-
-    rounds: list[tuple[str, str]] = []
+    rounds: list[ReworkRound] = []
     seen: set[str] = set()
     for artifact in entries:
         try:
@@ -434,15 +500,28 @@ def render_rework_feedback(session: Session, ticket: Ticket, target_stage: str) 
         if not context or context in seen:
             continue
         seen.add(context)
-        rounds.append((payload.get("from_stage") or "", context))
+        rounds.append(
+            ReworkRound(payload.get("from_stage") or "", context, payload.get("handoff_to") or "")
+        )
+    return rounds
 
+
+def render_rework_feedback(session: Session, ticket: Ticket, target_stage: str) -> str:
+    """The full accumulated feedback for ``target_stage``, oldest round first,
+    or ``""`` when there is none.
+
+    Exact-duplicate rounds are collapsed (a recurring identical finding reads
+    once, not N times) while distinct rounds are all kept — so the agent sees
+    the union of everything asked of it, not just the latest framing.
+    """
+    rounds = rework_rounds(session, ticket, target_stage)
     if not rounds:
         return ""
     if len(rounds) == 1:
-        return rounds[0][1]
+        return rounds[0].context
 
     blocks = []
-    for index, (from_stage, context) in enumerate(rounds, start=1):
+    for index, (from_stage, context, _) in enumerate(rounds, start=1):
         source = f" (from `{from_stage}`)" if from_stage else ""
         blocks.append(f"### Round {index}{source}\n{context}")
     return "\n\n".join(blocks)

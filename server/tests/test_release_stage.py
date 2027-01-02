@@ -33,6 +33,7 @@ from loregarden.services.dependency_release import (
     release_tickets,
 )
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.release_stage import plan_outdated_by
 from loregarden.services.seed import seed_database
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -265,3 +266,22 @@ def test_a_ticket_parked_on_prerequisites_starts_its_next_stage(db_session, wait
     _landed(db_session, prerequisite, PLANNED)
 
     assert _release(db_session, ticket) == _after(db_session, ticket, "spec")
+
+
+def test_a_wait_that_ended_without_landing_leaves_the_plan_standing(db_session, waiting):
+    """lmkr-deploy-product-46: the ticket it waited on blocked, its files never landed."""
+    ticket, prerequisite = waiting
+    _finish_through(db_session, ticket, "plan")
+    _plan_names(db_session, ticket, PLANNED)
+    _hold(db_session, ticket, prerequisite)
+    _landed(db_session, prerequisite, PLANNED)
+    prerequisite.state = TicketState.BLOCKED
+    db_session.add(prerequisite)
+    db_session.commit()
+
+    assert plan_outdated_by(db_session, ticket, "plan") == ""
+
+    prerequisite.state = TicketState.DONE
+    db_session.add(prerequisite)
+    db_session.commit()
+    assert PLANNED in plan_outdated_by(db_session, ticket, "plan")
