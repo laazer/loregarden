@@ -1,7 +1,8 @@
 """Session drift: one report, fail the run, serial and xdist.
 
 Pins artifact 8f4613ba and copy D5 in artifact bdb0ebe6. Nested runs parse the
-live package, so each is marked slow. Live files are restored in `finally`.
+live package, so each is marked slow. What a pin changes is a throwaway module
+(`package_tree_scratch`), never a file the package uses.
 """
 
 from __future__ import annotations
@@ -9,21 +10,22 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from tests import source_ast
 from tests.package_tree_lock import SKIP_ENV
-from tests.package_tree_lock import exclusive as package_tree_exclusive
+from tests.package_tree_scratch import scratch_modules
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 SERVER = OWN_CHECKOUT_ROOT / "server"
 NESTED = SERVER / "tests" / "package_tree_drift_nested.py"
 HOOK_SIDECAR_ENV = "LOREGARDEN_PACKAGE_DRIFT_FILE"
 INHERITED = ("PYTEST_XDIST_WORKER", "PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST")
-ADD_NAME = "_package_tree_drift_session_pin.py"
+ADD_NAME = "_package_tree_drift_session_add.py"
+REWRITE_NAME = "_package_tree_drift_session_rewrite.py"
+REWRITE_TOO_NAME = "_package_tree_drift_session_rewrite_too.py"
+REMOVE_NAME = "_package_tree_drift_session_remove.py"
 D5_REFUSAL = (
     "This pytest run is refused because the tree moved, not because a test found "
     "a code defect. Restore a stable checkout and rerun pytest."
@@ -32,10 +34,6 @@ D5_REFUSAL = (
 
 def _repo_relative(path: Path) -> str:
     return path.resolve().relative_to(source_ast.PACKAGE.parent.parent).as_posix()
-
-
-def _leaves() -> list[Path]:
-    return sorted(path for path in source_ast.PACKAGE.rglob("*.py") if path.name != "__init__.py")
 
 
 def d5_block(
@@ -51,21 +49,6 @@ def d5_block(
     lines.extend(f"  removed: {path}" for path in removed)
     lines.append(D5_REFUSAL)
     return "\n".join(lines)
-
-
-@contextmanager
-def _restored(*paths: Path) -> Iterator[None]:
-    with package_tree_exclusive():
-        snapshots = {path: path.read_bytes() if path.exists() else None for path in paths}
-        try:
-            yield
-        finally:
-            for path, content in snapshots.items():
-                if content is None:
-                    if path.exists():
-                        path.unlink()
-                elif not path.exists() or path.read_bytes() != content:
-                    path.write_bytes(content)
 
 
 def _nested_env(*, skip_lock: bool = False, **extra: str) -> dict[str, str]:
@@ -103,7 +86,7 @@ def _combined(run: subprocess.CompletedProcess[str]) -> str:
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_a_serial_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_path):
     """AC4 serial: drift fails the run when every nested test passed."""
-    target = _leaves()[-1]
+    target = source_ast.PACKAGE / REWRITE_NAME
     sidecar = tmp_path / "hook-sidecar.json"
     env = _nested_env(
         skip_lock=True,
@@ -111,7 +94,7 @@ def test_a_serial_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_pa
         LOREGARDEN_DRIFT_PIN_REWRITE=str(target),
         **{HOOK_SIDECAR_ENV: str(sidecar)},
     )
-    with _restored(target):
+    with scratch_modules(REWRITE_NAME):
         run = _run_nested(workers=None, env=env)
     output = _combined(run)
     expected = d5_block(changed=(_repo_relative(target),))
@@ -131,7 +114,7 @@ def test_a_serial_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_pa
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_an_xdist_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_path):
     """AC4 xdist: controller unions worker reports and fails the run."""
-    target = _leaves()[-1]
+    target = source_ast.PACKAGE / REWRITE_NAME
     sidecar = tmp_path / "outer-sidecar.txt"
     sidecar.write_text("outer must stay unread by the nested run\n", encoding="utf-8")
     env = _nested_env(
@@ -139,7 +122,7 @@ def test_an_xdist_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_pa
         LOREGARDEN_DRIFT_PIN_ACTION="rewrite",
         LOREGARDEN_DRIFT_PIN_REWRITE=str(target),
     )
-    with _restored(target):
+    with scratch_modules(REWRITE_NAME):
         run = _run_nested(workers="2", env=env)
     output = _combined(run)
     expected = d5_block(changed=(_repo_relative(target),))
@@ -153,7 +136,8 @@ def test_an_xdist_nested_run_fails_after_a_rewrite_even_when_tests_passed(tmp_pa
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_the_session_report_groups_changed_added_then_removed():
     """AC3: every drifted path, grouped changed, added, then removed, each group sorted."""
-    rewritten, rewritten_too, removed = _leaves()[-1], _leaves()[-3], _leaves()[-2]
+    names = (REWRITE_NAME, REWRITE_TOO_NAME, REMOVE_NAME)
+    rewritten, rewritten_too, removed = (source_ast.PACKAGE / name for name in names)
     added = source_ast.PACKAGE / ADD_NAME
     env = _nested_env(
         skip_lock=True,
@@ -163,9 +147,7 @@ def test_the_session_report_groups_changed_added_then_removed():
         LOREGARDEN_DRIFT_PIN_ADD=str(added),
         LOREGARDEN_DRIFT_PIN_REMOVE=str(removed),
     )
-    with _restored(rewritten, rewritten_too, added, removed):
-        # The remove pin needs the path in the nested snapshot, so it is written
-        # back by _restored from the bytes captured here; it already exists.
+    with scratch_modules(*names, absent=(ADD_NAME,)):
         run = _run_nested(workers=None, env=env)
     output = _combined(run)
     changed = tuple(sorted((_repo_relative(rewritten), _repo_relative(rewritten_too))))
@@ -186,13 +168,13 @@ def test_the_session_report_groups_changed_added_then_removed():
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_mtime_only_does_not_fail_the_session_or_print_d5():
     """mtime-only is not drift."""
-    target = _leaves()[-1]
+    target = source_ast.PACKAGE / REWRITE_NAME
     env = _nested_env(
         skip_lock=True,
         LOREGARDEN_DRIFT_PIN_ACTION="mtime",
         LOREGARDEN_DRIFT_PIN_REWRITE=str(target),
     )
-    with _restored(target):
+    with scratch_modules(REWRITE_NAME):
         run = _run_nested(workers=None, env=env)
     output = _combined(run)
     assert run.returncode == 0, output
@@ -204,15 +186,10 @@ def test_mtime_only_does_not_fail_the_session_or_print_d5():
 @pytest.mark.xdist_group("package_tree_live_drift")
 def test_a_worker_that_never_requested_package_trees_ignores_drift():
     """A run that never parsed the package prints nothing and does not fail for drift."""
-    target = _leaves()[-1]
-    original = target.read_bytes()
     env = _nested_env(skip_lock=True, LOREGARDEN_DRIFT_PIN_SKIP_PACKAGE="1")
-    with package_tree_exclusive():
-        try:
-            target.write_bytes(original + b"\n# package-tree-drift pin\n")
-            run = _run_nested(workers=None, env=env)
-        finally:
-            target.write_bytes(original)
+    with scratch_modules(REWRITE_NAME) as (target,):
+        target.write_text("# package-tree-drift pin\n", encoding="utf-8")
+        run = _run_nested(workers=None, env=env)
     output = _combined(run)
     assert run.returncode == 0, output
     assert "PACKAGE-TREE-MOVED:" not in output
