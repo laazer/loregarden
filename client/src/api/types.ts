@@ -1034,7 +1034,7 @@ export interface TicketPlanCommitResult {
   root_ticket_id: string | null;
 }
 
-export type CIStatusValue = "pending" | "passing" | "failing" | "partial" | "skipped";
+export type CIStatusValue = "pending" | "passing" | "failing" | "partial" | "skipped" | "never_started";
 export type AutoFixStatusValue = "pending" | "running" | "succeeded" | "failed" | "refused";
 
 export interface CIRunResult {
@@ -1092,7 +1092,7 @@ export interface Delivery {
 }
 
 /** Why a done ticket's ship is not green. `pr_number`/`pr_url` are null iff never_reached_remote. */
-export type ShipReason = "failing" | "pending" | "never_reached_remote";
+export type ShipReason = "failing" | "pending" | "never_reached_remote" | "never_started";
 
 export type PrListingState = "complete" | "incomplete" | "unavailable";
 

@@ -18,6 +18,10 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    BoundaryVerdict,
+    DoctorCheck,
+    DoctorFinding,
+    DoctorStatus,
     RunStatus,
     Ticket,
     Workspace,
@@ -80,6 +84,35 @@ def test_clean_checkout_proceeds_and_commits_record(db_session: Session, dispatc
     chain = recorded_instruction_chain(run)
     assert chain is not None
     assert chain.verdict == "PASS"
+
+
+def test_clean_chain_is_visible_to_boundary_from_a_separate_session(
+    db_session: Session, dispatch_ctx
+):
+    """AC1: Boundary verification must observe committed chain provenance, not memory state."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    run = make_run(code="r-ic-commit-before-boundary")
+    run_id = run.id
+    observed: dict[str, InstructionChain | None] = {}
+
+    def verify_after_commit(_session, _run, _ticket):
+        with Session(db_session.get_bind()) as observer:
+            persisted = observer.get(AgentRun, run_id)
+            assert persisted is not None
+            observed["chain"] = recorded_instruction_chain(persisted)
+        return BoundaryVerdict.MATCH
+
+    with mock.patch(
+        "loregarden.agents.executors.pre_dispatch_checks.verify_run_boundary",
+        side_effect=verify_after_commit,
+    ):
+        parked = executor._record_and_check_boundary(
+            run, ticket, workspace, repo_root=repo, before=read_tree(repo)
+        )
+
+    assert parked is None
+    assert observed["chain"] is not None
+    assert observed["chain"].verdict == "PASS"
 
 
 def test_stray_instruction_file_parks_stage_and_commits_record(db_session: Session, dispatch_ctx):
@@ -197,8 +230,13 @@ def test_missing_repo_root_parks_with_zero_examined_dirs(db_session: Session, di
 
 
 def _recorded_chain(db_session: Session, run: AgentRun) -> InstructionChain:
-    db_session.refresh(run)
-    chain = recorded_instruction_chain(run)
+    # Expunge first so this is a database read, not an assertion on the object
+    # that record_instruction_chain mutated before its commit.
+    run_id = run.id
+    db_session.expunge_all()
+    refreshed = db_session.get(AgentRun, run_id)
+    assert refreshed is not None
+    chain = recorded_instruction_chain(refreshed)
     assert chain is not None
     return chain
 
@@ -264,6 +302,51 @@ def test_file_as_repo_root_parks_with_fail_record(db_session: Session, dispatch_
     )
 
     chain = _assert_cannot_run_park(db_session, run, parked)
+    assert "not a directory" in chain.error
+
+
+def test_preflight_failure_is_parked_only_after_chain_is_committed(
+    db_session: Session, dispatch_ctx
+):
+    """AC2: A failed environment check must not discard its chain provenance."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    run = make_run(code="r-ic-preflight-fail-persisted")
+    forced_failure = DoctorFinding(
+        check=DoctorCheck.GIT_CORE_BARE,
+        status=DoctorStatus.FAIL,
+        finding="forced preflight failure for persistence coverage",
+    )
+
+    with mock.patch(
+        "loregarden.agents.executors.pre_dispatch_checks.preflight_run",
+        return_value=[forced_failure],
+    ):
+        parked = executor._record_and_check_boundary(
+            run, ticket, workspace, repo_root=repo, before=read_tree(repo)
+        )
+
+    assert parked is not None
+    assert parked.status is RunStatus.CANCELLED
+    chain = _recorded_chain(db_session, run)
+    assert chain.files or chain.examined_dirs
+
+
+def test_waived_chain_failure_proceeds_with_committed_fail_record(
+    db_session: Session, dispatch_ctx
+):
+    """AC3: A waiver suppresses parking, never recording of a failing chain."""
+    executor, ticket, workspace, repo, make_run = dispatch_ctx
+    not_a_dir = repo.parent / "r-ic-chain-failure-not-a-directory"
+    not_a_dir.write_text("file\n", encoding="utf-8")
+    run = make_run(waiver="appr-waive-chain", code="r-ic-waived-chain-fail")
+
+    parked = executor._record_and_check_boundary(
+        run, ticket, workspace, repo_root=not_a_dir, before=read_tree(repo)
+    )
+
+    assert parked is None
+    chain = _recorded_chain(db_session, run)
+    assert chain.verdict == "FAIL"
     assert "not a directory" in chain.error
 
 

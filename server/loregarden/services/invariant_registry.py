@@ -27,6 +27,7 @@ from loregarden.services.block_invariants import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
 )
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
+from loregarden.services.capacity_wait_invariants import CAPACITY_WAITERS_HOLD_NO_LANE
 from loregarden.services.chat_cancel_invariant import (
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
 )
@@ -260,6 +261,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     DEAD_ORCHESTRATION_OCCUPANTS_DO_NOT_HOLD_LANES,
+    CAPACITY_WAITERS_HOLD_NO_LANE,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     HELD_REPAIRS_READ_IN_PROGRESS,
     ONE_WAITING_ENTRY_PER_TICKET,

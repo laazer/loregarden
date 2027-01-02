@@ -36,15 +36,17 @@ from loregarden.models.domain import (
     PullRequestCheckOutcome,
     PullRequestState,
 )
+from loregarden.services.actions_jobs import ActionsJob, ActionsRun
 from loregarden.services.ci_checks import (
     GH_TIMEOUT_SECONDS,
     actions_job_id,
     check_name,
     failure_logs,
 )
+from loregarden.services.ci_never_started import actions_job, failure_annotations
 from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
-from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun, JobReader
+from loregarden.services.merge_queue_failures import JobReader
 from loregarden.services.pull_request_merge import squash_merge
 from loregarden.services.tickets.ticket_pull_request import (
     ROLLUP_CHECK_FIELDS,
@@ -367,17 +369,16 @@ class GhQueueGitHub:
     def failed_job(self, url: str) -> ActionsJob | None:
         """The Actions job behind a check's URL; None for a check that is not one."""
         job_id = actions_job_id(url)
-        if job_id is None:
-            return None
-        raw = read_gh(
-            self.repo_root,
-            ["api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}"],
-            GH_TIMEOUT_SECONDS,
-        )
-        try:
-            return ActionsJob.model_validate_json(raw)
-        except ValidationError as exc:
-            raise GitHubReadError(f"unreadable job {job_id}: {exc}") from exc
+        return None if job_id is None else actions_job(self.repo_root, job_id)
+
+    def failure_annotations(self, url: str) -> list[str]:
+        """What GitHub published about a check run; [] for a check with no job.
+
+        Empty means GitHub said nothing, which is the dead-runner sub-case that
+        keeps its single re-run (#946). A read that fails raises instead.
+        """
+        job_id = actions_job_id(url)
+        return [] if job_id is None else failure_annotations(self.repo_root, job_id)
 
     def actions_run(self, run_id: int) -> ActionsRun:
         raw = read_gh(

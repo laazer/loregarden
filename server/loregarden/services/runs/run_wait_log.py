@@ -22,6 +22,7 @@ from loregarden.services.capacity.capacity_line import (
 from loregarden.services.capacity.capacity_progress import format_seconds
 from loregarden.services.capacity.docker_leases import DockerReservation
 from loregarden.services.capacity.docker_ledger import OCCUPYING
+from loregarden.services.capacity.lane_yield import wait_without_a_lane
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from sqlalchemy.exc import SQLAlchemyError
@@ -127,13 +128,27 @@ def wait_in_line(
         if orchestration_run_id:
             renew_orchestration_lease(session, orchestration_run_id)
 
+    # C2 (an agent run's own top-level host claim) and C3 (its stage's docker
+    # footprint) of lg-carry-product-3560's census both reach this one waiter,
+    # so the region is covered once here rather than at each caller. The
+    # orchestration driving the run holds an execution lane throughout, and a
+    # wait measured at a mean of 693s parks it for nothing.
+    # A failed re-claim raises `LaneReclaimFailed` past both callers' cleanup
+    # (`runs/run_capacity._acquire`, `stages/stage_docker_capacity`, each
+    # guarded by `if not reservation.granted`), so the granted lease is handed
+    # back inside `wait_without_a_lane` and each caller turns the exception into
+    # the refusal it already reports.
     with holding_orchestration_lease(orchestration_run_id):
-        reservation = wait_while_line_moves(
+        reservation = wait_without_a_lane(
             session,
-            reservation,
-            stall_seconds=stall_seconds,
-            on_poll=on_poll,
-            stop_requested=lambda: cancel_requested(run_id),
+            orchestration_run_id,
+            lambda: wait_while_line_moves(
+                session,
+                reservation,
+                stall_seconds=stall_seconds,
+                on_poll=on_poll,
+                stop_requested=lambda: cancel_requested(run_id),
+            ),
         )
     if reservation.granted:
         log.granted()

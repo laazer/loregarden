@@ -6,6 +6,7 @@
    "agent_id": "backend_implementer",
    "agent_name": "backend_implementer",
    "assigned_at": "2026-09-28T00:00:00+00:00",
+   "capacity_wait": null,
    "elapsed_seconds": 0,
    "estimated_duration_seconds": 0,
    "estimated_remaining_seconds": 0.0,
@@ -56,6 +57,7 @@
    "agent_id": "verifier",
    "agent_name": "verifier",
    "assigned_at": "2026-09-28T00:00:00+00:00",
+   "capacity_wait": null,
    "elapsed_seconds": 0,
    "estimated_duration_seconds": 0,
    "estimated_remaining_seconds": 0,
@@ -114,6 +116,7 @@
     "agent_id": "verifier",
     "agent_name": "verifier",
     "assigned_at": "2026-09-28T00:00:00+00:00",
+    "capacity_wait": null,
     "elapsed_seconds": 0,
     "estimated_duration_seconds": 0,
     "estimated_remaining_seconds": 0,
@@ -177,6 +180,7 @@
     "agent_id": "backend_implementer",
     "agent_name": "backend_implementer",
     "assigned_at": "2026-09-28T00:00:00+00:00",
+    "capacity_wait": null,
     "elapsed_seconds": 0,
     "estimated_duration_seconds": 0,
     "estimated_remaining_seconds": 0.0,
@@ -242,5 +246,6 @@
   "queued_count": 0,
   "total_slots_occupied": 2
  },
- "total_slots": 6
+ "total_slots": 6,
+ "waiting_for_capacity": []
 }

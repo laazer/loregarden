@@ -32,6 +32,7 @@ import { AddToTabItems } from './AddToTabMenu';
 import { OverflowMenu, OverflowMenuItem } from './OverflowMenu';
 import { QueueSlotTicketPicker } from './QueueSlotTicketPicker';
 import { QueueAddToLaneModal, type QueueAddRequest } from './QueueAddToLaneModal';
+import { QueueCapacityWaitBand } from './QueueCapacityWaitBand';
 import {
   useRunningChildTickets,
   type RunningChildTicket,
@@ -154,8 +155,14 @@ function formatWhen(entry: LaneAttentionEntry): string {
  * and which board is on screen is the dashboard's decision.
  */
 export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactNode } = {}) {
-  const { lanes, stats, estimatedClearSeconds, estimatedWaitSeconds, isWebSocket } =
-    useQueueStatus();
+  const {
+    lanes,
+    stats,
+    estimatedClearSeconds,
+    estimatedWaitSeconds,
+    isWebSocket,
+    waitingForCapacity,
+  } = useQueueStatus();
   // Seconds, not the rounded minutes the server used to send: an entry that has
   // waited 40 seconds is not "0m", and that was the only figure proving the
   // queue was moving at all.
@@ -206,7 +213,12 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
   // ask the same question.
   const runningChildByParent = useRunningChildTickets(claimedTicketIds, runningTicketIds);
 
+  // `idle` used to be computed from lanes alone, which became FALSE the moment
+  // a run could give its lane back: seven runs parked in the capacity line with
+  // six empty lanes would have printed "add a ticket to one to get started",
+  // which is the same "the board cannot tell" cost in a new place (D9).
   const idle = !(lanes ?? []).some((lane) => lane.running || lane.waiting.length);
+  const waitingCount = waitingForCapacity?.length ?? 0;
 
   /**
    * Nothing optimistic: the socket reports what the server did, and a lane the
@@ -638,8 +650,19 @@ export function ParallelQueueVisualization({ headerSlot }: { headerSlot?: ReactN
         ))}
       </div>
 
+      {/* After the lane grid and before the rail, in document order as in tab
+          order: capacity is one shared line, so it is one band below the grid
+          rather than a queue drawn under each slot. */}
+      <QueueCapacityWaitBand waiters={waitingForCapacity ?? []} />
+
       {idle ? (
-        <div className="queue-idle">All lanes open — add a ticket to one to get started.</div>
+        <div className="queue-idle">
+          {waitingCount
+            ? `All lanes open — ${waitingCount} ${
+                waitingCount === 1 ? 'run is' : 'runs are'
+              } waiting for the machine, not for a lane.`
+            : 'All lanes open — add a ticket to one to get started.'}
+        </div>
       ) : null}
 
       <QueueAddToLaneModal

@@ -24,10 +24,10 @@ from pathlib import Path
 
 import pytest
 from loregarden.services.git.git_subprocess import run_git
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.worktree_helpers import commit_on, git, make_repo
 
-WRAPPER = REPO_ROOT / ".lefthook" / "scripts" / "capacity-run.sh"
+WRAPPER = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "capacity-run.sh"
 
 #: Fails while its counter is below FAKE_FAILURES; then touches the started file
 #: and runs the command after `--`, as `loregarden capacity run` does.
@@ -315,6 +315,58 @@ def test_a_tty_on_stdin_alone_is_not_a_person_and_never_blocks(tmp_path, fake_cl
     assert "[p] proceed without reserving" not in stderr
 
 
+def _drain(fd: int) -> str:
+    """Read a pty controller dry. Non-blocking, because the terminal side is still
+    open: macOS discards a pty's queued output the moment its last terminal fd
+    closes, so the child's stderr has to be read before that close, not after."""
+    os.set_blocking(fd, False)
+    chunks: list[bytes] = []
+    while True:
+        try:
+            data = os.read(fd, 4096)
+        except (BlockingIOError, OSError):
+            break
+        if not data:
+            break
+        chunks.append(data)
+    return b"".join(chunks).decode(errors="replace")
+
+
+def test_a_tty_on_stderr_alone_is_not_a_person_either(tmp_path, fake_cli) -> None:
+    """The other half of `[ -t 0 ] && [ -t 2 ]`: a readable prompt nobody can answer.
+
+    Mutation check (test-design): cut the predicate down to `[ -t 2 ]` alone and
+    every other test in this file still passes, because none of them pairs a
+    piped stdin with a terminal stderr. A cron job, or `git push < /dev/null`
+    from a terminal, is exactly that pair — the prompt is legible and the answer
+    can never arrive, so `read` takes EOF for "stop" and the wrapper reports a
+    choice the person never made. Exit 75 is the same either way; the tell is
+    whether it asked at all.
+    """
+    controller, terminal = pty.openpty()
+    marker = tmp_path / "ran"
+    try:
+        process = subprocess.Popen(
+            _wrap("touch", str(marker)),
+            env=_env(tmp_path, fake_cli, FAKE_STALLS="1"),
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=terminal,
+        )
+        process.wait(timeout=60)
+        stderr = _drain(controller)
+    finally:
+        os.close(terminal)
+        os.close(controller)
+
+    assert process.returncode == 75
+    assert not marker.exists()
+    assert "still queued" in stderr
+    assert "[p] proceed without reserving" not in stderr
+    assert "Push again to rejoin the line" in stderr
+
+
 @pytest.mark.parametrize(
     ("worktree", "branch", "place"),
     [
@@ -483,7 +535,7 @@ def _old_primary(tmp_path: Path, fake_cli: Path, cli_source: str) -> Path:
     lib = tree / "scripts" / "lib"
     lib.mkdir(parents=True)
     (lib / "primary-checkout.sh").write_text(
-        (REPO_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
+        (OWN_CHECKOUT_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
     )
     (tree / "scripts" / "loregarden-cli.sh").write_text(fake_cli.read_text())
     (tree / "scripts" / "loregarden-cli.sh").chmod(0o755)
@@ -547,7 +599,7 @@ def test_an_old_primary_queues_normally_and_says_the_priority_was_dropped(
     lib = tree / "scripts" / "lib"
     lib.mkdir(parents=True)
     (lib / "primary-checkout.sh").write_text(
-        (REPO_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
+        (OWN_CHECKOUT_ROOT / "scripts" / "lib" / "primary-checkout.sh").read_text()
     )
     (tree / "scripts" / "loregarden-cli.sh").write_text(fake_cli.read_text())
     (tree / "scripts" / "loregarden-cli.sh").chmod(0o755)

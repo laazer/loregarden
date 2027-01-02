@@ -118,6 +118,10 @@ class MergeQueueStopReason(StrEnum):
     CHECKS_FAILED = "checks_failed"
     #: Every failing check is one `merge_queue_flaky_checks` names.
     FLAKY_CHECK_FAILED = "flaky_check_failed"
+    #: GitHub refused to run the staged commit's jobs and said why, so nothing
+    #: judged it. Apart from CHECKS_FAILED because the remedy is an account
+    #: action, not a fix on the branch (`ci_never_started`).
+    CHECKS_NEVER_STARTED = "checks_never_started"
     #: GitHub's head, tree or base disagreed with the staged tree before merging.
     TREE_MISMATCH = "tree_mismatch"
     #: GitHub refused the merge call and the base had not moved.

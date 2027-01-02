@@ -184,6 +184,29 @@ def _replay(
     )
 
 
+def _driver_for_start(session: Session, svc, ticket: Ticket, start: OrchestrationStart):
+    """The profile and driver this start runs on, or the refusal instead.
+
+    Every check here happens *before* the reservation, so a refused start takes
+    no slot — refusing after it idles a lane for work that will never run. The
+    live-run refusal is also before the claim, which would otherwise hand back
+    that run for the failure path to abandon.
+    """
+    ws = workspace_for_ticket(session, ticket)
+    if not ws:
+        raise UnknownWorkspaceSlug(ticket.external_id)
+    profile = resolve_orchestration_profile(ws)
+    driver = start.driver or profile.unattended_driver
+    if driver not in (OrchestrationDriver.BUILTIN_AUTOPILOT, OrchestrationDriver.EXTERNAL_MCP):
+        raise ValueError(
+            f"An orchestration cannot start on the {driver.value} driver; start a single stage"
+        )
+    active = svc.get_active_orchestration_run(ticket.id)
+    if active is not None:
+        raise ValueError(f"Orchestration already running: {active.run_code}")
+    return profile, driver
+
+
 def start_orchestration_admitted(
     session: Session, svc, start: OrchestrationStart
 ) -> tuple[Reservation, Any]:
@@ -210,21 +233,7 @@ def start_orchestration_admitted(
     if replayed is not None:
         return replayed
 
-    ws = workspace_for_ticket(session, ticket)
-    if not ws:
-        raise UnknownWorkspaceSlug(ticket.external_id)
-    profile = resolve_orchestration_profile(ws)
-    driver = start.driver or profile.unattended_driver
-    if driver not in (OrchestrationDriver.BUILTIN_AUTOPILOT, OrchestrationDriver.EXTERNAL_MCP):
-        raise ValueError(
-            f"An orchestration cannot start on the {driver.value} driver; start a single stage"
-        )
-    active = svc.get_active_orchestration_run(ticket.id)
-    if active is not None:
-        # Before the reservation, so a refused start takes no slot; and before
-        # the claim, which would otherwise hand back this live run for the
-        # failure path below to abandon.
-        raise ValueError(f"Orchestration already running: {active.run_code}")
+    profile, driver = _driver_for_start(session, svc, ticket, start)
 
     run_options = {
         "auto_approve": start.auto_approve,
@@ -245,6 +254,15 @@ def start_orchestration_admitted(
         idempotency_key=idempotency_key,
     )
     if not reservation.admitted:
+        if reservation.held_lanes:
+            # Another start of this ticket took a lane between the replay lookup
+            # above and this claim — the same race the claim below loses, found
+            # one step earlier because the winner's lane is now on record. Same
+            # resolution: the retry gets the run its first attempt created,
+            # rather than a second entry parked behind it.
+            replayed = _replay(session, ticket, idempotency_key)
+            if replayed is not None:
+                return replayed
         return reservation, None
 
     # Claimed and bound *before* the work starts, not after it returns. The

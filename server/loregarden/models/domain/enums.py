@@ -164,6 +164,9 @@ class ShipReason(StrEnum):
     FAILING = "failing"
     PENDING = "pending"
     NEVER_REACHED_REMOTE = "never_reached_remote"
+    #: GitHub refused to run the carrying pull request's checks, so nothing
+    #: judged the code. Never ``FAILING``: that claims the code failed.
+    NEVER_STARTED = "never_started"
 
 
 class Delivery(StrEnum):

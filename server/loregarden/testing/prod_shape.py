@@ -971,6 +971,16 @@ _CI_HISTORY: list[tuple[CIStatus, str | None, list[tuple[AutoFixStatus, int, str
         ],
     ),
     (
+        CIStatus.NEVER_STARTED,
+        "3 failing check(s): Server, Client, Gates (PR diff). GitHub refused to run them: "
+        "The job was not started because recent account payments have failed or your spending "
+        "limit needs to be increased. Please check the 'Billing & plans' section in your settings",
+        # Nothing is armed: a refusal dispatches no fix turn, which is the point
+        # of the verdict. Carried so the sandbox can show the state — without a
+        # row here, `Never ran` is a reading nobody sees before GitHub does it.
+        [],
+    ),
+    (
         CIStatus.FAILING,
         _CI_FAILURE,
         [(AutoFixStatus.SUCCEEDED, 3, "CI passing at {next} after the fix")],

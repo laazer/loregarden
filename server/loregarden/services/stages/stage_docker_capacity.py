@@ -36,6 +36,7 @@ from loregarden.services.agent_group_runs import run_covered_keys
 from loregarden.services.capacity.capacity_errors import CapacityUnavailable
 from loregarden.services.capacity.docker_capacity import resolve_weights
 from loregarden.services.capacity.docker_leases import DockerReservation, release_lease, reserve
+from loregarden.services.capacity.lane_yield import LaneReclaimFailed
 from loregarden.services.runs.run_wait_log import wait_in_line
 from sqlmodel import Session, select
 
@@ -102,7 +103,20 @@ def docker_capacity_for_stage(
     )
 
     if reservation.state is DockerGrantState.QUEUED:
-        reservation = wait_in_line(session, run, reservation, stall_seconds=budget)
+        try:
+            reservation = wait_in_line(session, run, reservation, stall_seconds=budget)
+        except LaneReclaimFailed as refused:
+            # C3 of lg-carry-product-3560. The wait gave the orchestration's
+            # execution lane back and no lane was free again inside the re-claim
+            # budget; the docker lease it was granted is handed back inside
+            # `wait_without_a_lane`, and the stage reports the refusal it
+            # already reports rather than letting a RuntimeError reach the run
+            # boundary. Running the stage lane-less is the one outcome worse
+            # than refusing it.
+            raise DockerCapacityUnavailable(
+                f"Stage {stage.key} was granted {footprint.value} docker capacity and could "
+                f"not get an execution lane back: {refused}"
+            ) from refused
 
     if not reservation.granted:
         # Give the place in line back rather than leaving a waiter nobody will

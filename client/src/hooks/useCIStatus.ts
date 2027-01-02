@@ -14,7 +14,7 @@ export interface CIStatusData {
  * Hook to fetch and poll CI status for a ticket.
  *
  * Polls every 10 seconds while CI is pending/failing.
- * Stops polling once CI passes.
+ * Stops polling once CI passes, is skipped, or GitHub refused to run it.
  */
 export function useCIStatus(ticketId: string): CIStatusData {
   const [ciStatus, setCIStatus] = useState<CIRunResult | null>(null);
@@ -55,7 +55,16 @@ export function useCIStatus(ticketId: string): CIStatusData {
 
   // Poll while CI is pending or failing
   useEffect(() => {
-    if (!ciStatus || ciStatus.status === "passing" || ciStatus.status === "skipped") {
+    // `never_started` is settled, not in flight: GitHub refused to run the
+    // jobs, so no answer a poll can fetch will change it. Left out, a refusal
+    // was re-read every ten seconds forever — this ticket's own failure mode
+    // in miniature.
+    if (
+      !ciStatus ||
+      ciStatus.status === "passing" ||
+      ciStatus.status === "skipped" ||
+      ciStatus.status === "never_started"
+    ) {
       return; // Stop polling
     }
 

@@ -53,8 +53,11 @@ from loregarden.services.capacity.host_capacity import read_host_memory
 from sqlmodel import Session, select
 
 
-def _stall_after_seconds() -> float:
+def stall_after_seconds() -> float:
     """How long a waiter may go unseen before the board calls it stalled.
+
+    Shared with the lane board's `capacity_wait` (`capacity_wait_board`) so the
+    two tabs of the same page cannot disagree about whether one lease is stuck.
 
     A live waiter polls at least every `docker_poll_max_interval_seconds`, so
     two of those with no sign of it means it has most likely stopped — well
@@ -75,7 +78,7 @@ def _waiting_payload(lease: DockerLease, *, now: datetime) -> dict:
     return {
         "waiting_seconds": (int((now - requested_at).total_seconds()) if requested_at else None),
         "last_seen_seconds_ago": unseen,
-        "poll_stalled": unseen is not None and unseen > _stall_after_seconds(),
+        "poll_stalled": unseen is not None and unseen > stall_after_seconds(),
         # When the abandonment sweep will take it out of the line unless it polls.
         "drops_in_seconds": (
             max(0, settings.docker_waiting_ttl_seconds - unseen) if unseen is not None else None

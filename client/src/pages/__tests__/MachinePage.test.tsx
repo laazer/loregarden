@@ -147,6 +147,10 @@ describe("Lanes, once the Queue page", () => {
       "Floor",
       "Disk",
       "Tokens",
+      // The rail's fifth tile labels itself with a link to the board that owns
+      // the lease, which is where a stuck capacity line is released
+      // (lg-carry-product-3560, D11).
+      "Waiting for machine",
     ]);
     expect(screen.getByRole("link", { name: "Lanes" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByTestId("lane-board")).toBeInTheDocument();

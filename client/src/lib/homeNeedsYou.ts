@@ -159,12 +159,27 @@ export type ShipRowInput = Pick<
 const SHIP_REASON_RANK: Record<ShipReason, number> = {
   failing: 0,
   pending: 1,
-  never_reached_remote: 2,
+  never_started: 2,
+  never_reached_remote: 3,
+};
+
+/** What each reason reads as on the surface; never the raw enum value. */
+const SHIP_REASON_LABEL: Record<ShipReason, string> = {
+  failing: "failing",
+  pending: "pending",
+  never_reached_remote: "never reached remote",
+  // GitHub refused to run the checks. Not "failing": that is the false claim
+  // this ticket removes from the Checks column, and the home surface reads the
+  // same probe.
+  never_started: "never ran",
 };
 
 function shipChip(reason: ShipReason): ChipStatus {
   if (reason === "failing") return { tone: "bad", label: "Ship" };
   if (reason === "pending") return { tone: "wait", label: "Ship" };
+  // An account refusal is amber, not red and not "yours": nothing failed, and
+  // there is no code change that clears it.
+  if (reason === "never_started") return { tone: "wait", label: "Ship" };
   return { tone: "you", label: "Ship" };
 }
 
@@ -193,7 +208,9 @@ function shipRows(ships: readonly ShipRowInput[]): NeedsYouRow[] {
 
   const groups = [
     ...[...prGroups.entries()].map(([pr, members]) => ({
-      reason: (lowestExternal(members).reason === "pending" ? "pending" : "failing") as ShipReason,
+      // The group's own reason, not a collapse of it to failing: a refused PR
+      // relabelled `failing` here is the exact claim this ticket calls false.
+      reason: lowestExternal(members).reason,
       prNumber: pr,
       branch: lowestExternal(members).carrying_branch,
       members,
@@ -230,11 +247,13 @@ function shipRows(ships: readonly ShipRowInput[]): NeedsYouRow[] {
     return {
       kind: "ship" as const,
       key: `ship-pr-${pr}`,
-      title: grouped ? `PR #${pr} ${reason}` : pick.title,
+      title: grouped ? `PR #${pr} ${SHIP_REASON_LABEL[reason]}` : pick.title,
       chip: shipChip(reason),
       count: members.length,
       ticketId: pick.ticket_id,
-      where: grouped ? `${members.length} tickets` : `PR #${pr} ${reason}${checkNamesSuffix(pick.check_names)}`,
+      where: grouped
+        ? `${members.length} tickets`
+        : `PR #${pr} ${SHIP_REASON_LABEL[reason]}${checkNamesSuffix(pick.check_names)}`,
     };
   });
 }

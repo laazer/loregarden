@@ -37,6 +37,7 @@ STOP_PATHS: frozenset[tuple[str, str]] = frozenset(
         ("_conflicted", "MergeQueueStopReason.CONFLICT"),
         ("_wait", "MergeQueueStopReason.CHECKS_TIMED_OUT"),
         ("_wait", "MergeQueueStopReason.NO_CHECKS_TO_VERIFY"),
+        ("_checks_failed", "MergeQueueStopReason.CHECKS_NEVER_STARTED"),
         ("_checks_failed", "failed_checks_reason([r.name for r in failing])"),
         ("_land", "MergeQueueStopReason.TREE_MISMATCH"),
         ("_merge_refused", "MergeQueueStopReason.MERGE_REFUSED"),

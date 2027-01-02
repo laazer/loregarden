@@ -409,6 +409,13 @@ class Settings(BaseSettings):
     # reports UNAVAILABLE naming who holds the line — never passes unexamined
     # (services/capacity/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
+    # How long a run whose capacity lease was just granted polls for an execution
+    # lane to come back into (services/capacity/lane_yield.py). It gave its lane
+    # up for the wait, so the pool may have filled behind it; a one-shot re-claim
+    # would report UNAVAILABLE for a lane that frees a second later. Seconds, not
+    # the half-hour the capacity line waits: lanes turn over with every stage,
+    # and a run that cannot get one back quickly is better refused than parked.
+    lane_reclaim_wait_seconds: float = 60.0
     # The verified-locations brief injected into an implementer's prompt
     # (agents/verified_locations_context.py). Fields rather than constants because
     # the budgets are autodev-studio's starting point, to be tuned against this

@@ -13,6 +13,9 @@ const CI_LABELS: Record<CIStatus, string> = {
   pending: "Pending",
   partial: "Partial",
   skipped: "Skipped",
+  // GitHub refused to run the jobs. Not "Failing": red in this column means
+  // "your code failed" and nothing else (D1).
+  never_started: "Never ran",
 };
 
 function ciLabel(row: WorkspacePullRequest): string {

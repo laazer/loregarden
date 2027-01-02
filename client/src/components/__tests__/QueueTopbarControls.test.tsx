@@ -18,6 +18,7 @@ const mockUseQueueStatus = useQueueStatus as jest.MockedFunction<typeof useQueue
 
 
 const baseStatus: QueueStatusValue = {
+  waitingForCapacity: [],
   workspaces: [
     { slug: 'loregarden', name: 'loregarden' },
     { slug: 'blobert', name: 'blobert' },

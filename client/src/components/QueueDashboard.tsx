@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import baxterHead from "../assets/chat/baxter-head.png";
+import { machinePath } from "../lib/appNavigation";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { ParallelQueueVisualization } from "./ParallelQueueVisualization";
 import { QueueAdvancedControls } from "./QueueAdvancedControls";
@@ -28,7 +30,7 @@ export function QueueDashboard({
   showAnalytics = true,
   showControls = true,
 }: QueueDashboardProps) {
-  const { activeRuns, queuedRuns, stats, workspaces } = useQueueStatus();
+  const { activeRuns, queuedRuns, stats, workspaces, waitingForCapacity } = useQueueStatus();
 
   const [activeSidebarTab, setActiveSidebarTab] = useState<SidebarTab>("overview");
 
@@ -42,8 +44,9 @@ export function QueueDashboard({
       activeCount,
       queuedCount: stats?.queued_count || 0,
       maxConcurrent,
+      waitingForMachine: waitingForCapacity?.length || 0,
     };
-  }, [activeRuns, queuedRuns, stats]);
+  }, [activeRuns, queuedRuns, stats, waitingForCapacity]);
 
   const visibleTabs = TABS.filter(
     (tab) =>
@@ -104,6 +107,16 @@ export function QueueDashboard({
                     <div className="queue-rail-tile">
                       <div className="queue-rail-tile-label">Queue depth</div>
                       <div className="queue-rail-tile-value">{metrics.queuedCount}</div>
+                    </div>
+                    {/* The fifth tile, and what keeps an absent band legible: 0
+                        here is why "no band" reads as nothing waiting rather
+                        than as an error or a missing feature. The label links to
+                        /machine, which owns the lease. */}
+                    <div className="queue-rail-tile">
+                      <div className="queue-rail-tile-label">
+                        <Link to={machinePath("capacity")}>Waiting for machine</Link>
+                      </div>
+                      <div className="queue-rail-tile-value">{metrics.waitingForMachine}</div>
                     </div>
                   </div>
                 </>

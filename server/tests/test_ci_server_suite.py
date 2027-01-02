@@ -12,11 +12,11 @@ from unittest import mock
 import pytest
 import tomllib
 import yaml
-from loregarden.services.merge_queue_failures import GATHER_STEP
-from tests.repo_paths import REPO_ROOT
+from loregarden.services.actions_jobs import GATHER_STEP
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".github" / "scripts"
-CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".github" / "scripts"
+CI = OWN_CHECKOUT_ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def _load(name: str):
@@ -45,7 +45,7 @@ def _step(job: dict, name: str) -> dict:
 
 @pytest.mark.parametrize("of", [1, 3, 4])
 def test_every_test_file_is_in_exactly_one_shard(of):
-    files = shards.test_files(REPO_ROOT / "server")
+    files = shards.test_files(OWN_CHECKOUT_ROOT / "server")
     dealt = [f for n in range(1, of + 1) for f in shards.shard_of(files, n, of)]
     assert sorted(dealt) == files
     assert "tests/test_ci_server_suite.py" in files
@@ -70,7 +70,7 @@ def test_the_shards_cover_what_pytest_collects(tmp_path):
 
 
 def test_the_server_suite_collects_by_pytests_default_names():
-    with (REPO_ROOT / "server" / "pyproject.toml").open("rb") as fh:
+    with (OWN_CHECKOUT_ROOT / "server" / "pyproject.toml").open("rb") as fh:
         options = tomllib.load(fh)["tool"]["pytest"]["ini_options"]
     assert options["testpaths"] == ["tests"]
     assert "python_files" not in options
@@ -84,7 +84,7 @@ def _shard_script(*args: str) -> subprocess.CompletedProcess[str]:
 
 def test_the_script_prints_its_shards_files():
     printed = _shard_script("--shard", "2", "--of", "4").stdout.split()
-    assert printed == shards.shard_of(shards.test_files(REPO_ROOT / "server"), 2, 4)
+    assert printed == shards.shard_of(shards.test_files(OWN_CHECKOUT_ROOT / "server"), 2, 4)
 
 
 @pytest.mark.parametrize("shard", ["0", "5", "-1"])

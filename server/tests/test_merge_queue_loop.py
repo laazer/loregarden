@@ -33,12 +33,12 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services import merge_queue_github, merge_queue_loop
+from loregarden.services.actions_jobs import ActionsJob, ActionsRun
 from loregarden.services.git.git_automation import StepResult
 from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition, withdraw
 from loregarden.services.merge_queue_cards import queue_card_title
-from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.merge_queue_github import RequiredChecksUnavailable, StagedPullRequest
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
 from loregarden.services.merge_queue_reports import (
@@ -53,7 +53,21 @@ from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
 
+# Every test here drives merge-queue cycles over a real git repository: the commits, the
+# staging ref and the base moving under them are the thing under test, so the repository
+# cannot be stubbed away. The pair is already built once per process and copied
+# (`tests/repo_templates.from_template`); what is left is the copy and git itself, which
+# puts most of the module between 2.0s and 3.4s — under CI's 5s ceiling, over the 2s
+# stage budget. Marked at module level rather than per test because which of them crosses
+# 2s differs from run to run, so a per-test list would be stale the next time anyone edits
+# this file. Inherited: lg-carry-product-3563 surfaced it by changing one import here.
+pytestmark = pytest.mark.slow(
+    reason="it drives merge-queue cycles over a real git repository; see the note above"
+)
+
 REQUIRED = ["Server (Python)", "Client (TypeScript)", "PR UX section", "PR fix coverage"]
+#: The Actions run id the never-started stop case registers its refused job under.
+RUN_NEVER_STARTED = 4045
 #: An entry whose automatic retries are spent: a recoverable stop then ends it, as
 #: it did before they existed (the retries are covered at the end of this module).
 SPENT = merge_queue_loop.settings.merge_queue_auto_retries
@@ -199,6 +213,9 @@ class FakeGitHub:
         self.log = "E   AssertionError: the tail of the log"
         #: Actions jobs by check URL; a check with none is not an Actions job.
         self.jobs: dict[str, ActionsJob] = {}
+        #: Failure-level check-run annotations by check URL; the only thing that
+        #: separates a job GitHub refused from a runner that died.
+        self.annotations: dict[str, list[str]] = {}
         self.jobs_unreachable = False
         self.attempts: dict[int, int] = {}
         #: Actions runs that have not ended.
@@ -259,6 +276,11 @@ class FakeGitHub:
     def actions_run(self, run_id: int) -> ActionsRun:
         status = "in_progress" if run_id in self.running else "completed"
         return ActionsRun(run_attempt=self.attempts[run_id], status=status)
+
+    def failure_annotations(self, url: str) -> list[str]:
+        if self.jobs_unreachable:
+            raise GitHubReadError("GitHub did not answer within 30s")
+        return list(self.annotations.get(url, []))
 
     def rerun_failed_jobs(self, run_id: int) -> str:
         self.reruns.append(run_id)
@@ -1001,6 +1023,25 @@ def _case_checks_failed(session, workspace, github, entry, stack):
     _cycle(session, workspace, github)
 
 
+def _case_checks_never_started(session, workspace, github, entry, stack):
+    """GitHub refused to run the staged commit's jobs: no steps, and it said why.
+
+    The URL `_check` builds for a failing check is what the reader is asked
+    about, so the job and the annotation are registered under it.
+    """
+    _staged(session, workspace, github, entry)
+    _fail_checks(github, entry, "Server (Python)")
+    url = github.checks[entry.staged_sha][0].details_url
+    github.jobs[url] = ActionsJob(run_id=RUN_NEVER_STARTED, run_attempt=1, steps=[])
+    github.attempts[RUN_NEVER_STARTED] = 1
+    github.annotations[url] = [
+        "The job was not started because recent account payments have failed or your "
+        "spending limit needs to be increased. Please check the 'Billing & plans' "
+        "section in your settings"
+    ]
+    _cycle(session, workspace, github)
+
+
 def _case_flaky(session, workspace, github, entry, stack):
     _staged(session, workspace, github, entry)
     transition(session, entry, MergeQueueState.TESTING, auto_retries=SPENT)
@@ -1072,6 +1113,7 @@ STOP_CASES = {
     MergeQueueStopReason.NO_CHECKS_TO_VERIFY: _case_no_checks,
     MergeQueueStopReason.CHECKS_FAILED: _case_checks_failed,
     MergeQueueStopReason.FLAKY_CHECK_FAILED: _case_flaky,
+    MergeQueueStopReason.CHECKS_NEVER_STARTED: _case_checks_never_started,
     MergeQueueStopReason.TREE_MISMATCH: _case_tree_mismatch,
     MergeQueueStopReason.MERGE_REFUSED: _case_merge_refused,
     MergeQueueStopReason.MERGE_UNANSWERED: _case_merge_unanswered,

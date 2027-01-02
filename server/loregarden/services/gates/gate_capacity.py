@@ -68,6 +68,7 @@ from loregarden.services.capacity.docker_leases import (
     reserve,
 )
 from loregarden.services.capacity.docker_ledger import OCCUPYING
+from loregarden.services.capacity.lane_yield import LaneReclaimFailed, wait_without_a_lane
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,15 @@ def acquire_gate_capacity(
         holder_kind=DockerHolderKind.AD_HOC,
         ticket_id=ticket.id,
         workspace_id=workspace.id,
+        # AC6 of lg-carry-product-3560. This wait is already wrapped in
+        # `holding_orchestration_lease(orchestration_run_id)` — the thread
+        # asking is inside a live orchestration holding an execution lane — and
+        # the lease row it writes is what the lane board keys its "waiting for
+        # the machine" answer on. Unstamped it read as a DEAD lane: 839 such
+        # rows in the 30 days to 2027-01-01, 595 of them waiting >=60s, max
+        # 5,416s (90m), every one indistinguishable from a driver that walked
+        # away. The stamp is part of the fix, not an assumption about it.
+        orchestration_run_id=orchestration_run_id,
         # The orchestrating process: if it dies mid-gate the reaper frees this
         # at once rather than at TTL.
         holder_pid=os.getpid(),
@@ -184,10 +194,31 @@ def acquire_gate_capacity(
             stall,
             reservation.message,
         )
-        with holding_orchestration_lease(orchestration_run_id):
-            reservation = wait_while_line_moves(
-                session, reservation, stall_seconds=stall, on_poll=keep_alive
-            )
+        # C4 of the census, and the worst-measured arm: reached from
+        # `gate_runner`, `land_verification._holding` and `named_tests` with no
+        # parent lease, 595 waits of >=60s in 30 days at a mean of 894s. The
+        # lane goes back for the duration; a failed re-claim raises
+        # `LaneReclaimFailed`, which the handler below turns into the
+        # UNAVAILABLE this function already reports.
+        try:
+            with holding_orchestration_lease(orchestration_run_id):
+                reservation = wait_without_a_lane(
+                    session,
+                    orchestration_run_id,
+                    lambda: wait_while_line_moves(
+                        session, reservation, stall_seconds=stall, on_poll=keep_alive
+                    ),
+                )
+        except LaneReclaimFailed as refused:
+            # The machine gave us the capacity and the pool would not give the
+            # lane back. The gate is the same UNAVAILABLE either way — a run
+            # must never carry on holding no lane — and `gate_recovery` routes
+            # it to a person as a harness problem, which is what it is. The
+            # lease itself was handed back inside `wait_without_a_lane`, which
+            # is the one place that release lives for all four waits.
+            raise GateCapacityUnavailable(
+                f"Gate commands for {transition} did not run: {refused}"
+            ) from refused
 
     if reservation.granted:
         return _held(reservation, orchestration_run_id)

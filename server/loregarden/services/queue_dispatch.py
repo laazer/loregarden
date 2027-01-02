@@ -37,7 +37,14 @@ from loregarden.models.domain import (
     QueuedRun,
     Ticket,
 )
-from loregarden.services import person_wait_close  # noqa: F401
+
+# Imported for its side effect, beside the dispatcher below and for the same
+# reason: a run waiting for capacity has to be able to give its lane back, and
+# the capacity modules may not import the queue (see capacity/lane_yield.py).
+from loregarden.services import (
+    person_wait_close,  # noqa: F401
+    queue_lane_yield,  # noqa: F401
+)
 from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

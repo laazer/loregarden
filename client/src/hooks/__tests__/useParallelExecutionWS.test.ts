@@ -24,10 +24,13 @@ const SNAPSHOT: QueueStatusSnapshot = {
       agent_id: 'dev',
       assigned_at: null,
       last_seen_at: null,
+      // Not in a capacity line, which is the usual state (lg-carry-product-3560).
+      capacity_wait: null,
     },
   ],
   queued_runs: [],
   lanes: [],
+  waiting_for_capacity: [],
   available_slots: 2,
   total_slots: 3,
   queue_length: 0,

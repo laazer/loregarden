@@ -15,7 +15,7 @@ export interface WorkspaceRemote {
 
 /** Mirrors `PullRequestReviewTier`, in ranking order. */
 export type PullRequestReviewTier = "ready_to_merge" | "to_review" | "needs_work" | "conflicting" | "draft";
-export type CIStatus = "pending" | "passing" | "failing" | "partial" | "skipped";
+export type CIStatus = "pending" | "passing" | "failing" | "partial" | "skipped" | "never_started";
 
 export interface LinkedTicket {
   id: string;

@@ -33,6 +33,7 @@ import { deriveAgentPresence, type AgentPresence } from "../lib/agentPresence";
 import { useParallelExecutionWS } from "../hooks/useParallelExecutionWS";
 import type {
   ActiveRun,
+  CapacityWaiter,
   ParallelStats,
   QueueLane,
   QueuedRun,
@@ -49,6 +50,12 @@ export interface QueueStatusValue {
   queuedRuns: QueuedRun[];
   /** Each slot with what runs in it and what is queued behind it. */
   lanes: QueueLane[];
+  /**
+   * Runs queued for the machine's capacity line that hold no lane. Separate
+   * from `lanes` because they are in no lane: the lane board draws them in one
+   * shared band, since capacity is a single shared line.
+   */
+  waitingForCapacity: CapacityWaiter[];
   stats: ParallelStats;
   estimatedClearSeconds: number | null;
   /** Projected seconds until the last queued entry starts, or null with no history. */
@@ -78,6 +85,7 @@ const EMPTY_VALUE: QueueStatusValue = {
   activeRuns: [],
   queuedRuns: [],
   lanes: [],
+  waitingForCapacity: [],
   stats: DEFAULT_PARALLEL_STATS,
   estimatedClearSeconds: null,
   estimatedWaitSeconds: null,
@@ -155,6 +163,7 @@ export function QueueStatusProvider({ children }: { children: ReactNode }) {
       activeRuns: status.activeRuns,
       queuedRuns: status.queuedRuns,
       lanes: status.lanes,
+      waitingForCapacity: status.waitingForCapacity,
       stats: status.stats,
       estimatedClearSeconds: status.estimatedClearSeconds,
       estimatedWaitSeconds: status.estimatedWaitSeconds,

@@ -197,6 +197,17 @@ def tickets_holding_lanes(
     admit already holds a lane *elsewhere*. Admission claims the slot before it
     resolves the ticket behind the entry, so without this a caller would find
     its own fresh claim and refuse itself.
+
+    A run that gave its lane back to wait for a capacity lease
+    (`capacity/lane_yield.py`) answers here with the lane it yielded, not with
+    nothing: it is coming back into that lane, and two of the five consumers
+    branch on this list being truthy, so mapping it to `[]` would fail *open* —
+    one ticket, two drivers, which is 645's defect re-opened. Widened here,
+    once, because re-establishing the guard per caller is how that happened the
+    first time. Only a LIVE run counts, on the same terms as the two slot
+    columns: a driver that died between the yield and the re-claim leaves the
+    column set, and counting that forever would refuse the ticket's next run
+    permanently. The orphaned lane is `capacity_waiters_hold_no_lane`'s business.
     """
     slots = [
         slot for slot in session.exec(select(AgentSlot)).all() if slot.slot_number != exclude_slot
@@ -229,7 +240,32 @@ def tickets_holding_lanes(
         ):
             if ticket_id:
                 held.setdefault(ticket_id, set()).add(slot.slot_number)
+    for orch_run in _live_lane_yielders(session):
+        held.setdefault(orch_run.ticket_id, set()).add(orch_run.yielded_slot_number or 0)
     return {ticket_id: sorted(numbers) for ticket_id, numbers in held.items()}
+
+
+def _live_lane_yielders(session: Session) -> list[OrchestrationRun]:
+    """Live runs between lanes: their lane is given back and not yet retaken.
+
+    `exclude_slot` is deliberately NOT applied here. It means "ignore the
+    AgentSlot claim I myself just wrote", so it is about the two slot columns,
+    which only the claimant writes; a yielded run's record is another run's
+    `yielded_slot_number`, and dropping it because the numbers coincide removes
+    645's guard. The numbers coincide by construction: yielding makes the lane
+    `is_available`, and `claim_free_slot` orders by `slot_number`, so the lane a
+    fresh admission is handed is usually the one just given back — the very case
+    the guard was written for. No `exclude_slot` caller is a re-claim:
+    `QueueLaneYielder.reclaim_lane` calls `claim_free_slot` directly and never
+    reads `tickets_holding_lanes`.
+    """
+    return list(
+        session.exec(
+            select(OrchestrationRun)
+            .where(col(OrchestrationRun.yielded_slot_number).is_not(None))
+            .where(col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES))
+        ).all()
+    )
 
 
 def release_slot(session: Session, slot: AgentSlot) -> None:

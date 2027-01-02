@@ -32,29 +32,29 @@
   },
   {
    "attempt_number": 3,
-   "ci_run_result_id": "3bd82b42-d7c7-5554-aef8-f8ca03dffc8e",
-   "completed_at": "2026-09-13T04:44:00",
-   "created_at": "2026-09-13T04:13:00",
+   "ci_run_result_id": "38ed84ee-9063-54b7-948f-b508d2ac35b8",
+   "completed_at": "2026-09-13T06:44:00",
+   "created_at": "2026-09-13T06:13:00",
    "id": "43be862a-db64-571c-b75c-80dbf9fc258f",
-   "result_summary": "CI passing at 344f0a44f523 after the fix",
+   "result_summary": "CI passing at 64303d79d895 after the fix",
    "run_id": null,
    "status": "succeeded"
   }
  ],
  "auto_fix_withheld": null,
  "ci_status": {
-  "created_at": "2026-09-13T06:00:00",
+  "created_at": "2026-09-13T08:00:00",
   "external_run_id": null,
   "failure_summary": null,
   "full_logs": null,
-  "head_sha": "344f0a44f5235114ba1ccbce929a7197",
-  "id": "38ed84ee-9063-54b7-948f-b508d2ac35b8",
+  "head_sha": "64303d79d89557a695a50b61e8f53c4a",
+  "id": "7f4205cb-2059-5626-8201-66d1d31a05c0",
   "logs_url": "https://github.com/laazer/loregarden/pull/812",
   "pr_number": 812,
   "provider": "github_actions",
   "status": "passing",
   "ticket_id": "43a96b72-129a-58bd-ab0c-df73131dacc2",
-  "updated_at": "2026-09-13T06:09:00",
+  "updated_at": "2026-09-13T08:09:00",
   "workspace_id": "prod-shape-workspace"
  }
 }

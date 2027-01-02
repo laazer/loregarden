@@ -2,7 +2,10 @@
 
 One `gh pr list` per workspace per tick (`settings.ci_poll_tick_seconds`).
 Each open PR whose branch a ticket publishes is observed. A PR no ticket owns
-(one opened by hand from a session branch, say) is not ours and is passed over.
+(one opened by hand from a session branch, say) is not ours to fix — no ticket,
+no fix turn — but it is asked once whether GitHub refused to run its checks,
+because that answer belongs to the commit and the workspace rather than to a
+ticket, and the Pull requests table lists it either way.
 
 Nothing here is silent. Every failure on the tick (a workspace whose PRs could
 not be listed, a ticket whose observation raised, the merge queue's own errors,
@@ -83,7 +86,12 @@ class WorkspacePoll:
 
 
 def poll_workspace(session: Session, workspace: Workspace) -> WorkspacePoll:
-    """Observe every open PR in ``workspace`` that a ticket publishes."""
+    """Observe every open PR in ``workspace`` that a ticket publishes.
+
+    A PR no ticket publishes is still asked one question — did GitHub refuse to
+    run its failing checks? — because that answer is the Checks column's and the
+    inbox card's, neither of which is scoped to a ticket (`observe_commit`).
+    """
     poll = WorkspacePoll(slug=workspace.slug)
     repo_root = resolve_workspace_root(workspace)
     if not (repo_root / ".git").exists():
@@ -105,6 +113,19 @@ def poll_workspace(session: Session, workspace: Workspace) -> WorkspacePoll:
     for pr in listing.pull_requests:
         ticket = service.ticket_for_branch(workspace, pr.branch)
         if ticket is None:
+            # Not ours to fix — a fix turn needs a ticket to run in — but a
+            # refusal is an account fact about a commit, and the Pull requests
+            # table lists this PR. Judged once per commit and recorded by
+            # commit, so the Checks column can answer `Never ran` for it without
+            # asking GitHub on the request (lg-carry-product-3563).
+            try:
+                service.observe_commit(workspace, pr)
+            except Exception as exc:  # noqa: BLE001 — one PR must not starve the rest
+                session.rollback()
+                logger.exception(
+                    "CI poll for %s: judging unowned PR #%s failed", workspace.slug, pr.number
+                )
+                poll.errors.append(f"PR #{pr.number} (no ticket): {exc}")
             continue
         try:
             _, outcome = service.observe(ticket, workspace, pr)

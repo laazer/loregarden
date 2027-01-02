@@ -47,6 +47,8 @@ def test_connecting_delivers_a_snapshot_without_being_asked(ws_client):
         # Projected wait before the last queued entry starts — forward-looking,
         # unlike stats.longest_wait_seconds.
         "estimated_wait_seconds",
+        # Waiters that hold no lane, so they cannot be expressed as a lane card.
+        "waiting_for_capacity",
         "stats",
     }
 

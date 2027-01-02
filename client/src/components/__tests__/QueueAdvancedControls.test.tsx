@@ -18,6 +18,8 @@ describe('QueueAdvancedControls', () => {
       agent_id: 'agent-1',
       assigned_at: null,
       last_seen_at: null,
+      // Not in a capacity line, which is the usual state (lg-carry-product-3560).
+      capacity_wait: null,
     },
   ];
 

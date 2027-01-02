@@ -26,6 +26,7 @@ one holds for the latest result, for the CI panel.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -38,20 +39,30 @@ from loregarden.models.domain import (
     AutoFixStatus,
     CIRunResult,
     CIStatus,
+    PullRequestCheckOutcome,
     Ticket,
     TicketState,
     Workspace,
 )
+from loregarden.services import ci_commit_refusals
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.ci_autofix_dispatch import block_for_ci, dispatch_ci_fix
 from loregarden.services.ci_checks import (
+    FailureLogs,
     OpenPullRequest,
+    actions_job_id,
+    check_key,
     check_name,
     failing_checks,
     failure_logs,
+    refused_checks,
     rollup,
 )
+from loregarden.services.ci_never_started import owner_is_organization
+from loregarden.services.ci_refused_cards import Refusal, file_refused_card
+from loregarden.services.ci_refused_cards import close_cards as close_refused_cards
 from loregarden.services.git.git_merge_noco import carries_tip, rev
+from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.root_integration_sync import take_integration_branch
 from loregarden.services.target_branch import (
@@ -60,6 +71,7 @@ from loregarden.services.target_branch import (
     subtree_root,
 )
 from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -75,7 +87,21 @@ _SETTLING = {
     CIStatus.PASSING: AutoFixStatus.SUCCEEDED,
     CIStatus.SKIPPED: AutoFixStatus.SUCCEEDED,
     CIStatus.FAILING: AutoFixStatus.FAILED,
+    # The attempt did not fix it, and charges nothing new: `_CHARGED` counted it
+    # at RUNNING. Leaving the member out would strand a running attempt
+    # IN_FLIGHT forever, which the liveness invariants then flag.
+    CIStatus.NEVER_STARTED: AutoFixStatus.FAILED,
 }
+
+
+#: `https://github.com/<owner>/<repo>/pull/<n>` — the URL GitHub gives for a PR.
+_PR_URL = re.compile(r"github\.com/([^/]+)/([^/]+)/pull/")
+
+
+def _owner_repo(pr_url: str) -> tuple[str, str]:
+    """The owner and repository a pull request URL names; ("", "") when it names none."""
+    match = _PR_URL.search(pr_url)
+    return (match.group(1), match.group(2)) if match else ("", "")
 
 
 class AutoFixRefusal(StrEnum):
@@ -96,6 +122,10 @@ class AutoFixRefusal(StrEnum):
     #: The PR's head is not the local branch tip, so a fix would be built on stale work.
     HEAD_MOVED = "head_moved"
     DISPATCH_FAILED = "dispatch_failed"
+    #: GitHub refused to run the jobs, so there is nothing an agent can fix and
+    #: no retry that can pass. Deliberately NOT in `_QUIET`: a quiet refusal is
+    #: the silence this ticket exists to end (`ci_never_started`).
+    NEVER_STARTED = "never_started"
 
 
 #: Refusals that need nobody: the automatic path records nothing for them.
@@ -119,6 +149,56 @@ class AutoFixOutcome:
     @property
     def dispatched(self) -> bool:
         return self.refusal is None
+
+
+#: Written into a FAILING row's summary once GitHub has been asked whether it
+#: refused the commit's checks and ANSWERED that it had not. The answer cannot
+#: change for a finished run, so the mark is what keeps the re-judge to one read
+#: per row instead of three every poll (criterion 10). A row recorded before
+#: this verdict existed carries no mark, which is what earns it its one repair —
+#: and so does a row whose annotations read did not answer (`FailureLogs
+#: .unanswered`), because a rate-limited read is not GitHub saying no, and
+#: marking it would strand a commit GitHub refused as FAILING for ever.
+_ASKED_MARK = "GitHub was asked whether it refused these checks and it had not."
+
+
+def _an_actions_check_passed(checks: list[GhCheck]) -> bool:
+    """Whether one of ``checks`` is an Actions check run that passed.
+
+    A `statusCheckRollup` entry is not always a check run. A legacy
+    StatusContext — codecov, Vercel, Datadog — carries only `context` and
+    `state`, has no runner, no job and no steps, and `check_outcome` reads its
+    SUCCESS as PASSING like any other. So a commit whose paths trip no
+    workflow's filter can roll up PASSING on a third-party status alone while
+    every Actions job in the workspace is still refused. The identity that tells
+    them apart is the one `check_key` already derives: an Actions check run's
+    details URL names its job.
+    """
+    return any(
+        check_outcome(check) is PullRequestCheckOutcome.PASSING
+        and actions_job_id(check.details_url or check.target_url) is not None
+        for check in checks
+    )
+
+
+def _a_step_ran(status: CIStatus, checks: list[GhCheck], *, captured_log: bool) -> bool:
+    """Whether this poll is evidence that a check run reached its first step (D8).
+
+    The `CI refused:` card's one closing condition, and it has to be evidence
+    rather than the absence of a refusal. Three verdicts are reached with no
+    step having run anywhere: SKIPPED (a person pressed Skip CI check), a
+    FAILING verdict reached because the refusal read itself failed, and a
+    PASSING rollup carried by a third-party status with no runner behind it.
+
+    Two facts count: a commit that passed an **Actions** check had a runner
+    reach every step of that check, and a failing commit that captured a log had
+    one reach the step that wrote it (`failure_logs` reads Actions jobs and
+    nothing else, so a captured log is an Actions job's log). PENDING, SKIPPED,
+    NEVER_STARTED, a log-less failure and a third-party green are all silence.
+    """
+    if status is CIStatus.PASSING:
+        return _an_actions_check_passed(checks)
+    return status is CIStatus.FAILING and captured_log
 
 
 def _now() -> datetime:
@@ -226,6 +306,18 @@ class CIService:
         """Record what GitHub reports for ``pr`` and act on it. See the module docstring."""
         repo_root = resolve_workspace_root(workspace)
         result = self._record(ticket, workspace, pr, repo_root)
+        if _a_step_ran(result.status, pr.checks, captured_log=bool(result.full_logs)):
+            # The card's one closing condition (D8), and it is evidence that a
+            # check run reached its first step — not the absence of a refusal.
+            # Three verdicts are reached with no step having run: a person's
+            # Skip CI check (SKIPPED), a refusal read that failed, which leaves
+            # the verdict FAILING by design, and a PASSING rollup carried by a
+            # third-party status with no runner. Closing on any of them takes
+            # the only surface naming the account action out of the inbox while
+            # GitHub is still refusing, and nothing re-files it for that commit.
+            close_refused_cards(
+                self.session, workspace, reason="a check run reached its first step"
+            )
         self.settle_attempts(ticket, result, repo_root=repo_root, branch=pr.branch)
         if result.status is not CIStatus.FAILING:
             return result, None
@@ -253,9 +345,9 @@ class CIService:
         # A person skipped CI for this commit (`skip_ci_check`); the checks
         # GitHub still reports do not overrule them. A new commit is a new row.
         if result.status is not CIStatus.SKIPPED:
+            if status is CIStatus.FAILING:
+                status = self._failing_verdict(result, workspace, pr, repo_root)
             result.status = status
-        if result.status is CIStatus.FAILING and result.failure_summary is None:
-            self._attach_failure(result, pr, repo_root)
         if was_latest and (result.status, result.failure_summary) == before:
             # Nothing new: no write, so no database lock. Touching `updated_at`
             # on every tick for every open PR was a write per PR every two
@@ -270,8 +362,61 @@ class CIService:
         self.session.refresh(result)
         return result
 
-    def _attach_failure(self, result: CIRunResult, pr: OpenPullRequest, repo_root: Path) -> None:
-        """Fetched once per failing commit: the logs do not change after the run."""
+    def _failing_verdict(
+        self, result: CIRunResult, workspace: Workspace, pr: OpenPullRequest, repo_root: Path
+    ) -> CIStatus:
+        """FAILING, or NEVER_STARTED when GitHub refused every one of the failing checks.
+
+        Three readings of a row whose checks roll up FAILING, and the reason
+        each costs what it does:
+
+        * Nothing read yet — read the logs and judge. Once per failing commit.
+        * Already NEVER_STARTED — keep it, with no read at all. A finished run's
+          checks do not change, and re-reading would be GitHub calls per tick to
+          learn the same thing. Without this the next poll reads FAILING again
+          and the retry loop this ticket exists to stop resumes.
+        * Already FAILING, and already asked — FAILING, with no read. The
+          summary of a row this verdict has judged carries `_ASKED_MARK`, so the
+          answer is on the row and GitHub is not asked again. Without this bound
+          a failing check whose log cannot be read paid three `gh` reads every
+          two-minute poll, for ever, for an answer that cannot change
+          (criterion 10).
+        * Already FAILING, never asked — re-judge, once. A row with no log and
+          no mark is what a row recorded before this verdict existed looks like,
+          so the 19 commits already recorded `failing` for a run GitHub refused
+          are rewritten on the next poll of the same head_sha instead of needing
+          a migration. A row that did capture a log had something run, so it is
+          FAILING and costs nothing.
+
+        The one read this does not bound is the refusal read *failing*: a row
+        whose `GitHubReadError` left the verdict FAILING carries no mark, so the
+        next poll asks again. Nothing was learned, and the alternative is a
+        commit GitHub refused stranded as FAILING until it is pushed again.
+        """
+        if result.failure_summary is None:
+            return self._attach_failure(result, workspace, pr, repo_root)
+        if result.status is CIStatus.NEVER_STARTED:
+            return CIStatus.NEVER_STARTED
+        if result.full_logs or _ASKED_MARK in result.failure_summary:
+            return CIStatus.FAILING
+        return self._attach_failure(result, workspace, pr, repo_root)
+
+    def _attach_failure(
+        self, result: CIRunResult, workspace: Workspace, pr: OpenPullRequest, repo_root: Path
+    ) -> CIStatus:
+        """Fetched once per failing commit: the logs do not change after the run.
+
+        Returns the verdict the read settles. A commit every one of whose
+        failing checks GitHub refused to run is NEVER_STARTED, not FAILING, and
+        files the workspace's `CI refused:` card; a commit mixing one refusal
+        with one genuine failure stays FAILING, because the code was judged on
+        the one that ran.
+
+        A `GitHubReadError` while asking about the jobs leaves the verdict
+        FAILING: a GitHub hiccup must become silence, never a verdict nothing
+        retries. Silence is also not an answer, so no read that did not answer
+        is marked as one — see `_ASKED_MARK`.
+        """
         names = [check_name(check) for check in failing_checks(pr.checks)]
         logs = failure_logs(repo_root, pr.checks)
         summary = f"{len(names)} failing check(s): {', '.join(names)}"
@@ -283,8 +428,136 @@ class CIService:
                 pr.head_sha[:12],
                 "; ".join(logs.errors),
             )
+        status, asked, messages = self._judge_refusal(workspace, pr, repo_root, logs)
+        if status is CIStatus.NEVER_STARTED:
+            summary = (
+                f"{len(names)} failing check(s): {', '.join(names)}. GitHub refused to run "
+                f"{'it' if len(messages) == 1 else 'them'}: {'; '.join(messages)}"
+            )
+        elif not logs.text and asked:
+            # Nothing ran that left a log, and GitHub has been asked whether it
+            # refused these checks AND answered. Recording that is what stops the
+            # next poll paying for the same three reads (criterion 10); recording
+            # it for a read that did not answer would make a refusal GitHub is
+            # still publishing permanent, because the bound then refuses every
+            # later poll the read that would correct it.
+            summary += f" {_ASKED_MARK}"
         result.failure_summary = summary
         result.full_logs = logs.text or None
+        return status
+
+    def _judge_refusal(
+        self,
+        workspace: Workspace,
+        pr: OpenPullRequest,
+        repo_root: Path,
+        logs: FailureLogs,
+    ) -> tuple[CIStatus, bool, list[str]]:
+        """Ask GitHub whether it refused this commit's failing checks, once.
+
+        Returns the verdict, whether GitHub *answered*, and the failure-level
+        messages it gave. Files the workspace's card and records the commit's
+        judgment, so the two callers — a PR a ticket publishes and one nobody
+        does — cannot reach different answers about one commit.
+
+        A `GitHubReadError` while asking about the jobs leaves the verdict
+        FAILING: a GitHub hiccup must become silence, never a verdict nothing
+        retries. Silence is not an answer, so nothing is recorded for it and the
+        next poll asks again.
+        """
+        asked = not logs.unanswered
+        try:
+            refused = refused_checks(repo_root, pr.checks, logs)
+        except GitHubReadError as exc:
+            logger.warning(
+                "Could not tell whether GitHub refused %s @ %s: %s", pr.head, pr.head_sha[:12], exc
+            )
+            refused = {}
+            asked = False
+        status = rollup(pr.checks, refused=tuple(refused))
+        messages = list(dict.fromkeys(m for ms in refused.values() for m in ms))
+        refused_runs = [check for check in failing_checks(pr.checks) if check_key(check) in refused]
+        if status is CIStatus.NEVER_STARTED:
+            self._file_refusal_card(workspace, pr, repo_root, refused_runs, messages)
+        if asked:
+            # By commit, because `ci_run_results` belongs to a ticket and the
+            # Checks column lists every open PR (`ci_commit_refusals`). Recorded
+            # for a clean "no" too: that is the answer that keeps an unowned
+            # failing PR from being asked about on every poll for ever.
+            ci_commit_refusals.record(
+                self.session,
+                workspace,
+                head_sha=pr.head_sha,
+                pr_number=pr.number,
+                refused=status is CIStatus.NEVER_STARTED,
+                checks=[check_name(check) for check in refused_runs],
+                messages=messages,
+            )
+        return status, asked, messages
+
+    def observe_commit(self, workspace: Workspace, pr: OpenPullRequest) -> CIStatus:
+        """Judge an open pull request no ticket publishes, and act on a refusal.
+
+        The CI poll observes only the PRs a ticket publishes, because a fix turn
+        needs a ticket to run in. A refusal needs none: it is an account fact
+        about a commit, the card it raises is the workspace's, and the Checks
+        column lists every open PR — 7 of the 8 open loregarden PRs on
+        2027-01-01 sit on branches no ticket publishes, and every one of them
+        rendered red `Failing` for a job GitHub never ran.
+
+        Costs nothing for a PR that is green, pending or already judged: one
+        judgment per commit, recorded so the next poll does not repeat it.
+        """
+        status = rollup(pr.checks)
+        captured_log = False
+        if status is CIStatus.FAILING and not ci_commit_refusals.judgment(
+            self.session, workspace, pr.head_sha
+        ):
+            repo_root = resolve_workspace_root(workspace)
+            logs = failure_logs(repo_root, pr.checks)
+            captured_log = bool(logs.text)
+            status, _, _ = self._judge_refusal(workspace, pr, repo_root, logs)
+        elif status is CIStatus.FAILING:
+            judged = ci_commit_refusals.judgment(self.session, workspace, pr.head_sha)
+            status = CIStatus.NEVER_STARTED if judged and judged.refused else status
+        if _a_step_ran(status, pr.checks, captured_log=captured_log):
+            close_refused_cards(
+                self.session, workspace, reason="a check run reached its first step"
+            )
+        return status
+
+    def _file_refusal_card(
+        self,
+        workspace: Workspace,
+        pr: OpenPullRequest,
+        repo_root: Path,
+        refused_runs: list[GhCheck],
+        messages: list[str],
+    ) -> None:
+        """Raise the workspace's one `CI refused:` card, naming the account action.
+
+        ``refused_runs`` are the check runs themselves, not their names: two runs
+        on one commit can share a name, and the card must link the run GitHub
+        actually refused.
+        """
+        owner, repo = _owner_repo(pr.url)
+        details_url = next(
+            (check.details_url or check.target_url for check in refused_runs),
+            "",
+        )
+        file_refused_card(
+            self.session,
+            workspace,
+            Refusal(
+                pr_number=pr.number,
+                checks=[check_name(check) for check in refused_runs],
+                messages=messages,
+                owner=owner,
+                repo=repo,
+                owner_is_organization=owner_is_organization(repo_root, owner, repo),
+                details_url=details_url,
+            ),
+        )
 
     def settle_attempts(
         self, ticket: Ticket, latest: CIRunResult, *, repo_root: Path, branch: str
@@ -412,6 +685,14 @@ class CIService:
     ) -> tuple[AutoFixRefusal, str] | None:
         if not settings.ci_enabled:
             return AutoFixRefusal.DISABLED, "CI auto-fix is turned off (ci_enabled)"
+        if result.status is CIStatus.NEVER_STARTED:
+            # Before NOT_FAILING, and apart from it: NOT_FAILING is in `_QUIET`,
+            # so reusing it would report a refusal by saying nothing at all.
+            return (
+                AutoFixRefusal.NEVER_STARTED,
+                f"GitHub refused to run this commit's jobs, so there is nothing to fix and no "
+                f"retry that can pass: {result.failure_summary or 'no reason was recorded'}",
+            )
         if result.status is not CIStatus.FAILING:
             return AutoFixRefusal.NOT_FAILING, f"CI is {result.status.value}, not failing"
         attempts = self.attempts(ticket.id)
@@ -509,7 +790,7 @@ class CIService:
         without this the CI panel showed a failing PR and no word on why nothing ran.
         """
         latest = self.latest_result(ticket.id)
-        if latest is None or latest.status is not CIStatus.FAILING:
+        if latest is None or latest.status not in (CIStatus.FAILING, CIStatus.NEVER_STARTED):
             return None
 
         def dry_run(result: CIRunResult, branch: str, repo_root: Path) -> AutoFixOutcome:

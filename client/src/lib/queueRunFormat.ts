@@ -6,17 +6,25 @@
 import type { RunningChildTicket } from '../hooks/useRunningChildTickets';
 import type { TicketHierarchyNode, TicketTreeEstimate } from './queueSocket';
 
+/**
+ * "45s", "2m 0s", "2h 33m".
+ *
+ * Rounds to whole seconds, then to whole minutes, *before* splitting — the fix
+ * `lib/duration.ts` already carries. Flooring a unit and rounding its remainder
+ * lets the two disagree about one input: this rendered 7170s as "1h 60m" and a
+ * measured 119.7s as "1m 60s", the exact carry duration.ts records.
+ */
 export function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const whole = Math.round(seconds);
+  if (whole < 60) return `${whole}s`;
   // Whole ticket trees run for hours, and "218m 4s" is a number nobody reads.
-  if (seconds >= 3600) {
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.round((seconds % 3600) / 60);
+  if (whole >= 3600) {
+    const minutes = Math.round(whole / 60);
+    const hours = Math.floor(minutes / 60);
+    const mins = minutes % 60;
     return mins ? `${hours}h ${mins}m` : `${hours}h`;
   }
-  const minutes = Math.floor(seconds / 60);
-  const secs = Math.round(seconds % 60);
-  return `${minutes}m ${secs}s`;
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 
 /**

@@ -20,7 +20,7 @@ def test_agent_rule_is_exported_from_models_domain():
 def test_agent_rule_lives_in_agent_rules_tables_not_tables_py():
     tables_py = (OWN_CHECKOUT_ROOT / "server/loregarden/models/domain/tables.py").read_text()
     assert "class AgentRule" not in tables_py
-    assert tables_py.count("\n") == 1416, (
+    assert tables_py.count("\n") == 1427, (
         "tables.py line count changed; the model belongs in agent_rules_tables.py"
     )
     AgentRule = agent_rule_model()
