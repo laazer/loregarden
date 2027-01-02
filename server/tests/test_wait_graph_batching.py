@@ -373,6 +373,7 @@ def _plan_draft(edges_per_feature: int) -> list:
             work_item_type=WorkItemType.FEATURE,
             parent_ref="m",
             title=f"Feature {position}",
+            acceptance_criteria=["It works."],
         )
         for back in range(1, edges_per_feature + 1):
             if position - back >= 0:

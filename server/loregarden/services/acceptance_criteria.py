@@ -14,9 +14,11 @@ a reword cannot drift between the two.
 
 import json
 from collections.abc import Iterable
+from enum import StrEnum
 from typing import Literal
 
 from loregarden.core.json_payload import as_list
+from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.services.tickets.ticket_growth_guard import (
     SizeCapError,
     agent_refusal,
@@ -53,6 +55,60 @@ _CRITERIA_LIST = TypeAdapter(list[str])
 def normalize_criteria(criteria: Iterable[str] | None) -> list[str]:
     """Strip each criterion and drop the ones that were only whitespace."""
     return [line.strip() for line in (criteria or []) if line.strip()]
+
+
+#: Types whose work is their children's, so they are finished when those are and
+#: may be created before anyone can say more.
+_CONTAINER_TYPES = frozenset({WorkItemType.MILESTONE, WorkItemType.INITIATIVE})
+
+
+class CriteriaOwed(StrEnum):
+    """Why a new ticket may be created without a criterion: who writes it, and when.
+
+    Only a service that files tickets by rule names one; no request can. Until the
+    criterion is written the ticket is held from starting (`runnable_readiness`).
+    """
+
+    OPERATOR_ACCEPTS_FIRST = "operator_accepts_first"
+    """A chat feature loop proposes the first criteria and the operator accepts them."""
+    CHILDREN_CARRY_IT = "children_carry_it"
+    """A feature that only groups findings; each child is filed with its own."""
+    GITHUB_ISSUE = "github_issue"
+    """An imported issue: whoever opened it did not write criteria, and none can be inferred."""
+
+
+class MissingCriteriaError(ValueError):
+    """A new work ticket was given no acceptance criterion."""
+
+
+def missing_criteria_reason(
+    work_item_type: WorkItemType, criteria: Iterable[str] | None, *, is_conceptual: bool = False
+) -> str:
+    """Why a new ticket of this type needs a criterion and has none; "" when it does not.
+
+    A conceptual ticket is an unknown region: it owes criteria when it is resolved
+    (`conceptual_transitions`), not when it is filed.
+    """
+    if work_item_type in _CONTAINER_TYPES or is_conceptual or normalize_criteria(criteria):
+        return ""
+    return (
+        f"A new {work_item_type.value} needs at least one acceptance criterion: one "
+        "behaviour that shows it is done. Without one nothing will start it"
+    )
+
+
+def require_criteria(
+    work_item_type: WorkItemType, criteria: Iterable[str] | None, *, is_conceptual: bool = False
+) -> None:
+    """Refuse a new work ticket nobody could tell was done.
+
+    Agents filed what they found in passing with no criteria, and nothing said so:
+    130 of the 515 bugs filed in December 2026 had none, every one held from
+    starting, and nobody was asked to write one.
+    """
+    reason = missing_criteria_reason(work_item_type, criteria, is_conceptual=is_conceptual)
+    if reason:
+        raise MissingCriteriaError(f"{reason}. Nothing was created.")
 
 
 class CriterionLengthError(SizeCapError):

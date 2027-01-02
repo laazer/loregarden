@@ -33,6 +33,12 @@ INTEGRATION_REVIEW_DESCRIPTION = (
     "automatically; it depends on its siblings, so it runs last."
 )
 
+INTEGRATION_REVIEW_CRITERIA = [
+    "Every sibling's acceptance criteria still hold on the branch that holds them all.",
+    "Behaviour that crosses two or more siblings is exercised together, and each gap found "
+    "is fixed or filed.",
+]
+
 # The childless review item slots in as the valid non-bug child of its parent, so
 # it runs its own workflow (an aggregator parent runs no stages of its own).
 _REVIEW_CHILD_TYPE: dict[WorkItemType, WorkItemType] = {
@@ -149,6 +155,7 @@ def ensure_review_child(
         work_item_type=review_type,
         parent_ticket_id=parent.id,
         description=INTEGRATION_REVIEW_DESCRIPTION,
+        acceptance_criteria=INTEGRATION_REVIEW_CRITERIA,
         is_integration_review=True,
     )
     link_review_to_siblings(

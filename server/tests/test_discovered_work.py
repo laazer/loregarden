@@ -98,6 +98,7 @@ def _file(
                 {
                     "workspace_slug": "loregarden",
                     "title": title,
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": kind,
                     "parent": parent.id,
                     # Observed: these tests are about placement beside the source.

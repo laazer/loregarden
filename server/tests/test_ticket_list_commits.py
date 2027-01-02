@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.models.domain import Ticket, WorkflowInstance
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -88,6 +89,7 @@ def test_serializing_a_ticket_creates_no_workflow_instance(client, isolated_db):
             workspace_slug=workspace.slug,
             title="Never orchestrated",
             work_item_type=WorkItemType.BUG,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=session.exec(
                 select(Ticket).where(Ticket.work_item_type == WorkItemType.MILESTONE)
             )
@@ -132,6 +134,7 @@ def test_a_ticket_with_no_instance_still_serializes(client, isolated_db):
             workspace_slug=workspace.slug,
             title="Stageless",
             work_item_type=WorkItemType.BUG,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
         session.commit()

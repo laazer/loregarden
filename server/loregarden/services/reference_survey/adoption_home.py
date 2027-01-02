@@ -16,6 +16,7 @@ from __future__ import annotations
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_tables import SurveySource
+from loregarden.services.acceptance_criteria import CriteriaOwed
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from sqlmodel import Session, col, select
@@ -104,6 +105,7 @@ def adoption_parent(
             f"{opening} that no existing ticket covered. Each child is one thing worth "
             "adopting, with the prior-art block that names the file and commit read."
         ),
+        criteria_owed=CriteriaOwed.CHILDREN_CARRY_IT,
         priority=3,
         created_by="reference-survey",
     )

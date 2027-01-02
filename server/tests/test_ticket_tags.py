@@ -14,6 +14,7 @@ from loregarden.services.tickets.ticket_tags import (
     load_tags,
     normalize_tags,
 )
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import select
 
 
@@ -28,6 +29,7 @@ def _feature(session, title: str) -> Ticket:
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
 

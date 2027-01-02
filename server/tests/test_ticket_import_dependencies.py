@@ -41,6 +41,10 @@ def _md(title: str, deps: list[str]) -> str:
 
         Body for {title}.
 
+        ## Acceptance Criteria
+
+        - It works.
+
         ## Dependencies
 
         {{deps}}
@@ -208,6 +212,7 @@ def test_the_batch_parent_never_overrides_an_item_that_names_its_own(
         json={
             "workspace_slug": "loregarden",
             "title": "Another capability",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "capability",
             "parent_ticket_id": next(
                 t["id"]
@@ -596,7 +601,7 @@ def test_a_quick_created_container_is_not_reported_as_a_source_file(
             "work_item_type": "capability",
             "external_id": "c-quick-capability",
             "description": "",
-            "acceptance_criteria": [],
+            "acceptance_criteria": ["It works."],
             "priority": 3,
             "milestone": "",
             "parent_external_id": _feature_external_id(client),

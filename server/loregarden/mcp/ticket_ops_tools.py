@@ -387,7 +387,10 @@ TICKET_OPS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "description": string_prop("Description of the replacement ticket."),
                 "acceptance_criteria": {
                     "type": "array",
-                    "description": "Acceptance criteria for the replacement, one per entry.",
+                    "description": (
+                        "Acceptance criteria for the replacement, one per entry. At least one, "
+                        "unless it is a milestone or an initiative."
+                    ),
                     "items": {"type": "string"},
                 },
                 "reason": string_prop("Why the original is being retired."),

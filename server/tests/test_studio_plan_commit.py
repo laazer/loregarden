@@ -59,6 +59,7 @@ def plan_workspaces(db_session):
 def draft_item(ref, **kwargs) -> TicketPlanDraftItem:
     kwargs.setdefault("work_item_type", WorkItemType.FEATURE)
     kwargs.setdefault("title", f"Item {ref}")
+    kwargs.setdefault("acceptance_criteria", ["It works."])
     return TicketPlanDraftItem(ref=ref, **kwargs)
 
 

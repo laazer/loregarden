@@ -55,6 +55,7 @@ def _create(session: Session, run: AgentRun, *, parent: Ticket, kind: str, **ext
                     "workspace_slug": "loregarden",
                     # Each filing its own defect, so the duplicate check leaves it be.
                     "title": f"A finding in module{next(_DISTINCT)}",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": kind,
                     "parent": parent.id,
                     # Observed: these tests are about placement beside the source.

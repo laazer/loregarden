@@ -14,6 +14,7 @@ def _task_ticket(client: TestClient) -> dict:
         json={
             "workspace_slug": "loregarden",
             "title": "Per-ticket workflow test",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "task",
             "parent_ticket_id": capability["id"],
             "description": "Ticket for workflow template assignment test",

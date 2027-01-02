@@ -65,16 +65,17 @@ from loregarden.services.tickets.ticket_size_limits import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     SPLIT_AT_DESCRIPTION_CHARS,
 )
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from loregarden.testing.prod_shape import CALIBRATION, build_prod_shape, prod_shape_id
 from sqlmodel import Session, select
 from tests.factories import make_ticket
 from tests.mcp_helpers import call_mcp
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.source_ast import parse_path
 
 SERVER_ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = SERVER_ROOT / "loregarden"
-CLIENT_ROOT = REPO_ROOT / "client"
+CLIENT_ROOT = OWN_CHECKOUT_ROOT / "client"
 
 
 def _criteria(n: int) -> list[str]:
@@ -375,6 +376,7 @@ def test_a_description_crossing_is_refused_on_create_and_on_manual_edit(isolated
                 workspace_slug=ws.slug,
                 title="long",
                 work_item_type=WorkItemType.FEATURE,
+                acceptance_criteria=DEFAULT_CRITERIA,
                 parent_ticket_id=ws.milestone_id,
                 description=over,
             )
@@ -382,6 +384,7 @@ def test_a_description_crossing_is_refused_on_create_and_on_manual_edit(isolated
             workspace_slug=ws.slug,
             title="exactly at the cap",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=ws.milestone_id,
             description=at_cap,
         )
@@ -397,7 +400,7 @@ def test_a_description_crossing_is_refused_on_create_and_on_manual_edit(isolated
         item = SimpleNamespace(
             external_id="proj-final-2",
             work_item_type=WorkItemType.FEATURE,
-            acceptance_criteria=[],
+            acceptance_criteria=["It works."],
             description=over,
             priority=3,
         )
@@ -508,6 +511,7 @@ def _over_cap_ticket(client, isolated_db, *, title: str, count: int) -> str:
         json={
             "workspace_slug": "loregarden",
             "title": title,
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
         },
@@ -776,6 +780,7 @@ def test_the_create_endpoint_returns_a_structured_cap_detail(client):
         json={
             "workspace_slug": "loregarden",
             "title": "Too long to create",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
             "description": "x" * (MAX_DESCRIPTION_CHARS + 1),

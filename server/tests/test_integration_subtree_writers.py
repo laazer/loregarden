@@ -35,6 +35,7 @@ from loregarden.services.operations.spec import Caller, OperationId, Transport
 from loregarden.services.operations.ticket_writes import TicketCreateArgs
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import event
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
@@ -90,6 +91,7 @@ def _via_ticket_service_create(session: Session, ip: Ticket, ws_b: Workspace) ->
         workspace_slug=ws_b.slug,
         title="Cross-workspace via TicketService.create_ticket",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=ip.id,
     )
 

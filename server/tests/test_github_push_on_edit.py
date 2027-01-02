@@ -19,6 +19,7 @@ from loregarden.services.github_push_on_edit import edit_push_queue, process_due
 from loregarden.services.github_sync_scheduler import update_sync_settings
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 from tests.github_fake import FakeGh
 
@@ -58,6 +59,7 @@ def ticket_fixture(db_session: Session, workspace: Workspace) -> Ticket:
         title="Widgets wobble",
         description="They wobble.",
         work_item_type=WorkItemType.BUG,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
 

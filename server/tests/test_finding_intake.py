@@ -60,6 +60,7 @@ def _file(session: Session, run: AgentRun, title: str, description: str = "", **
                 {
                     "workspace_slug": "loregarden",
                     "title": title,
+                    "acceptance_criteria": ["It works."],
                     "description": description,
                     "work_item_type": "bug",
                     "parent": run.ticket_id,
@@ -194,6 +195,7 @@ def test_an_operator_filing_is_not_checked(db_session, source):
                 {
                     "workspace_slug": "loregarden",
                     "title": LEAK,
+                    "acceptance_criteria": ["It works."],
                     "description": LEAK_BODY,
                     "parent": source.parent_ticket_id,
                     "work_item_type": "bug",

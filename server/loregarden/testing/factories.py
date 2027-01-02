@@ -234,12 +234,14 @@ def make_task_in_tree(session: Session, title: str, *, slug: str = "loregarden")
             workspace_slug=slug,
             title=f"{title} — {kind.value}",
             work_item_type=kind,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=parent.id if parent else None,
         )
     return svc.create_ticket(
         workspace_slug=slug,
         title=title,
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=parent.id,
     )
 

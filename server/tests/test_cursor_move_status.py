@@ -28,6 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session, select
 
 
@@ -43,6 +44,7 @@ def ticket_fixture(client, isolated_db) -> str:
             workspace_slug=workspace.slug,
             title="Cursor move target",
             work_item_type=WorkItemType.BUG,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
         session.commit()

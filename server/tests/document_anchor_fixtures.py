@@ -43,6 +43,7 @@ from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.tickets.document_delivery import DeliveryMode, DocumentDelivery
 from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session
 from tests.repo_templates import from_template
 
@@ -146,6 +147,7 @@ def make_ticket(session: Session, title: str = "Anchoring feature") -> Ticket:
         workspace_slug="loregarden",
         title=title,
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
 

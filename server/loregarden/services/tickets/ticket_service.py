@@ -20,7 +20,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.acceptance_criteria import guard_criteria_growth, serialize_criteria
+from loregarden.services.acceptance_criteria import (
+    CriteriaOwed,
+    guard_criteria_growth,
+    require_criteria,
+    serialize_criteria,
+)
 from loregarden.services.hierarchy_service import child_count, validate_parent_assignment
 from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.orchestration import OrchestrationService
@@ -74,6 +79,7 @@ class TicketService:
         parent_ticket_id: str | None = None,
         description: str = "",
         acceptance_criteria: list[str] | None = None,
+        criteria_owed: CriteriaOwed | None = None,
         priority: int = 3,
         milestone: str = "",
         external_id: str = "",
@@ -87,6 +93,10 @@ class TicketService:
 
         ``piece_fields`` are the work-model fields (kind, conceptual, estimate,
         risk, integration point, theme); see `piece_model`. A refusal writes nothing.
+
+        A work ticket needs at least one acceptance criterion (`require_criteria`).
+        ``criteria_owed`` names who writes it later, for the few that cannot have
+        one yet.
 
         ``on_insert`` adds rows that must exist exactly when the ticket does
         (a finding's discovery row): it runs before the ticket's first commit.
@@ -103,6 +113,10 @@ class TicketService:
 
         if priority < 1 or priority > 3:
             raise ValueError("Priority must be between 1 and 3")
+        if criteria_owed is None:
+            require_criteria(
+                work_item_type, acceptance_criteria, is_conceptual=bool(piece["is_conceptual"])
+            )
         guard_criteria_growth([], acceptance_criteria)
         guard_description_growth(None, description)
 

@@ -38,6 +38,7 @@ def chat_id(client: TestClient) -> str:
 def _item(ref: str, **fields) -> dict:
     fields.setdefault("work_item_type", "feature")
     fields.setdefault("title", f"Item {ref}")
+    fields.setdefault("acceptance_criteria", ["It works."])
     return {"ref": ref, **fields}
 
 

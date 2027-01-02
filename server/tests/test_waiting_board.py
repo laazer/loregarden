@@ -289,6 +289,7 @@ def test_wake_now_wakes_the_ticket_and_refuses_a_second_wake(client, db_session)
         json={
             "workspace_slug": "loregarden",
             "title": "wake me",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": milestone_id,
             "description": "Wake-now fixture.",

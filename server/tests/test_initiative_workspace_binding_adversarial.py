@@ -23,6 +23,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
@@ -172,6 +173,7 @@ class TestCreateSlugMutations:
                 workspace_slug=None,
                 title="Orphan feature",
                 work_item_type=WorkItemType.FEATURE,
+                acceptance_criteria=DEFAULT_CRITERIA,
             )
         msg = str(excinfo.value).lower()
         assert "workspace not found" not in msg
@@ -196,6 +198,7 @@ class TestCreateSlugMutations:
                 workspace_slug=None,
                 title=f"Orphan {wit.value}",
                 work_item_type=wit,
+                acceptance_criteria=DEFAULT_CRITERIA,
             )
         assert _count_tickets(db_session) == before
 

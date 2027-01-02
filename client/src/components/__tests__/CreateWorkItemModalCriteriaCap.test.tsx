@@ -109,3 +109,32 @@ it('a refused create keeps the draft across the re-render it causes', () => {
     screen.getByText(new RegExp(`${MAX_ACCEPTANCE_CRITERIA + 1} of ${MAX_ACCEPTANCE_CRITERIA}`)),
   ).toBeInTheDocument();
 });
+
+it('a feature cannot be created until it has a criterion, and the form says so', () => {
+  const onCreate = jest.fn();
+  renderModal({
+    onCreate,
+    parentTicketId: 'ms-1',
+    parentTicketTitle: 'Milestone',
+    parentTicketType: 'milestone',
+    lockParent: true,
+  });
+  fireEvent.change(screen.getByLabelText(/^title$/i), { target: { value: 'A feature' } });
+  const create = screen.getByRole('button', { name: /add sub-item/i });
+
+  expect(create).toBeDisabled();
+  expect(screen.getByText(/add at least one/i)).toBeInTheDocument();
+
+  fireEvent.change(criteriaField(), { target: { value: '- It scrolls to the last row' } });
+  expect(screen.queryByText(/add at least one/i)).not.toBeInTheDocument();
+  fireEvent.click(create);
+  expect(onCreate).toHaveBeenCalledTimes(1);
+});
+
+it('a milestone may be created without criteria', () => {
+  renderModal();
+  fireEvent.change(screen.getByLabelText(/^title$/i), { target: { value: 'A milestone' } });
+
+  expect(screen.queryByText(/add at least one/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /create work item/i })).toBeEnabled();
+});

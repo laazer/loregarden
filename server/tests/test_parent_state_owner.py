@@ -32,6 +32,7 @@ from loregarden.models.domain import Ticket, TicketState, WorkItemType
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_rollup import has_children, reconcile_ancestors
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlmodel import Session
 
 
@@ -53,24 +54,28 @@ def _subtree(session) -> tuple[Ticket, Ticket, Ticket]:
         workspace_slug="loregarden",
         title="parent state owner — feature",
         work_item_type=WorkItemType.FEATURE,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=milestone.id,
     )
     capability = svc.create_ticket(
         workspace_slug="loregarden",
         title="parent state owner — capability",
         work_item_type=WorkItemType.CAPABILITY,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=feature.id,
     )
     task = svc.create_ticket(
         workspace_slug="loregarden",
         title="parent state owner — task",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=capability.id,
     )
     sibling = svc.create_ticket(
         workspace_slug="loregarden",
         title="parent state owner — sibling task",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=capability.id,
     )
     return capability, task, sibling
@@ -209,6 +214,7 @@ def test_gaining_a_child_moves_ownership(db_session, instances_exist):
         workspace_slug="loregarden",
         title="parent state owner — childless task",
         work_item_type=WorkItemType.TASK,
+        acceptance_criteria=DEFAULT_CRITERIA,
         parent_ticket_id=capability.id,
     )
     assert has_children(db_session, fresh.id) is False

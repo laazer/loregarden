@@ -166,12 +166,14 @@ def test_import_batch_with_parent_external_id(client: TestClient):
             "tickets": [
                 {
                     "title": "Imported feature",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "feature",
                     "external_id": "import-feature-01",
                     "parent_ticket_id": milestone_id,
                 },
                 {
                     "title": "Imported capability",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "capability",
                     "external_id": "import-cap-01",
                     "parent_external_id": "import-feature-01",
@@ -192,6 +194,7 @@ def test_import_requires_parent(client: TestClient):
             "tickets": [
                 {
                     "title": "Orphan import",
+                    "acceptance_criteria": ["It works."],
                     "work_item_type": "task",
                 }
             ],
@@ -218,6 +221,7 @@ def test_preview_ticket_import_paths(client: TestClient, tmp_path, monkeypatch):
         json.dumps(
             {
                 "title": "Path import task",
+                "acceptance_criteria": ["It works."],
                 "work_item_type": "task",
                 "parent_external_id": parent["external_id"],
             }

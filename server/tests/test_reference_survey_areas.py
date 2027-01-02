@@ -326,7 +326,7 @@ def _link(session, source, label):
 def _create(session, survey_pass, finding, **spec):
     return write_findings_to_ticket(
         session,
-        TicketWriteIn(pass_id=survey_pass.id, finding_ids=[finding.id], block="They sample traces.",
+        TicketWriteIn(pass_id=survey_pass.id, finding_ids=[finding.id], block="They sample traces.", criteria=["It works."],
                       create={"title": "Trace sampling", "description": "Sample.", "work_item_type": "feature"} | spec),
     )  # fmt: skip
 

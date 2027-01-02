@@ -20,6 +20,7 @@ from loregarden.services.tickets.ticket_ids import (
     spell_external_id,
 )
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -141,6 +142,7 @@ class TestCreation:
             workspace_slug="loregarden",
             title="Claim the lane before dispatching",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
         assert feature.external_id == f"lg-queue-execution-{feature.ticket_number}"
@@ -152,12 +154,14 @@ class TestCreation:
             workspace_slug="loregarden",
             title="A finding carries its evidence",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
         capability = TicketService(db_session).create_ticket(
             workspace_slug="loregarden",
             title="Attach the diff hunk",
             work_item_type=WorkItemType.CAPABILITY,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=feature.id,
         )
         assert capability.external_id == f"lg-precise-code-{capability.ticket_number}"
@@ -265,6 +269,7 @@ class TestReparentAndMove:
             workspace_slug="loregarden",
             title="Claim the lane",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=origin.id,
         )
         shared_link = feature.external_id
@@ -297,12 +302,14 @@ class TestReparentAndMove:
             workspace_slug="loregarden",
             title="Scan dependencies",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=initiative.id,
         )
         capability = service.create_ticket(
             workspace_slug="loregarden",
             title="Audit the lockfile",
             work_item_type=WorkItemType.CAPABILITY,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=feature.id,
         )
         shared_link = feature.external_id
@@ -328,6 +335,7 @@ class TestReparentAndMove:
             workspace_slug="loregarden",
             title="Claim the lane",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
         )
 
@@ -423,6 +431,7 @@ class TestBackfillMigration:
             workspace_slug="loregarden",
             title="Legacy feature",
             work_item_type=WorkItemType.FEATURE,
+            acceptance_criteria=DEFAULT_CRITERIA,
             parent_ticket_id=milestone.id,
             external_id="02-legacy-feature-with-a-very-long-title-slug",
         )

@@ -41,6 +41,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.ticket_plan_schemas import TicketPlanDocument
+from loregarden.services.acceptance_criteria import missing_criteria_reason
 from loregarden.services.artifact_kind_owners import WRITER_OWNED_KINDS
 from loregarden.services.draft_hierarchy import topo_sort_draft_items
 from loregarden.services.integration_review import ensure_reviews_for_tickets
@@ -252,7 +253,16 @@ class PlanCommit:
         violations.extend(self._cross_workspace_parent_links())
         violations.extend(self._unresolvable_workspaces())
         violations.extend(self._document_violations())
+        violations.extend(self._missing_criteria())
         return violations
+
+    def _missing_criteria(self) -> list[str]:
+        """Items `create_ticket` would refuse part way through for having no criterion."""
+        reasons = (
+            (item.ref, missing_criteria_reason(item.work_item_type, item.acceptance_criteria))
+            for item in self.selected
+        )
+        return [f"{ref}: {reason}" for ref, reason in reasons if reason]
 
     def _unselected_edge_targets(self) -> list[str]:
         """Edges pointing at a draft item the operator did not select.

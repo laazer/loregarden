@@ -44,6 +44,7 @@ def _make(client: TestClient, title: str, work_item_type: str, parent: str | Non
         json={
             "workspace_slug": WORKSPACE,
             "title": title,
+            "acceptance_criteria": ["It works."],
             "work_item_type": work_item_type,
             "parent_ticket_id": parent,
         },

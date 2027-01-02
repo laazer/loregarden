@@ -70,7 +70,7 @@ function item(name: string, overrides: ItemOverrides = {}) {
     title,
     work_item_type: "task",
     description: "## Context\n\nBody.",
-    acceptance_criteria: [],
+    acceptance_criteria: ["It works"],
     priority: 3,
     milestone: "",
     external_id: name.split("-").slice(0, 2).join("-"),

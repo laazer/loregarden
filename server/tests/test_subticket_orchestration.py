@@ -26,6 +26,7 @@ def test_parent_orchestration_runs_child_workflow_first(client: TestClient, tmp_
         json={
             "workspace_slug": "loregarden",
             "title": "Parent feature for child orchestration",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "feature",
             "parent_ticket_id": milestone_id,
         },
@@ -37,6 +38,7 @@ def test_parent_orchestration_runs_child_workflow_first(client: TestClient, tmp_
         json={
             "workspace_slug": "loregarden",
             "title": "Child bug under feature",
+            "acceptance_criteria": ["It works."],
             "work_item_type": "bug",
             "parent_ticket_id": feature["id"],
         },

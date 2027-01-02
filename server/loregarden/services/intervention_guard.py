@@ -319,6 +319,7 @@ def _file_guard(session: Session, resolved: _Resolved) -> GuardLinkResult:
             work_item_type=WorkItemType.BUG,
             parent_ticket_id=milestone.id,
             description=_guard_description(session, resolved),
+            acceptance_criteria=_guard_criteria(resolved),
             created_by=GUARD_CREATED_BY,
             on_insert=_first_link,
         )
@@ -364,6 +365,14 @@ def ensure_guard_milestone(session: Session, workspace: Workspace) -> Ticket:
 
 def _guard_title(resolved: _Resolved) -> str:
     return f"Guard against {resolved.cause.value} interventions: {resolved.signature}"[:200]
+
+
+def _guard_criteria(resolved: _Resolved) -> list[str]:
+    return [
+        "The state in this ticket's evidence is either unreachable or repaired without a "
+        f"person, so it raises no {resolved.cause.value} intervention.",
+        "A test reproduces that state and fails without the change.",
+    ]
 
 
 def _guard_description(session: Session, resolved: _Resolved) -> str:
